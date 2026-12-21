@@ -58,10 +58,10 @@ describe("page agent", () => {
   });
 
   it("installs once and is idempotent (keeps refs)", () => {
-    expect(install("<button>One</button>")).toBe("10");
+    expect(install("<button>One</button>")).toBe("11");
     const a = agent();
     const s1 = call("snapshot").snapshot as string;
-    expect((0, eval)(SRC)).toBe("10");
+    expect((0, eval)(SRC)).toBe("11");
     expect(agent()).toBe(a);
     expect(call("snapshot").snapshot).toBe(s1);
   });

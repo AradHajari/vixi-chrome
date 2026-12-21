@@ -64,16 +64,19 @@ const recordings = [];
 async function record(page) {
   const frames = join(work, `tab-${recordings.length}`);
   mkdirSync(frames);
-  const rec = { page, frames, shots: [], url: "" };
+  const rec = { page, frames, shots: [], url: "", title: "", last: "" };
   recordings.push(rec);
   const cdp = await ctx.newCDPSession(page).catch(() => null);
   if (!cdp) return;
   cdp.on("Page.screencastFrame", (f) => {
+    void cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => undefined);
+    // Some pages repaint all the time with nothing changing: keep only frames that differ.
+    if (f.data === rec.last) return;
+    rec.last = f.data;
     const file = join(frames, `${String(rec.shots.length).padStart(6, "0")}.jpg`);
     writeFileSync(file, Buffer.from(f.data, "base64"));
-    rec.shots.push({ file, t: f.metadata.timestamp ?? Date.now() / 1000 });
+    rec.shots.push({ file, t: Date.now() / 1000, rec });
     rec.url = page.url();
-    void cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => undefined);
   });
   await cdp
     .send("Page.startScreencast", { format: "jpeg", quality: 90, maxWidth: viewport.width, maxHeight: viewport.height })
@@ -93,7 +96,26 @@ const status = await setup.evaluate(
   ([server, code]) => chrome.runtime.sendMessage({ type: "pair", server, code }),
   [opt.server, opt.code],
 );
-await setup.close();
+// The extension's status names the tab each tool call works in: the timelapse follows it (pages repaint on their own,
+// so "the tab that changed last" would flick between them). The setup page stays open to ask.
+const focus = [];
+let polling = false;
+const follow = setInterval(async () => {
+  if (polling) return;
+  polling = true;
+  await poll().finally(() => (polling = false));
+}, 250);
+async function poll() {
+  const st = await setup.evaluate(() => chrome.runtime.sendMessage({ type: "status" })).catch(() => null);
+  const title = st?.activity?.tabTitle;
+  if (!title) return;
+  for (const rec of recordings) rec.title = await rec.page.title().catch(() => rec.title);
+  const rec = recordings.find((r) => r.title === title);
+  if (!rec || focus.at(-1)?.rec === rec) return;
+  focus.push({ t: Date.now() / 1000, rec });
+  // As if someone watched the agent: the tab it works in is the selected one, so Vixi shows its cursor there.
+  await rec.page.bringToFront().catch(() => undefined);
+}
 if (status?.error) {
   console.error(`pairing failed: ${status.error}`);
   await ctx.close();
@@ -107,6 +129,7 @@ async function stop() {
   if (stopping) return;
   stopping = true;
   await new Promise((r) => setTimeout(r, 500)); // the last frames
+  clearInterval(follow);
   const card = opt.title ? await titleCard(opt.title).catch(() => null) : null;
   await ctx.close().catch(() => undefined);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -117,7 +140,7 @@ async function stop() {
     encode(clip, join(out, `${stamp}-${recordings.indexOf(rec)}-${hostOf(rec.url)}.mp4`));
   }
   // The timelapse: every tab's frames in time order, so the picture follows whichever tab the agent is working in.
-  const all = shown.flatMap((rec) => rec.shots).sort((a, b) => a.t - b.t);
+  const all = director(shown);
   if (all.length >= 2) {
     const clip = all.map((s, k) => ({ file: s.file, d: Math.min(maxGap, (all[k + 1]?.t ?? s.t + 2) - s.t) / speed }));
     if (card) clip.unshift({ file: card, d: 3 });
@@ -139,6 +162,29 @@ async function stop() {
   rmSync(work, { recursive: true, force: true });
   process.exit(0);
 }
+// What the timelapse shows: the tab the agent works in (the first tab with frames until a call names one). When the
+// focus moves, the new tab's latest picture comes in at that moment.
+function director(shown) {
+  const events = [
+    ...shown.flatMap((rec) => rec.shots.map((s) => ({ t: s.t, shot: s }))),
+    ...focus.filter((f) => shown.includes(f.rec)).map((f) => ({ t: f.t, to: f.rec })),
+  ].sort((a, b) => a.t - b.t);
+  const latest = new Map();
+  let cur = events.find((e) => e.shot)?.shot.rec;
+  const out = [];
+  for (const e of events) {
+    if (e.shot) {
+      latest.set(e.shot.rec, e.shot);
+      if (e.shot.rec === cur) out.push(e.shot);
+    } else if (e.to !== cur) {
+      cur = e.to;
+      const s = latest.get(cur);
+      if (s) out.push({ ...s, t: e.t });
+    }
+  }
+  return out;
+}
+
 // An opening card for the timelapse: what the agent was asked, drawn at the recording's size.
 async function titleCard(text) {
   const page = await ctx.newPage();
@@ -172,7 +218,7 @@ function encode(clip, file) {
     [
       "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", listFile,
       "-vf", `fps=${fps},scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p`,
-      "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-movflags", "+faststart", file,
+      "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-movflags", "+faststart", file,
     ],
     { stdio: "inherit" },
   );

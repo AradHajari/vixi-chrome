@@ -61,7 +61,7 @@
  */
 (function () {
   "use strict";
-  var VERSION = "10";
+  var VERSION = "11";
   var root = typeof window !== "undefined" ? window : globalThis;
   if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
@@ -1147,7 +1147,15 @@
     for (var n = top; n && n.nodeType === 1; n = n.parentElement) {
       if (tagOf(n) === "label") return n.control === el || contains(n, el);
     }
-    return false;
+    // A styled checkbox or radio: the input sits under its own drawn box, a sibling in a small wrapper.
+    var p = el.parentElement;
+    return (
+      tagOf(el) === "input" &&
+      /^(checkbox|radio)$/i.test(el.type || "") &&
+      !!p &&
+      p.childElementCount <= 4 &&
+      contains(p, top)
+    );
   }
 
   /** `div role="dialog" "Cookie settings"`: what sits on top of a click target. */
