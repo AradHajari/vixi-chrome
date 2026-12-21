@@ -1,10 +1,9 @@
 // One WebSocket session to the Vixi server (`/ws/browser-extension`). Plain JSON-RPC 2.0 frames: node.register on open, a
 // node.ping heartbeat, HNP serving (hnp.ts), rate limit.
 //
-// Authentication. With a server key pinned at pairing (the standalone vixi-chrome server), the socket opens with
-// ["vixi-browser-2", "n.<nonce>"]; the server must answer `auth.hello` with a signature over that nonce before the
-// token is sent (`auth.login`) or any request is served, so a process squatting the port learns nothing and controls
-// nothing. Without one (servers that predate keys) the token goes in the subprotocol header, as before.
+// Authentication. The socket opens with ["vixi-browser-2", "n.<nonce>"]; the server must answer `auth.hello` with a
+// signature over that nonce, checked against the key pinned at pairing, before the token is sent (`auth.login`) or any
+// request is served, so a process squatting the port learns nothing and controls nothing.
 import type { Dispatcher } from "./hnp";
 
 export const HEARTBEAT_MS = 20_000;
@@ -23,7 +22,6 @@ export function tooBig(s: string, max = MAX_FRAME_BYTES): boolean {
 
 export type WsCtor = new (url: string, protocols?: string | string[]) => WebSocket;
 
-export const WS_SUBPROTOCOL = "vixi-browser";
 export const WS_SUBPROTOCOL_V2 = "vixi-browser-2";
 /** Close code we use when the server could not prove it is the one we paired with. */
 export const CLOSE_BAD_SERVER = 4901;
@@ -134,13 +132,13 @@ export class Connection {
   private missedPongs = 0;
   private finish!: (info: CloseInfo) => void;
 
-  /** With a pinned key, false until the server has signed our nonce; a close code from an unproven server means nothing. */
-  verified: boolean;
+  /** False until the server has signed our nonce; a close code from an unproven server means nothing. */
+  verified = false;
   private nonce = "";
 
   constructor(
     url: string,
-    private auth: { token: string; serverKey?: ServerKey | undefined },
+    private auth: { token: string; serverKey: ServerKey },
     private dispatcher: Dispatcher,
     private registerParams: () => Json,
     private ev: ConnectionEvents = {},
@@ -148,11 +146,8 @@ export class Connection {
     private heartbeatMs = HEARTBEAT_MS,
     private maxPerSec = MAX_MSGS_PER_S,
   ) {
-    this.verified = !auth.serverKey;
-    if (auth.serverKey) {
-      this.nonce = b64url(crypto.getRandomValues(new Uint8Array(24)));
-      this.ws = new Ws(url, [WS_SUBPROTOCOL_V2, `n.${this.nonce}`]);
-    } else this.ws = new Ws(url, [WS_SUBPROTOCOL, auth.token]);
+    this.nonce = b64url(crypto.getRandomValues(new Uint8Array(24)));
+    this.ws = new Ws(url, [WS_SUBPROTOCOL_V2, `n.${this.nonce}`]);
     let openResolve!: () => void;
     let openReject!: (e: Error) => void;
     this.opened = new Promise<void>((res, rej) => {
@@ -172,21 +167,12 @@ export class Connection {
         this.didOpen = true;
         this.openedAt = this.lastInbound = Date.now();
         this.heartbeat = setInterval(() => this.beat(), this.heartbeatMs);
-        if (this.verified) {
+        this.authOpen = () => {
           this.ev.onOpen?.();
           void this.register();
           openResolve();
-        } else {
-          this.authOpen = () => {
-            this.ev.onOpen?.();
-            void this.register();
-            openResolve();
-          };
-          this.authTimer = setTimeout(
-            () => this.rejectServer("no server hello"),
-            AUTH_TIMEOUT_MS,
-          );
-        }
+        };
+        this.authTimer = setTimeout(() => this.rejectServer("no server hello"), AUTH_TIMEOUT_MS);
       };
       this.ws.onmessage = (m: MessageEvent) => {
         if (this.isClosed) return;
@@ -224,7 +210,7 @@ export class Connection {
     const params = (f.params ?? {}) as Json;
     const ok =
       f.method === "auth.hello" &&
-      (await verifyServerHello(this.auth.serverKey!, this.nonce, params.sig));
+      (await verifyServerHello(this.auth.serverKey, this.nonce, params.sig));
     if (this.isClosed) return;
     if (!ok) return this.rejectServer("server identity mismatch");
     if (this.authTimer) clearTimeout(this.authTimer);

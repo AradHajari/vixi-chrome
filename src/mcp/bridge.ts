@@ -9,7 +9,6 @@ import { type DeviceStore, type PairingCodes, normalizeCode } from "./store";
 export const RPC_PATH = "/mcp-rpc";
 export const PAIR_PATH = "/api/browser-extension/pair";
 export const WS_PATH = "/ws/browser-extension";
-export const SUBPROTOCOL = "vixi-browser";
 /** The extension sends `vixi-browser-2, n.<nonce>`; the server proves its identity before the token is sent. */
 export const SUBPROTOCOL_V2 = "vixi-browser-2";
 const AUTH_TIMEOUT_MS = 10_000;
@@ -98,12 +97,6 @@ export const allowedHost = (host: string | undefined, port: number) =>
 export const extensionOrComputer = (origin: string | undefined) =>
   origin === undefined || /^(chrome|moz|safari-web)-extension:\/\//.test(origin);
 
-/** `vixi-browser, <token>` → token; anything else is unauthenticated. */
-export const readSubprotocolToken = (header: string | undefined) => {
-  const parts = (header ?? "").split(",").map((p) => p.trim());
-  return parts[0] === SUBPROTOCOL && parts[1] ? parts[1] : undefined;
-};
-
 const escapeHtml = (s: string) =>
   s.replace(
     /[&<>"']/g,
@@ -164,7 +157,7 @@ export class Bridge {
     noServer: true,
     maxPayload: 16 * 1024 * 1024,
     handleProtocols: (protocols) =>
-      protocols.has(SUBPROTOCOL_V2) ? SUBPROTOCOL_V2 : protocols.has(SUBPROTOCOL) ? SUBPROTOCOL : false,
+      protocols.has(SUBPROTOCOL_V2) ? SUBPROTOCOL_V2 : false,
   });
   private nextId = 0;
   private rpc: RpcRoute | null = null;
@@ -371,15 +364,9 @@ export class Bridge {
   private attach(ws: WebSocket, req: IncomingMessage) {
     const header = req.headers["sec-websocket-protocol"];
     const nonce = readSubprotocolNonce(header);
-    if (nonce) return this.handshake(ws, nonce);
-    // Legacy: the token in the header (extensions paired before server keys, and servers that have none).
-    const token = readSubprotocolToken(header);
-    const deviceId = token ? this.o.store.authenticate(token) : null;
-    if (!deviceId) {
-      ws.close(CLOSE_UNAUTHORIZED, "unauthorized");
-      return;
-    }
-    this.admit(ws, deviceId);
+    // Only the signed handshake: a token is never sent before the server proves its key.
+    if (!nonce) return ws.close(CLOSE_UNAUTHORIZED, "unauthorized");
+    this.handshake(ws, nonce);
   }
 
   /** Signs the extension's nonce, then waits for `auth.login {token}` before anything else is read or sent. */

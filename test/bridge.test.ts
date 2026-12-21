@@ -6,7 +6,7 @@ import { BrowserNode } from "../src/background/node";
 import { memoryKV } from "../src/background/store";
 import { assertNotCovered } from "../src/background/tools/common";
 import { drawPath, handoffs, runBatch, waitForHandoff } from "../src/background/tools/extra";
-import { FakeWebSocket, fakeFetch, flush } from "./helpers";
+import { FakeWebSocket, fakeFetch, flush, TEST_SERVER_KEY } from "./helpers";
 
 const ctx = () => ({ callId: "c1", tool: "browser.batch", signal: new AbortController().signal });
 
@@ -235,13 +235,22 @@ describe("pair offers", () => {
   });
 });
 
+/** The extension verifies the server's signature with WebCrypto, which settles off the event loop's timers. */
+const online = async (node: BrowserNode) => {
+  for (let i = 0; i < 200 && node.status.phase !== "online"; i++)
+    await new Promise((r) => setTimeout(r, 5));
+  expect(node.status.phase).toBe("online");
+};
+
 describe("pairing and connecting", () => {
   beforeEach(() => FakeWebSocket.reset());
   afterEach(() => FakeWebSocket.reset());
 
   function makeNode(
     ff = fakeFetch({
-      "POST /api/browser-extension/pair": () => ({ json: { deviceId: "dev-1", token: "tok-1" } }),
+      "POST /api/browser-extension/pair": () => ({
+        json: { deviceId: "dev-1", token: "tok-1", serverKey: TEST_SERVER_KEY },
+      }),
     }),
   ) {
     const local = memoryKV();
@@ -260,7 +269,7 @@ describe("pairing and connecting", () => {
     return { node, local, ff };
   }
 
-  it("pairs with the code, stores the token and registers over the vixi-browser subprotocol", async () => {
+  it("pairs with the code, pins the server key, and registers once the server proves it", async () => {
     const { node, local, ff } = makeNode();
     await node.init();
     await node.pair("localhost:3773", " vx7-k2q9 ");
@@ -278,11 +287,12 @@ describe("pairing and connecting", () => {
       server: "http://localhost:3773",
       deviceId: "dev-1",
       token: "tok-1",
+      serverKey: TEST_SERVER_KEY,
     });
-    await flush();
+    await online(node);
     const ws = FakeWebSocket.last();
     expect(ws.url).toBe("ws://localhost:3773/ws/browser-extension");
-    expect(ws.protocols).toEqual(["vixi-browser", "tok-1"]);
+    expect(ws.protocols).toEqual(["vixi-browser-2", expect.stringMatching(/^n\./)]);
     expect(ws.sent[0]).toMatchObject({
       jsonrpc: "2.0",
       method: "node.register",
@@ -301,7 +311,7 @@ describe("pairing and connecting", () => {
     const { node, local } = makeNode();
     await node.init();
     await node.pair("http://localhost:3773", "CODE1234");
-    await flush();
+    await online(node);
     FakeWebSocket.last().serverClose(4401, "revoked");
     await flush();
     expect(node.status.phase).toBe("revoked");
@@ -312,7 +322,7 @@ describe("pairing and connecting", () => {
     const { node, local } = makeNode();
     await node.init();
     await node.pair("http://localhost:3773", "CODE1234");
-    await flush();
+    await online(node);
     FakeWebSocket.last().serverClose(4409, "replaced");
     await flush();
     expect(node.status.phase).toBe("offline");
@@ -322,14 +332,19 @@ describe("pairing and connecting", () => {
     await flush();
     expect(FakeWebSocket.instances).toHaveLength(1);
     await node.reconnect();
-    await flush();
+    await online(node);
     expect(FakeWebSocket.instances).toHaveLength(2);
     expect(node.status.phase).toBe("online");
   });
 
   it("disconnecting while a connect is starting never opens a socket with the old token", async () => {
     const { node, local } = makeNode();
-    await local.set("paired", { server: "http://localhost:3773", deviceId: "d", token: "t" });
+    await local.set("paired", {
+      server: "http://localhost:3773",
+      deviceId: "d",
+      token: "t",
+      serverKey: TEST_SERVER_KEY,
+    });
     const init = node.init();
     await node.disconnect();
     await init;
@@ -338,11 +353,36 @@ describe("pairing and connecting", () => {
     expect(node.status.phase).toBe("unpaired");
   });
 
+  it("drops a pairing made before server keys and asks to pair again", async () => {
+    const { node, local } = makeNode();
+    await local.set("paired", { server: "http://localhost:3773", deviceId: "d", token: "t" });
+    await node.init();
+    expect(local.data.paired).toBeUndefined();
+    expect(node.status.phase).toBe("unpaired");
+    expect(node.status.error).toMatch(/Pair it again/);
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
+
+  it("refuses a pairing answer without a server key", async () => {
+    const { node, local } = makeNode(
+      fakeFetch({ "POST /api/browser-extension/pair": () => ({ json: { deviceId: "d", token: "t" } }) }),
+    );
+    await node.init();
+    await node.pair("http://localhost:3773", "CODE1234");
+    expect(local.data.paired).toBeUndefined();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
+
   it("a failed re-pair keeps the existing pairing", async () => {
     const { node, local } = makeNode(
       fakeFetch({ "POST /api/browser-extension/pair": () => ({ status: 410, json: {} }) }),
     );
-    const paired = { server: "http://localhost:3773", deviceId: "d", token: "t" };
+    const paired = {
+      server: "http://localhost:3773",
+      deviceId: "d",
+      token: "t",
+      serverKey: TEST_SERVER_KEY,
+    };
     await local.set("paired", paired);
     await node.init();
     await node.pair("http://localhost:3773", "BADCODE1");
@@ -352,7 +392,9 @@ describe("pairing and connecting", () => {
   it("drops an expired pairing offer instead of pairing with it", async () => {
     let now = 1_000;
     const ff = fakeFetch({
-      "POST /api/browser-extension/pair": () => ({ json: { deviceId: "d", token: "t" } }),
+      "POST /api/browser-extension/pair": () => ({
+        json: { deviceId: "d", token: "t", serverKey: TEST_SERVER_KEY },
+      }),
     });
     const node = new BrowserNode({
       local: memoryKV(),

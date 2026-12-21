@@ -55,7 +55,7 @@ async function pair(port: number, code: string) {
   return JSON.parse(r.body) as { deviceId: string; token: string; serverKey: ServerKey };
 }
 
-function connect(port: number, auth: { token: string; serverKey?: ServerKey }) {
+function connect(port: number, auth: { token: string; serverKey: ServerKey }) {
   const dispatcher = new Dispatcher({ tools: {}, registerParams: () => ({}), notify: () => undefined });
   const events: string[] = [];
   const conn = new Connection(
@@ -114,6 +114,18 @@ describe("pinned server key", () => {
     expect(conn.verified).toBe(false);
     expect(seenProtocols.join(" ")).not.toContain(token);
     expect(received.join(" ")).not.toContain(token);
+  });
+
+  it("refuses the old login with the token in the subprotocol header", async () => {
+    const { bridge, codes } = await startBridge();
+    const { token } = await pair(bridge.port, codes.mint().code);
+    const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}${WS_PATH}`, ["vixi-browser", token]);
+    const outcome = await new Promise<string>((r) => {
+      ws.once("close", (code) => r(`close ${code}`));
+      ws.once("error", (e) => r(`error ${e.message}`));
+    });
+    expect(outcome).toMatch(/close 4401|error/);
+    expect(bridge.devices()[0]?.online).toBe(false);
   });
 
   it("a revoked device cannot log in, and node.unpair revokes", async () => {

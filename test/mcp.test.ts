@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -56,16 +57,15 @@ const mintCode = async () =>
 const connectExtension = (token: string, answer: (p: Json) => Json, port = srv.bridge.port) =>
   new Promise<{ ws: WebSocket; invokes: Json[]; closed: Promise<number> }>((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/browser-extension`, [
-      "vixi-browser",
-      token,
+      "vixi-browser-2",
+      `n.${randomBytes(18).toString("base64url")}`,
     ]);
     sockets.push(ws);
     const invokes: Json[] = [];
     const closed = new Promise<number>((r) => ws.on("close", (code) => r(code)));
     ws.on("error", reject);
     ws.on("unexpected-response", () => reject(new Error("unexpected response")));
-    ws.on("open", () => {
-      expect(ws.protocol).toBe("vixi-browser");
+    const register = () =>
       ws.send(
         JSON.stringify({
           jsonrpc: "2.0",
@@ -80,10 +80,14 @@ const connectExtension = (token: string, answer: (p: Json) => Json, port = srv.b
           },
         }),
       );
-    });
+    ws.on("open", () => expect(ws.protocol).toBe("vixi-browser-2"));
     ws.on("message", (raw) => {
       const m = JSON.parse(raw.toString()) as Json;
-      if (m.id === "b1") {
+      // The signed handshake (the extension checks the signature; see handshake.test.ts), then the token.
+      if (m.method === "auth.hello")
+        ws.send(JSON.stringify({ jsonrpc: "2.0", id: "a1", method: "auth.login", params: { token } }));
+      else if (m.id === "a1") register();
+      else if (m.id === "b1") {
         expect(m.result).toEqual({ ok: true });
         ws.send(
           JSON.stringify({
@@ -271,12 +275,7 @@ describe("vixi-chrome MCP bridge", () => {
   });
 
   it("closes a bad token with 4401 and replaces an older connection with 4409", async () => {
-    const bad = new WebSocket(`ws://127.0.0.1:${srv.bridge.port}/ws/browser-extension`, [
-      "vixi-browser",
-      "nope",
-    ]);
-    sockets.push(bad);
-    expect(await new Promise((r) => bad.on("close", (c) => r(c)))).toBe(4401);
+    await expect(connectExtension("nope", () => ({ ok: true }))).rejects.toThrow("closed 4401");
 
     const res = await pair(await mintCode());
     const { token } = (await res.json()) as { token: string };

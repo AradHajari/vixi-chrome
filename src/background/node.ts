@@ -29,8 +29,8 @@ export interface Paired {
   server: string;
   deviceId: string;
   token: string;
-  /** The server's identity, pinned at pairing (standalone vixi-chrome servers send one). */
-  serverKey?: ServerKey;
+  /** The server's identity, pinned at pairing. */
+  serverKey: ServerKey;
 }
 
 export type Badge = "online" | "busy" | "paused" | "off" | "reconnecting";
@@ -159,7 +159,11 @@ export class BrowserNode {
   // ------------------------------------------------------------------ lifecycle
   async init(): Promise<void> {
     await this.settings();
-    this.paired = (await this.d.local.get<Paired>(PAIRED)) ?? null;
+    const stored = await this.d.local.get<Paired>(PAIRED);
+    // A pairing from before server keys cannot prove who it talks to: it must be made again.
+    const legacy = !!stored && !isServerKey(stored.serverKey);
+    if (legacy) await this.d.local.remove(PAIRED);
+    this.paired = legacy ? null : (stored ?? null);
     const offer = await this.storedOffer();
     const last = await this.d.session.get<Status>(STATUS_KEY).catch(() => undefined);
     if (this.paired) {
@@ -176,7 +180,9 @@ export class BrowserNode {
         phase: last?.phase === "revoked" ? "revoked" : "unpaired",
         server: last?.server ?? "",
         offer,
-        error: last?.error ?? null,
+        error: legacy
+          ? "This browser was paired by an older version. Pair it again to keep using Vixi."
+          : (last?.error ?? null),
       });
     }
   }
@@ -230,7 +236,12 @@ export class BrowserNode {
       token?: unknown;
       serverKey?: unknown;
     };
-    if (typeof j.deviceId !== "string" || typeof j.token !== "string" || !j.token)
+    if (
+      typeof j.deviceId !== "string" ||
+      typeof j.token !== "string" ||
+      !j.token ||
+      !isServerKey(j.serverKey)
+    )
       return this.pairFailed(server, "Vixi sent an unexpected answer.", "server");
     // The old pairing (if any) is only dropped once the new one is in hand: a failed re-pair keeps it.
     if (this.paired) await this.forget();
@@ -238,7 +249,7 @@ export class BrowserNode {
       server,
       deviceId: j.deviceId,
       token: j.token,
-      ...(isServerKey(j.serverKey) ? { serverKey: j.serverKey } : {}),
+      serverKey: j.serverKey,
     };
     this.replaced = false;
     await this.d.local.set(PAIRED, this.paired);

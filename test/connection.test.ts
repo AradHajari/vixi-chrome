@@ -7,7 +7,7 @@ import {
   type WsCtor,
 } from "../src/background/connection";
 import { Dispatcher } from "../src/background/hnp";
-import { FakeWebSocket, flush } from "./helpers";
+import { FakeWebSocket, flush, TEST_SERVER_KEY } from "./helpers";
 
 const params = () => ({
   deviceId: "dev-1",
@@ -26,7 +26,7 @@ function setup(heartbeatMs = 20_000, maxPerSec = 40) {
   const events: string[] = [];
   const conn: Connection = new Connection(
     "wss://vixi.test/ws/browser-extension",
-    { token: "tok-123" },
+    { token: "tok-123", serverKey: TEST_SERVER_KEY },
     dispatcher,
     params,
     {
@@ -44,11 +44,11 @@ describe("Connection", () => {
   beforeEach(() => FakeWebSocket.reset());
   afterEach(() => vi.useRealTimers());
 
-  it("sends the token in the vixi-browser subprotocol and registers on open with plain JSON-RPC", async () => {
+  it("asks the server to sign a nonce and registers with plain JSON-RPC once it has", async () => {
     const { conn, ws } = setup();
     await conn.opened;
     expect(ws().url).toBe("wss://vixi.test/ws/browser-extension");
-    expect(ws().protocols).toEqual(["vixi-browser", "tok-123"]);
+    expect(ws().protocols).toEqual(["vixi-browser-2", expect.stringMatching(/^n\.[\w-]{32}$/)]);
     expect(ws().sent[0]).toMatchObject({
       jsonrpc: "2.0",
       method: "node.register",
@@ -60,6 +60,7 @@ describe("Connection", () => {
   it("retries register after an error and reports it once answered", async () => {
     vi.useFakeTimers();
     const { conn, events, ws } = setup(60_000);
+    await conn.opened;
     await vi.advanceTimersByTimeAsync(0);
     const first = ws()
       .rpcs()
@@ -163,11 +164,11 @@ describe("Connection", () => {
     const { conn, ws } = setup(60_000, 5);
     await vi.advanceTimersByTimeAsync(0);
     await conn.opened;
-    const base = ws().sent.length; // node.register
+    const base = ws().sent.length; // node.register (auth.login also counts, but the fake keeps it out of `sent`)
     for (let i = 0; i < 10; i++) conn.notify("x", { i });
-    expect(ws().sent.length - base).toBe(5 - base);
+    expect(ws().sent.length - base).toBe(5 - 2);
     await vi.advanceTimersByTimeAsync(1010);
-    expect(ws().sent.length).toBe(10); // 5 more in the next second
+    expect(ws().sent.length - base).toBe(5 - 2 + 5); // 5 more in the next second
     await vi.advanceTimersByTimeAsync(1010);
     expect(ws().sent.length).toBe(base + 10);
     conn.close();
