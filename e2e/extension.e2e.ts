@@ -50,6 +50,19 @@ describe("a real browser", () => {
       return { windows: (await chrome.windows.getAll()).length, active: t.active, group: g.title };
     }, tab);
     expect(placed).toEqual({ windows: windowsBefore, active: false, group: "Vixi" });
+
+    // A link that opens a tab: Vixi adopts it as its own and reports it.
+    const popup = JSON.parse(textOf(await ok("chrome_act", { tab, kind: "click", selector: "#popup" }))) as {
+      new_tabs?: Array<{ tab: string; url: string }>;
+    };
+    const opened2 = popup.new_tabs?.[0]?.tab;
+    expect(popup.new_tabs?.[0]?.url).toContain("?popup");
+    const where = await vixi.worker.evaluate(async (id) => {
+      const t = await chrome.tabs.get(Number(id));
+      return { active: t.active, group: t.groupId >= 0 ? (await chrome.tabGroups.get(t.groupId)).title : null };
+    }, opened2);
+    expect(where).toEqual({ active: false, group: "Vixi" });
+    await ok("chrome_close", { tab: opened2 });
     // No tab: the current tab is the one just used, not whatever else is open.
     expect(textOf(await ok("chrome_read", { kind: "text" }))).toContain("Hello, Ada");
 

@@ -381,29 +381,51 @@ export function watchNewTabs(
   const seen: chrome.tabs.Tab[] = [];
   // Chrome selects a tab a link opens. The user's view stays: whatever tab was selected in that window before is selected again.
   const shown = new Map<number, number>();
+  let openerWindow: number | undefined;
   void chrome.tabs
-    .query({ active: true })
-    .then((ts) => {
-      for (const x of ts) if (x.id != null) shown.set(x.windowId, x.id);
+    .get(openerId)
+    .then(async (o) => {
+      openerWindow = o.windowId;
+      const [sel] = await chrome.tabs.query({ active: true, windowId: o.windowId });
+      if (sel?.id != null) shown.set(o.windowId, sel.id);
     })
     .catch(() => undefined);
-  // A click in a BACKGROUND tab: Chrome names the window's selected tab (the user's) as the new tab's opener, not Vixi's tab.
-  const ours = (t: chrome.tabs.Tab) =>
-    t.openerTabId === openerId ||
-    (t.openerTabId != null && shown.get(t.windowId) === t.openerTabId);
-  const on = (t: chrome.tabs.Tab) => {
-    if (t.id == null || !ours(t)) return;
+  // A click in a BACKGROUND tab: Chrome names the window's selected tab (the user's) as the new tab's opener, not Vixi's.
+  // Such a tab is ours only when Vixi's tab really opened a window (CDP Page.windowOpen), one for one; otherwise it is a
+  // tab the user opened from their own tab at the same moment, and it is left alone.
+  let opens = 0;
+  const stopListening = d.cdp.listen((tabId, method) => {
+    if (tabId === openerId && method === "Page.windowOpen") opens++;
+  });
+  const pending: chrome.tabs.Tab[] = [];
+  const adopt = (t: chrome.tabs.Tab) => {
     seen.push(t);
     const prev = shown.get(t.windowId);
     if (t.active && prev != null && prev !== t.id)
       void chrome.tabs.update(prev, { active: true }).catch(() => undefined);
   };
+  const viaUserTab = (t: chrome.tabs.Tab) =>
+    t.openerTabId != null &&
+    t.windowId === openerWindow &&
+    shown.get(t.windowId) === t.openerTabId;
+  const credit = () => opens > seen.filter((t) => t.openerTabId !== openerId).length;
+  const on = (t: chrome.tabs.Tab) => {
+    if (t.id == null) return;
+    if (t.openerTabId === openerId) return adopt(t);
+    if (viaUserTab(t) && credit()) return adopt(t);
+    pending.push(t); // the windowOpen event (or the opener's window) may be known only a moment later: see collect()
+  };
   chrome.tabs.onCreated.addListener(on);
   return {
-    stop: () => chrome.tabs.onCreated.removeListener(on),
+    stop: () => {
+      chrome.tabs.onCreated.removeListener(on);
+      stopListening();
+    },
     async collect(settleMs = 700) {
       await sleep(settleMs);
       chrome.tabs.onCreated.removeListener(on);
+      stopListening();
+      for (const t of pending) if (viaUserTab(t) && credit()) adopt(t);
       const out: Array<{ tab: string; url: string; title: string }> = [];
       for (const s of seen) {
         const t = await chrome.tabs.get(s.id!).catch(() => null);
