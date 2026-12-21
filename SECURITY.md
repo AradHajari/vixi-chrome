@@ -53,7 +53,9 @@ within a week.
   extension's options if you do not want that.
 - **Malware running as your user** can read your browser profile anyway; Vixi does not try to defend against it.
 - **Chrome's debugger banner** ("… started debugging this browser") appears while Vixi uses the debugger. That is
-  Chrome telling you the truth; Vixi does not hide it.
+  Chrome telling you the truth; Vixi does not hide it. Chrome shows it on every tab, not only Vixi's, and resizes the
+  page when it comes or goes, so Vixi keeps it steady while the agent works and lets it go about 10 minutes after the
+  agent's last call or when the agent's tabs are closed. Pressing **Cancel** on it stops Vixi on that tab.
 - **Regular expressions** that tools accept (filters, `contains`) are length-limited, but a pathological pattern can
   still keep the extension busy for a moment.
 

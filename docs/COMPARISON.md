@@ -87,6 +87,18 @@ was fixed with a test that fails without the fix. Commit history has the details
 | Server key | Two first starts could both write it; read errors rotated it | Created once, never overwritten |
 | Daemon | Inherited the agent's whole environment | Minimal environment, 0700 home, exclusive temp files |
 
+## Staying out of the user's way
+
+Found by using Vixi on real work (Word, Jira) in a signed-in browser, each fixed and checked in a real browser:
+
+| Problem | Cause | Now |
+| --- | --- | --- |
+| A new Chrome window per task | `chrome_open` made its own window | Background tab in the user's last-focused window, in the red Vixi group |
+| Heavy pages flashed dark after each action | The indicator was removed and rebuilt (blur layer, entrance animation) around every screenshot | Hidden with `visibility` only; no backdrop blur, no endless animation |
+| Pages resized during screenshots | `captureBeyondViewport` was on for every element or full-page shot | Only when the picture reaches past the screen (end-to-end test counts resizes) |
+| Every tab jumped when the debugging bar came and went | The debugger let go of Vixi's tabs while the model was thinking | Stays attached until the agent has been quiet for 10 minutes or closes its tabs |
+| Some steps showed nothing on screen | Console, network, storage, emulation and dialog had no label for 4 s | Every step says what it is doing |
+
 ## Method notes and limits
 
 - Public pages change; numbers will drift. The scripts and pins are there so anyone can rerun them.

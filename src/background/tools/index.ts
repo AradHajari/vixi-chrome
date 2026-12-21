@@ -154,6 +154,11 @@ export async function cdpScreenshot(
     o.viewport.w = Math.round(vv.clientWidth);
     o.viewport.h = Math.round(vv.clientHeight);
   }
+  const beyond =
+    clip.x < vv.pageX ||
+    clip.y < vv.pageY ||
+    clip.x + clip.width > vv.pageX + vv.clientWidth + 0.5 ||
+    clip.y + clip.height > vv.pageY + vv.clientHeight + 0.5;
   let data = "";
   for (let i = 0; i < 6; i++) {
     if (signal.aborted) throw signal.reason;
@@ -161,7 +166,9 @@ export async function cdpScreenshot(
       format: o.highRes ? "png" : "jpeg",
       ...(!o.highRes ? { quality } : {}),
       clip: { ...clip, scale },
-      captureBeyondViewport: o.fullPage || !!o.rect,
+      // Capturing beyond the viewport makes Chrome resize the page while it captures (visible on the user's screen, and a
+      // heavy page redraws): only when the picture really reaches past what is on screen.
+      captureBeyondViewport: beyond,
       fromSurface: true,
     });
     data = r.data;

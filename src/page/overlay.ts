@@ -96,32 +96,30 @@ const STAR =
 // The Vixi design tokens this indicator needs (docs/design/SYSTEM.md), inlined because a shadow root in someone else's
 // page cannot load the extension stylesheet. Same names and values as packages/ui/src/styles. The bar is an always-dark
 // "stage" surface (--stage-bg / --stage-fg), so the neutral states are the dark-theme values in both colour schemes.
-// Soft: the bar is a glass capsule (like the app's toast), its buttons are capsules, Stop is soft red.
+// Soft: the bar is a dark capsule, its buttons are capsules, Stop is soft red.
 const CSS = `
 :host { all: initial;
   --stage-bg: #0b0b10; --stage-fg: #f5f5f7; --muted: #a1a1aa; --logo-star: #ef4036; --danger: #ff6369; --danger-soft: rgb(255 99 105 / 0.16);
   --hairline: rgb(255 255 255 / 0.1); --hover: rgb(255 255 255 / 0.07); --pressed: rgb(255 255 255 / 0.12);
   --r-full: 999px; --h-sm: 28px;
   --e-2: 0 0 0 1px var(--hairline), 0 12px 32px -8px rgb(0 0 0 / 0.7);
-  --glass: color-mix(in oklab, var(--stage-bg) 84%, transparent); --glass-blur: blur(24px) saturate(1.6);
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1); --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1); --t-1: 120ms; --t-2: 200ms; --t-3: 320ms; }
 * { box-sizing: border-box; }
-/* The red edge: a steady line, plus a soft glow layer that breathes (opacity only) while Vixi is acting. */
+/* The red edge: a steady line plus a soft glow while Vixi is acting. Nothing here animates continuously, and nothing blurs
+   the page behind it: over heavy pages (Word, Docs, canvases) both make Chrome repaint the whole tab, which flashes. */
 .frame, .frame::after { position: fixed; inset: 0; pointer-events: none; }
 .frame { z-index: 2147483646; box-shadow: inset 0 0 0 3px var(--logo-star); transition: opacity var(--t-3) var(--ease-out); }
 .frame::after { content: ""; box-shadow: inset 0 0 28px 4px color-mix(in srgb, var(--logo-star) 40%, transparent); }
 .frame.idle { opacity: .45; }
 .frame.idle::after { opacity: 0; }
 .frame.takeover, .frame.stopped { opacity: 0; }
-@keyframes vx-breathe { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
 @keyframes vx-rise { from { opacity: 0; transform: translate3d(0, 8px, 0); } }
 @keyframes vx-fade { from { opacity: 0; } }
 .dock { position: fixed; inset-inline: 0; bottom: 16px; display: flex; justify-content: center; z-index: 2147483647; pointer-events: none;
   font: 500 13px/18px "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif; }
 .bar { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 8px 8px 16px; max-width: min(92vw, 560px); white-space: nowrap;
-  background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
+  background: var(--stage-bg);
   color: var(--stage-fg); border-radius: var(--r-full); box-shadow: var(--e-2); }
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .bar { background: var(--stage-bg); } }
 [dir=rtl] .bar { padding: 8px 16px 8px 8px; }
 .logo { width: 20px; height: 20px; flex: none; display: block; }
 .text { display: flex; flex-direction: column; min-width: 0; }
@@ -143,9 +141,7 @@ button.danger:hover, button.danger:focus-visible { background: color-mix(in okla
 .dock.compact:hover .bar, .dock.compact:focus-within .bar { padding: 8px 8px 8px 16px; gap: 12px; }
 [dir=rtl].dock.compact:hover .bar, [dir=rtl].dock.compact:focus-within .bar { padding: 8px 16px 8px 8px; }
 .dock.compact:hover .text, .dock.compact:hover .btns, .dock.compact:focus-within .text, .dock.compact:focus-within .btns { display: flex; }
-.dock.hidden, .frame.hidden { display: none; }
 @media (prefers-reduced-motion: no-preference) {
-  .frame.active::after { animation: vx-breathe 2.6s ease-in-out infinite; }
   .bar { animation: vx-rise var(--t-3) var(--ease-out) both; }
   .dock.compact:hover .text, .dock.compact:hover .btns, .dock.compact:focus-within .text, .dock.compact:focus-within .btns { animation: vx-fade var(--t-2) var(--ease-out) both; }
 }
@@ -163,7 +159,7 @@ button.danger:hover, button.danger:focus-visible { background: color-mix(in okla
   font: 600 12px/16px "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
   transition: transform var(--dur, 380ms) cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms var(--ease-out); }
 .cur.on { opacity: 1; }
-.cur.hidden, .frame.off, .dock.off { display: none; }
+.frame.off, .dock.off { display: none; }
 .cur-arrow { position: absolute; left: -3px; top: -3px; width: 24px; height: 24px; overflow: visible; transform-origin: 3px 3px;
   filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.4)) drop-shadow(0 5px 10px rgb(0 0 0 / 0.28)); }
 .cur-tag { position: absolute; top: 20px; left: 14px; display: inline-flex; align-items: center; gap: 5px; max-width: 280px; white-space: nowrap;
@@ -191,11 +187,12 @@ button.danger:hover, button.danger:focus-visible { background: color-mix(in okla
 @keyframes vx-ripple { 0% { transform: scale(0.35); opacity: 0.95; } 100% { transform: scale(1.7); opacity: 0; } }
 @keyframes vx-press { 0%, 100% { transform: scale(1); } 40% { transform: scale(0.82); } }
 @keyframes vx-dot { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+@keyframes vx-halo { 0%, 100% { opacity: 0.45; } 50% { opacity: 0.9; } }
 @keyframes vx-bob { 0%, 100% { translate: 0 -1px; } 50% { translate: 0 2px; } }
 @media (prefers-reduced-motion: no-preference) {
   .cur.click .cur-ripple { animation: vx-ripple 650ms var(--ease-out) both; }
   .cur.click .cur-arrow { animation: vx-press 260ms var(--ease-out); }
-  .cur[data-action="hover"] .cur-halo { animation: vx-breathe 1.2s ease-in-out infinite; }
+  .cur[data-action="hover"] .cur-halo { animation: vx-halo 1.2s ease-in-out infinite; }
   .cur-typing i { animation: vx-dot 1s ease-in-out infinite; }
   .cur-typing i:nth-child(2) { animation-delay: 0.15s; }
   .cur-typing i:nth-child(3) { animation-delay: 0.3s; }
@@ -357,15 +354,12 @@ function build(): Api {
           render(m);
           break;
         case "hide":
-          // Screenshots must not contain the indicator.
-          frame.classList.add("hidden");
-          dock.classList.add("hidden");
-          cursor.el.classList.add("hidden");
+          // Screenshots must not contain the indicator. visibility keeps its layers and animations as they are, so
+          // showing it again repaints nothing else on the page (display: none rebuilt them, and the page flashed).
+          host.style.visibility = "hidden";
           break;
         case "show":
-          frame.classList.remove("hidden");
-          dock.classList.remove("hidden");
-          cursor.el.classList.remove("hidden");
+          host.style.visibility = "";
           break;
         case "interactive":
           dock.classList.toggle("locked", m.interactive === false);

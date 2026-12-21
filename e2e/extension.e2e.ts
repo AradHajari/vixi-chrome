@@ -92,6 +92,18 @@ describe("a real browser", () => {
     await ok("chrome_close", { tab });
   });
 
+  it("takes screenshots without resizing the page (a resize makes heavy pages redraw and flash)", async () => {
+    const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/resize` }))) as { tab: string };
+    await ok("chrome_screenshot", { tab }); // the first attach may show Chrome's debugging bar once
+    await ok("chrome_evaluate", { tab, expression: "window.__resizes = 0" });
+    for (const shot of [{}, { fullPage: true }, { selector: "#go" }, { clip: { x: 0, y: 0, width: 40, height: 40 } }])
+      await ok("chrome_screenshot", { tab, ...shot });
+    await ok("chrome_act", { tab, kind: "click", selector: "#go" });
+    const { value } = JSON.parse(textOf(await ok("chrome_evaluate", { tab, expression: "window.__resizes" })));
+    expect(value).toBe(0);
+    await ok("chrome_close", { tab });
+  });
+
   it("refuses what it must refuse", async () => {
     const own = await call("chrome_open", { url: `${vixi.srv.bridge.origin}/pair` });
     expect(own.isError).toBe(true);

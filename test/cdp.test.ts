@@ -1,5 +1,5 @@
 // TST-ext-p2-005: Cancel on Chrome's debugging bar means stop.
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CdpManager } from "../src/background/tools/cdp";
 
 function fakeApi() {
@@ -34,5 +34,43 @@ describe("CdpManager and the debugging bar", () => {
     const cdp = new CdpManager(f.api, 30_000, () => 1);
     f.detach(3, "replaced_with_devtools");
     expect(cdp.userCancelled(3)).toBe(false);
+  });
+
+  describe("keeps Chrome's debugging bar steady while the agent works", () => {
+    afterEach(() => vi.useRealTimers());
+    const setup = () => {
+      vi.useFakeTimers();
+      const detached: number[] = [];
+      const api = {
+        ...fakeApi().api,
+        detach: async ({ tabId }: { tabId: number }) => void detached.push(tabId),
+      } as unknown as typeof chrome.debugger;
+      const cdp = new CdpManager(api, 30_000, () => Date.now(), 600_000);
+      return { cdp, detached };
+    };
+
+    it("a tab Vixi opened stays attached between calls and detaches once Vixi has gone quiet", async () => {
+      const { cdp, detached } = setup();
+      await cdp.ensure(1);
+      cdp.pin(1);
+      cdp.unpin(1, true); // the session released it after the model went quiet for a while
+      await vi.advanceTimersByTimeAsync(300_000);
+      await cdp.ensure(2); // still working, in another tab
+      await vi.advanceTimersByTimeAsync(500_000);
+      expect(cdp.isAttached(1)).toBe(true);
+      expect(detached).not.toContain(1);
+      await vi.advanceTimersByTimeAsync(100_001);
+      expect(cdp.isAttached(1)).toBe(false);
+      expect(detached).toContain(1);
+    });
+
+    it("the user's own tab still detaches 30 s after Vixi lets it go", async () => {
+      const { cdp } = setup();
+      await cdp.ensure(5);
+      cdp.pin(5);
+      cdp.unpin(5);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(cdp.isAttached(5)).toBe(false);
+    });
   });
 });

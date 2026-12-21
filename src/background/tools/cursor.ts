@@ -248,10 +248,17 @@ export const LOOK_LABEL: Record<string, CursorKey> = {
   "browser.screenshot": "viewing",
   "browser.dom": "looking",
   "browser.find": "searching",
-  "browser.evaluate": "checking",
+  // A script may change the page as well as read it.
+  "browser.evaluate": "working",
   "browser.wait": "waiting",
   "browser.upload": "upload",
   "browser.pdf": "finishing",
+  "browser.console": "checking",
+  "browser.errors": "checking",
+  "browser.network": "checking",
+  "browser.storage": "checking",
+  "browser.emulate": "working",
+  "browser.dialog": "working",
 };
 const LOOK_EVERY_MS = 1500;
 /** A step with a pointer or keys that is still running after this long says "Still working…". */

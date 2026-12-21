@@ -3,8 +3,11 @@
 // debugger holds the tab (DevTools, another extension), callers fall back to chrome.scripting + synthetic events.
 //
 // A tab that is in Vixi's session is PINNED: the debugger stays attached (so console / network history and
-// emulation survive between calls, and Chrome's "debugging" bar does not flicker), and detaches when the
-// session releases the tab. Unpinned tabs detach after 30 s idle as before.
+// emulation survive between calls), and detaches when the session releases the tab. A tab Vixi opened then LINGERS
+// until Vixi has made no call at all for WORK_IDLE_MS: Chrome shows its "started debugging this browser" bar on every
+// tab while any debugger is attached, and each time it comes or goes every tab is resized (heavy pages like Word
+// redraw, which flashes). So the bar comes once when the agent starts and goes once when it is done, not between
+// calls while the model thinks. Other tabs (the user's own) detach after 30 s idle.
 import { ENABLE_COMMANDS, TabLog } from "./logs";
 
 export class CdpUnavailable extends Error {}
@@ -16,6 +19,7 @@ export class CdpDialogOpen extends Error {
 }
 
 export const IDLE_DETACH_MS = 30_000;
+export const WORK_IDLE_MS = 10 * 60_000;
 
 type DebuggerApi = typeof chrome.debugger;
 
@@ -34,6 +38,8 @@ export class CdpManager {
   private blocked = new Map<number, number>(); // tabId -> blocked until (ms)
   private cancelled = new Map<number, number>(); // tabId -> the user cancelled Chrome's debugging bar until (ms)
   private pinned = new Set<number>();
+  private lingering = new Set<number>();
+  private lastUse = 0;
   /** Logs outlive a debugger detach for a while (the model asks for them after the idle detach). */
   private logs = new Map<number, TabLog>();
   /** Called when the user cancels Chrome's debugging bar on a tab. */
@@ -47,6 +53,7 @@ export class CdpManager {
     private api: DebuggerApi | undefined,
     private idleMs = IDLE_DETACH_MS,
     private now: () => number = Date.now,
+    private workIdleMs = WORK_IDLE_MS,
   ) {
     api?.onDetach.addListener((source, reason) => {
       if (source.tabId == null) return;
@@ -117,6 +124,7 @@ export class CdpManager {
 
   pin(tabId: number) {
     this.pinned.add(tabId);
+    this.lingering.delete(tabId);
     const s = this.sessions.get(tabId);
     if (s?.timer) {
       clearTimeout(s.timer);
@@ -124,8 +132,10 @@ export class CdpManager {
     }
   }
 
-  unpin(tabId: number) {
+  /** `linger`: a tab Vixi opened, kept attached until Vixi's work goes quiet (see the top of this file). */
+  unpin(tabId: number, linger = false) {
     if (!this.pinned.delete(tabId)) return;
+    if (linger) this.lingering.add(tabId);
     this.touch(tabId);
   }
 
@@ -136,6 +146,7 @@ export class CdpManager {
   /** Attach now (and enable the DevTools domains) so the tab's console / network history starts filling. */
   async ensure(tabId: number): Promise<boolean> {
     if (!this.usable(tabId)) return false;
+    this.lastUse = this.now();
     try {
       await this.attach(tabId);
       this.touch(tabId);
@@ -190,9 +201,15 @@ export class CdpManager {
     const s = this.sessions.get(tabId);
     if (!s) return;
     if (s.timer) clearTimeout(s.timer);
-    s.timer = this.pinned.has(tabId)
-      ? null
-      : setTimeout(() => void this.detach(tabId), this.idleMs);
+    s.timer = null;
+    if (this.pinned.has(tabId)) return;
+    if (!this.lingering.has(tabId)) {
+      s.timer = setTimeout(() => void this.detach(tabId), this.idleMs);
+      return;
+    }
+    const quietFor = this.now() - this.lastUse;
+    if (quietFor >= this.workIdleMs) return void this.detach(tabId);
+    s.timer = setTimeout(() => this.touch(tabId), this.workIdleMs - quietFor);
   }
 
   async send<T = Record<string, unknown>>(
@@ -201,6 +218,7 @@ export class CdpManager {
     params: Record<string, unknown> = {},
   ): Promise<T> {
     if (!this.usable(tabId)) throw new CdpUnavailable("debugger unavailable for this tab");
+    this.lastUse = this.now();
     await this.attach(tabId);
     this.touch(tabId);
     const log = this.log(tabId);
@@ -244,6 +262,7 @@ export class CdpManager {
     this.blocked.delete(tabId);
     this.cancelled.delete(tabId);
     this.pinned.delete(tabId);
+    this.lingering.delete(tabId);
     this.logs.delete(tabId);
   }
 

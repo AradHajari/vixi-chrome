@@ -297,7 +297,7 @@ export class VixiSession {
     this.timers.delete(tabId);
     if (!rec) return;
     this.recs.delete(tabId);
-    this.cdp.unpin(tabId);
+    this.cdp.unpin(tabId, rec.opened);
     try {
       await this.onRelease?.(tabId, reason);
     } catch {

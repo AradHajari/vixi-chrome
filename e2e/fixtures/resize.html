@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Resize watch</title></head>
+  <body>
+    <h1>Resize watch</h1>
+    <button id="go" type="button">Go</button>
+    <script>
+      // Every resize the page sees: a heavy page (Word, Docs) redraws on each, and the user sees it flash.
+      window.__resizes = 0;
+      addEventListener("resize", () => window.__resizes++);
+    </script>
+  </body>
+</html>

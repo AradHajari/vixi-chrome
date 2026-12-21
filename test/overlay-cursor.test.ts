@@ -279,10 +279,13 @@ describe("overlay cursor", () => {
     expect(cur().classList.contains("on")).toBe(false);
     send({ op: "set", state: "active" });
     send({ op: "cursor", x: 300, y: 300, action: "move", labelKey: "clickAny" });
+    // Hidden for a screenshot without tearing its layers down (display: none made heavy pages repaint and flash).
+    const host = document.querySelector("[data-vixi-overlay]") as HTMLElement;
     send({ op: "hide" });
-    expect(cur().classList.contains("hidden")).toBe(true);
+    expect(host.style.visibility).toBe("hidden");
+    expect(cur().classList.contains("on")).toBe(true);
     send({ op: "show" });
-    expect(cur().classList.contains("hidden")).toBe(false);
+    expect(host.style.visibility).toBe("");
   });
 
   it("drag: glides to the start, holds, then to the end", () => {
