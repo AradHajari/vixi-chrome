@@ -11,7 +11,8 @@
     "watch": "node scripts/build.mjs --watch",
     "zip": "node scripts/build.mjs --store && node scripts/zip.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts"
   },
   "devDependencies": {
     "@types/chrome": "0.3.4",
@@ -20,6 +21,7 @@
     "esbuild": "0.28.2",
     "happy-dom": "20.14.5",
     "js-tiktoken": "^1.0.21",
+    "playwright": "^1.66.1",
     "typescript": "^5.9.3",
     "vitest": "^4.0.0",
     "ws": "8.22.0"

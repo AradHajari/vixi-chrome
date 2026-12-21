@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Fixture form</title></head>
+  <body>
+    <h1>Greeter</h1>
+    <label>Name <input id="name" name="name"></label>
+    <button id="greet" type="button">Greet</button>
+    <p id="out"></p>
+    <label>Attachment <input id="file" type="file"></label>
+    <p id="picked"></p>
+    <label>Card <input id="card" autocomplete="cc-number" value="4242424242424242"></label>
+    <script>
+      document.getElementById("greet").addEventListener("click", () => {
+        const name = document.getElementById("name").value;
+        document.getElementById("out").textContent = "Hello, " + name;
+        console.log("greeted " + name);
+      });
+      document.getElementById("file").addEventListener("change", (e) => {
+        document.getElementById("picked").textContent = "picked " + e.target.files[0].name;
+      });
+      fetch("/missing.json").catch(() => {});
+    </script>
+  </body>
+</html>
