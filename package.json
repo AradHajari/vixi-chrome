@@ -1,7 +1,8 @@
 {
   "name": "vixi-chrome",
   "version": "1.0.0",
-  "description": "Vixi for Chrome: lets Vixi agents see and use your browser tabs, with your logins.",
+  "private": true,
+  "description": "Let coding agents use your real, signed-in Chrome through MCP, in background tabs.",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -33,5 +34,21 @@
   },
   "allowScripts": {
     "esbuild@0.28.2": true
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AradHajari/vixi-chrome.git"
+  },
+  "homepage": "https://github.com/AradHajari/vixi-chrome#readme",
+  "bugs": {
+    "url": "https://github.com/AradHajari/vixi-chrome/issues"
+  },
+  "keywords": [
+    "mcp",
+    "chrome",
+    "chrome-extension",
+    "browser-automation",
+    "ai-agents",
+    "model-context-protocol"
+  ]
 }

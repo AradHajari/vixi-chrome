@@ -1,0 +1,5 @@
+Vixi for Chrome
+Copyright 2026 The Vixi for Chrome authors
+
+This product includes ws (https://github.com/websockets/ws), MIT License,
+bundled into dist-mcp/cli.mjs, which carries its license text.

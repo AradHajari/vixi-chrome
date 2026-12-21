@@ -1,0 +1,70 @@
+# Protocol
+
+How the MCP server and the extension talk. You need this only to build another server for the extension, or another
+client for the server. The source of truth is the code; this page names the parts and the rules they keep.
+
+## Pieces
+
+- **`cli.mjs`** (stdio): one per MCP client. Speaks MCP (protocol `2025-11-25`, older versions accepted) on stdin and
+  stdout, and forwards `chrome_*` calls to the daemon over loopback HTTP.
+- **Daemon** (`cli.mjs serve`): owns the loopback port (default `19989`), the paired devices and the server key, in
+  `VIXI_CHROME_HOME` (default `~/.vixi/chrome-extension`, mode 0700). `bridge.json` there names its port, pid,
+  version and a random secret.
+- **Extension:** an MV3 service worker that keeps one WebSocket to the daemon and runs `browser.*` tools.
+
+## HTTP (loopback only)
+
+The daemon answers only `Host: 127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` (no DNS rebinding) and sends
+no CORS headers.
+
+| Route | Who | What |
+| --- | --- | --- |
+| `GET /pair?code=…` | the user | The pairing page. It offers the code to the extension (a `<meta name="vixi-browser-pair">`) only while that code is open. |
+| `POST /api/browser-extension/pair` | the extension | `{code, label, browser, extensionVersion}` → `{deviceId, token, serverKey}`. JSON only (415), never from a web origin (403). Ten wrong codes burn every open code. |
+| `GET /health` | anyone local | `{ok, online}` |
+| `POST /mcp-rpc` | `cli.mjs` | `Authorization: Bearer <secret from bridge.json>`; `{name, arguments}` → `{ok, result}` or `{ok:false, error}`. Closing the request cancels the call. |
+
+`serverKey` is the public half (JWK, P-256) of the daemon's identity key, `server-key.pem`. The extension pins it.
+
+## WebSocket `/ws/browser-extension`
+
+Upgrades come only from an extension origin or a non-browser client.
+
+### Handshake
+
+1. The extension opens the socket with subprotocols `["vixi-browser-2", "n.<nonce>"]` (a fresh random nonce).
+2. The server sends `{"method":"auth.hello","params":{"sig":…}}`: an ECDSA P-256 / SHA-256 signature, IEEE P1363,
+   base64url, over the UTF-8 text `vixi-chrome server hello <nonce>`.
+3. The extension checks it against the pinned key. Only then does it send the request `auth.login {token}`; the
+   server answers `{ok:true}` or closes with 4401.
+4. The extension sends `node.register {deviceId, label, browser, extensionVersion, tools}`.
+
+No token ever travels before step 3, so a process that takes the port first learns nothing. A server without a key, or
+a token in the subprotocol header, is refused by both ends. Close codes from a server that has not signed are ignored
+(an impostor cannot revoke a pairing).
+
+### Frames
+
+JSON-RPC 2.0 text frames, at most 1 MB each, at most 40 a second from the extension.
+
+| Method | Direction | Meaning |
+| --- | --- | --- |
+| `node.register` | ext → server | The device and the tools it offers |
+| `node.ping` | ext → server, every 20 s | Heartbeat; no answer closes the socket (4900) |
+| `tabs.update` | ext → server | `{tabs: [{tabId, title, url, active, agent?}]}`, URLs already redacted |
+| `tool.invoke` | server → ext | `{call_id, tool, args, timeout_s}` → `{call_id, ok, result, truncated}` |
+| `tool.cancel` | server → ext | `{call_id}`: stop that call |
+| `node.unpair` | ext → server | The user disconnected: the server forgets the device |
+| `stream.*` | both | A live view of a tab (start, frame, ack, stop, ended) |
+
+A failed tool returns `ok:false` with `result: {error: {code, message}}`. Codes: `invalid`, `no_tab`, `no_element`,
+`timeout`, `not_allowed`, `restricted_url`, `paused`, `stopped`, `user_stopped`, `cancelled`, `unreachable`.
+
+### Close codes
+
+| Code | Meaning |
+| --- | --- |
+| 4401, 4403 | Unauthorized or revoked: the extension forgets its pairing (only if the server had signed) |
+| 4409 | Replaced by a newer socket from the same device: the extension does not reconnect by itself |
+| 4900 | No heartbeat answer, or the login failed |
+| 4901 | The server could not prove the pinned key |
