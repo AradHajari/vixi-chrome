@@ -244,7 +244,7 @@ export function assertNotCovered(covered: unknown, force: unknown): void {
   if (typeof covered === "string" && covered && force !== true) {
     throw new ToolError(
       "covered",
-      `covered by ${covered}: close or scroll past it first, or pass force: true to act anyway`,
+      `covered by ${covered}: close or scroll past it first (or, if the page re-rendered, take a new snapshot: the ref may be stale), or pass force: true to act anyway`,
     );
   }
 }

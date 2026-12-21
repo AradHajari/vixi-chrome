@@ -382,10 +382,14 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
             buttons: 1,
             clickCount: 1,
           });
+          // Apps read pointer moves once a frame and start a drag only past a threshold held over time (charts,
+          // canvases): a frame between moves, and a pause on the press and before the release.
+          await sleep(60, s.signal);
           for (let i = 1; i <= steps; i++) {
             await mv(a.x + ((b.x - a.x) * i) / steps, a.y + ((b.y - a.y) * i) / steps);
-            if (i === 1) await sleep(40, s.signal); // let dragIntercepted arrive
+            await sleep(i === 1 ? 40 : 16, s.signal); // the first: let dragIntercepted arrive
           }
+          await sleep(60, s.signal);
           if (dragData) {
             const ev = (type: string) =>
               cdp.send(id, "Input.dispatchDragEvent", { type, x: b.x, y: b.y, data: dragData });

@@ -58,10 +58,10 @@ describe("page agent", () => {
   });
 
   it("installs once and is idempotent (keeps refs)", () => {
-    expect(install("<button>One</button>")).toBe("9");
+    expect(install("<button>One</button>")).toBe("10");
     const a = agent();
     const s1 = call("snapshot").snapshot as string;
-    expect((0, eval)(SRC)).toBe("9");
+    expect((0, eval)(SRC)).toBe("10");
     expect(agent()).toBe(a);
     expect(call("snapshot").snapshot).toBe(s1);
   });
@@ -457,6 +457,14 @@ describe("page agent", () => {
     expect(menuEnter).toBe(1);
     expect(call("hover_info", { selector: "#item" }).tooltip).toBe("Browse everything");
     expect(call("hover", { selector: "#item", synthetic: false })).toMatchObject({ hovered: true });
+  });
+
+  it("find matches a menu item whose shortcut letter is its own element", () => {
+    install(`<div role="menu"><div role="menuitem" id="m">C<span class="u">h</span>art</div><div role="menuitem">Image</div></div>`);
+    const r = call("find", { text: "Chart" });
+    expect(r.count).toBe(1);
+    expect(r.matches[0].text).toBe("Chart");
+    expect(r.matches[0].tag).toBe("div");
   });
 
   it("find locates text with context and refs, counts all matches, and can select the first", () => {

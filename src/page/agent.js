@@ -61,7 +61,7 @@
  */
 (function () {
   "use strict";
-  var VERSION = "9";
+  var VERSION = "10";
   var root = typeof window !== "undefined" ? window : globalThis;
   if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
@@ -2429,10 +2429,39 @@
       res.selected = true;
     }
     if (total === 0) {
-      var pt = squash(pageText()).toLowerCase();
-      if (pt.indexOf(cs ? needle : needle.toLowerCase()) >= 0)
-        res.note =
-          "the text spans several elements (found in the page text but not inside one text node)";
+      // Menus split a shortcut letter into its own span ("C<u>h</u>art"): match the innermost elements whose whole
+      // text reads as the needle when spacing is ignored.
+      var flat = function (t) {
+        t = String(t || "").replace(/\s+/g, "");
+        return cs ? t : t.toLowerCase();
+      };
+      var want = flat(needle);
+      var all = want ? document.querySelectorAll("body *") : [];
+      for (var k = 0; k < all.length && matches.length < limit; k++) {
+        var el = all[k];
+        if (SKIP[tagOf(el)] || flat(el.textContent).indexOf(want) < 0) continue;
+        var inner = false;
+        for (var c = el.firstElementChild; c && !inner; c = c.nextElementSibling)
+          inner = flat(c.textContent).indexOf(want) >= 0;
+        if (inner || isHidden(el, styleOf(el))) continue;
+        var rb = el.getBoundingClientRect();
+        total++;
+        matches.push({
+          text: clip(squash(el.textContent), 120),
+          tag: tagOf(el),
+          ref: refOf(el),
+          in_viewport: rb.bottom > 0 && rb.right > 0 && rb.top < (root.innerHeight || 0) && rb.left < (root.innerWidth || 0),
+          rect: { x: Math.round(rb.left), y: Math.round(rb.top), width: Math.round(rb.width), height: Math.round(rb.height) },
+        });
+      }
+      res.count = total;
+      res.shown = matches.length;
+      if (total === 0) {
+        var pt = squash(pageText()).toLowerCase();
+        if (pt.indexOf(cs ? needle : needle.toLowerCase()) >= 0)
+          res.note =
+            "the text spans several elements (found in the page text but not inside one text node)";
+      }
     }
     return res;
   }

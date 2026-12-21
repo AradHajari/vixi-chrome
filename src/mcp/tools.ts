@@ -557,7 +557,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     {
       name: "chrome_batch",
       title: "Run several steps",
-      description: `Runs several steps in one round trip, stopping at the first failure unless continueOnError; snapshot:true returns a fresh compact snapshot at the end. Steps: ${[...BATCH_STEPS].join(", ")} (args as in chrome_act / chrome_wait / chrome_read).`,
+      description: `Runs up to 50 steps in one round trip, stopping at the first failure unless continueOnError; snapshot:true returns a fresh compact snapshot at the end. Steps: ${[...BATCH_STEPS].join(", ")} (args as in chrome_act / chrome_wait / chrome_read).`,
       inputSchema: schema(
         {
           ...withTab,
