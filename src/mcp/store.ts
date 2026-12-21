@@ -11,7 +11,7 @@ import {
   sign,
   timingSafeEqual,
 } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -130,18 +130,27 @@ export class DeviceStore {
   private serverKey(): KeyObject {
     if (this.identity) return this.identity;
     const file = join(this.dir, "server-key.pem");
+    const read = () => createPrivateKey(readFileSync(file, "utf8"));
     try {
-      this.identity = createPrivateKey(readFileSync(file, "utf8"));
-    } catch {
-      const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-      mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-      const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-      writeFileSync(tmp, privateKey.export({ type: "pkcs8", format: "pem" }), {
-        mode: 0o600,
-        flag: "wx",
-      });
-      renameSync(tmp, file);
+      this.identity = read();
+      return this.identity;
+    } catch (e) {
+      // Only a missing key is made anew: rotating on any other error would silently break every pairing.
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+    writeFileSync(tmp, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600, flag: "wx" });
+    try {
+      // link() never replaces an existing file: if another process made the key first, its key wins and is used here.
+      linkSync(tmp, file);
       this.identity = privateKey;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      this.identity = read();
+    } finally {
+      rmSync(tmp, { force: true });
     }
     return this.identity;
   }

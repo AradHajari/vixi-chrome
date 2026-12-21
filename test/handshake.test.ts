@@ -1,6 +1,6 @@
 // The extension's socket against the real local bridge: pinned server key, token only after proof, and the HTTP / WS
 // gates a web page or another local process runs into.
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -141,6 +141,21 @@ describe("pinned server key", () => {
     const info = await again.conn.closed;
     expect(info.code).toBe(4401);
     expect(again.events).not.toContain("registered");
+  });
+});
+
+describe("server identity key", () => {
+  it("is shared by every process on the same home and never replaced by a later one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "vixi-key-"));
+    const a = new DeviceStore(dir).serverPublicJwk();
+    expect(new DeviceStore(dir).serverPublicJwk()).toEqual(a);
+  });
+
+  it("refuses to start on an unreadable key instead of making a new one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "vixi-key-"));
+    writeFileSync(join(dir, "server-key.pem"), "not a key");
+    expect(() => new DeviceStore(dir).serverPublicJwk()).toThrow();
+    expect(readFileSync(join(dir, "server-key.pem"), "utf8")).toBe("not a key");
   });
 });
 
