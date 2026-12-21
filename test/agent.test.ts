@@ -58,10 +58,10 @@ describe("page agent", () => {
   });
 
   it("installs once and is idempotent (keeps refs)", () => {
-    expect(install("<button>One</button>")).toBe("6");
+    expect(install("<button>One</button>")).toBe("7");
     const a = agent();
     const s1 = call("snapshot").snapshot as string;
-    expect((0, eval)(SRC)).toBe("6");
+    expect((0, eval)(SRC)).toBe("7");
     expect(agent()).toBe(a);
     expect(call("snapshot").snapshot).toBe(s1);
   });
@@ -365,6 +365,18 @@ describe("page agent", () => {
     const p2 = call("text", { selector: "#d", max_chars: 100, offset: p1.next_offset });
     expect((p2.text as string).length).toBe(100);
     expect(call("snapshot", { selector: "#nope" }).error.code).toBe("no_element");
+  });
+
+  it("at: names what is under a point (a click by coordinates reports what it hit)", () => {
+    install(`<button id="go" aria-label="Go now">Go</button>`);
+    const el = document.getElementById("go")!;
+    const real = document.elementFromPoint;
+    document.elementFromPoint = () => el;
+    try {
+      expect(call("at", { x: 5, y: 5 })).toEqual({ hit: 'button#go "Go now"' });
+    } finally {
+      document.elementFromPoint = real;
+    }
   });
 
   it("dom: outer/inner html, text, attributes, box and path; secrets are masked", () => {

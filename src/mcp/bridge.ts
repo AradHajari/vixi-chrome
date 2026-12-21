@@ -563,6 +563,10 @@ export class Bridge {
       l.pending.set(rpcId, (o) => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
+        // The extension's tab list comes a moment later (debounced): a status right after a close must not show it.
+        const closed = (args as { tab?: unknown } | null)?.tab;
+        if (tool === "browser.close" && o.ok && closed != null)
+          l.tabs = l.tabs.filter((t) => String(t.tabId) !== String(closed));
         resolve(o);
       });
       l.ws.send(

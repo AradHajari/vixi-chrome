@@ -20,6 +20,9 @@ export interface Point {
 const MAX_DRAW_MS = 10_000;
 const MAX_STEPS = 2_000;
 const MAX_STROKES = 50;
+/** How often a stroke being drawn moves the on-page cursor (about 25 times a second). */
+const FOLLOW_MS = 40;
+const STROKE_GAP_MS = 20;
 const MAX_HANDOFF_MS = 900_000;
 
 /** Pending browser.handoff calls by tab: the overlay's Continue button resolves them (index.ts "handoff-continue"). */
@@ -150,6 +153,19 @@ export async function runBatch(tools: Record<string, ToolFn>, args: ToolArgs, ct
   if (steps.length > 50) throw new ToolError("invalid", "at most 50 steps per batch");
   const tab = args.tab;
   const results: BatchStepResult[] = [];
+  // Each step reports where the tab is; say it again only when it changed (a long batch repeated it for every click).
+  let page = "";
+  const samePage = (result: unknown) => {
+    if (!result || typeof result !== "object" || Array.isArray(result)) return result;
+    const { url, title, ...rest } = result as Record<string, unknown>;
+    if (typeof url !== "string") return result;
+    const key = `${url}\n${String(title ?? "")}`;
+    if (key !== page) {
+      page = key;
+      return result;
+    }
+    return rest;
+  };
   for (const [i, raw] of steps.entries()) {
     if (ctx.signal.aborted) throw ctx.signal.reason;
     const step = (raw ?? {}) as { tool?: unknown; args?: unknown };
@@ -179,7 +195,7 @@ export async function runBatch(tools: Record<string, ToolFn>, args: ToolArgs, ct
           { ...(tab != null ? { tab } : {}), ...stepArgs },
           { ...ctx, callId: `${ctx.callId}#${i}`, tool },
         );
-        r = { tool, ok: true, result };
+        r = { tool, ok: true, result: samePage(result) };
       } catch (e) {
         if (ctx.signal.aborted) throw ctx.signal.reason;
         r = {
@@ -253,8 +269,13 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
 
     "browser.draw": tabTool(d, "browser.draw", {}, async (args, s) => {
       const id = s.t.id;
+      if (Array.isArray(args.strokes) && args.strokes.length > MAX_STROKES)
+        throw new ToolError(
+          "invalid",
+          `at most ${MAX_STROKES} strokes per call (got ${args.strokes.length}): split them over several calls`,
+        );
       const strokes = Array.isArray(args.strokes)
-        ? args.strokes.slice(0, MAX_STROKES).map((st, i) => parsePoints(st, `strokes[${i}]`))
+        ? args.strokes.map((st, i) => parsePoints(st, `strokes[${i}]`))
         : [parsePoints(args.points, "points")];
       const button = buttonOf(args.button);
       const modifiers = modMask(args.modifiers);
@@ -263,17 +284,21 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
         drawPath(pts, { smooth: args.smooth === true, steps: num(args.steps) }),
       );
       const first = paths[0]![0]!;
-      const last = paths[paths.length - 1]!.at(-1)!;
-      await d.session
-        .cursor(id, {
-          action: "drag",
-          labelKey: "dragAny",
-          x: first.x,
-          y: first.y,
-          to: { x: last.x, y: last.y },
-        })
+      // The cursor glides to the first point and the pen waits for it; from there it follows the pen (follow below).
+      const arrive = await d.session
+        .cursor(id, { action: "drag", labelKey: "dragAny", x: first.x, y: first.y })
         .catch(() => 0);
-      await trusted(d, id, duration * paths.length + 3000, () =>
+      if (arrive) await sleep(Math.min(arrive, 500), s.signal);
+      let shownAt = 0;
+      const follow = (p: { x: number; y: number }, force = false) => {
+        const now = Date.now();
+        if (!force && now - shownAt < FOLLOW_MS) return;
+        shownAt = now;
+        void d.session
+          .cursor(id, { action: "drag", labelKey: "dragAny", x: p.x, y: p.y, live: true })
+          .catch(() => 0);
+      };
+      await trusted(d, id, (duration + STROKE_GAP_MS) * paths.length + 3000, () =>
         withCdp(
           cdp,
           id,
@@ -281,12 +306,14 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
             for (const path of paths) {
               const pause = duration / Math.max(1, path.length - 1);
               await mouse(id, "mouseMoved", path[0]!, "none", 0, modifiers);
+              follow(path[0]!, true);
               await mouse(id, "mousePressed", path[0]!, button, BUTTONS[button]!, modifiers);
               let at = path[0]!;
               try {
                 let owed = 0;
                 for (const p of path.slice(1)) {
                   await mouse(id, "mouseMoved", p, button, BUTTONS[button]!, modifiers);
+                  follow(p);
                   at = p;
                   owed += pause;
                   if (owed >= 8) {
@@ -298,7 +325,10 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
               } finally {
                 // Also on abort / error: a button left down would turn the user's next move into a drag.
                 await mouse(id, "mouseReleased", at, button, 0, modifiers).catch(() => undefined);
+                follow(at, true);
               }
+              // A frame between strokes: apps that read input once per frame would merge this release with the next press.
+              await sleep(STROKE_GAP_MS, s.signal);
             }
           },
           needsDebugger("browser.draw"),
@@ -338,7 +368,11 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
             : held;
       const buttons = num(args.buttons) ?? after;
       const moveButton = Object.keys(BUTTONS).find((k) => buttons & BUTTONS[k]!) ?? "none";
-      await d.session.cursor(id, { action: "move", x, y }).catch(() => 0);
+      // While a button is held (a drag made of several calls) the cursor tracks the pointer instead of gliding each time.
+      const dragging = (held | after) !== 0;
+      await d.session
+        .cursor(id, dragging ? { action: "drag", labelKey: "dragAny", x, y, live: true } : { action: "move", x, y })
+        .catch(() => 0);
       await trusted(d, id, 1500, () =>
         withCdp(
           cdp,

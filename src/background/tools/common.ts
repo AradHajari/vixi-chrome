@@ -69,6 +69,8 @@ export async function withCdp<T>(
   }
 }
 
+const INPUT_SETTLE_MS = 600;
+
 /** Tell the page agent "the next ms of input is Vixi's, not the user's" and make the pill click-through meanwhile. */
 export async function trusted<T>(
   d: ToolDeps,
@@ -85,7 +87,8 @@ export async function trusted<T>(
     // The agent's own input is over: from here on trusted events in the page are the user's. (A page dialog blocks the
     // renderer: scripting or messaging it would hang.)
     if (!dialogOpen()) {
-      await agentCall(tabId, "busy", { ms: 120 }).catch(() => undefined);
+      // Chrome may acknowledge input before a busy page has run its handlers: the agent's own events can land late.
+      await agentCall(tabId, "busy", { ms: INPUT_SETTLE_MS }).catch(() => undefined);
       await d.session.lock(tabId, false);
     }
   }

@@ -319,6 +319,15 @@ describe("vixi-chrome MCP bridge", () => {
     expect(ext.invokes).toHaveLength(0);
   });
 
+  it("forgets a closed tab at once, before the extension's next tab list", async () => {
+    const res = await pair(await mintCode());
+    const { deviceId, token } = (await res.json()) as { deviceId: string; token: string };
+    await connectExtension(token, () => ({ ok: true, result: { closed: true }, truncated: false }));
+    expect(srv.bridge.devices().find((d) => d.deviceId === deviceId)!.tabs).toHaveLength(1);
+    expect((await callTool("chrome_close", { tab: "7" })).isError).toBeFalsy();
+    expect(srv.bridge.devices().find((d) => d.deviceId === deviceId)!.tabs).toHaveLength(0);
+  });
+
   it("rejects a close without a tab instead of closing a default one", async () => {
     const res = await pair(await mintCode());
     const { token } = (await res.json()) as { token: string };

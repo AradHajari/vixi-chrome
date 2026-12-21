@@ -65,8 +65,8 @@ describe("page agent v4", () => {
   });
 
   it("is version 6", () => {
-    expect(install("<p>x</p>")).toBe("6");
-    expect(agent().version).toBe("6");
+    expect(install("<p>x</p>")).toBe("7");
+    expect(agent().version).toBe("7");
   });
 
   it("snapshot filter=interactive keeps only lines with a ref; depth drops what is nested deeper", () => {

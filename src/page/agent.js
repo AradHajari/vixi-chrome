@@ -61,7 +61,7 @@
  */
 (function () {
   "use strict";
-  var VERSION = "6";
+  var VERSION = "7";
   var root = typeof window !== "undefined" ? window : globalThis;
   if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
@@ -2122,6 +2122,12 @@
     return r;
   }
 
+  /** What is at a viewport point (a click by x/y reports what it hit, so a miss is visible). */
+  function at(a) {
+    var el = deepElementFromPoint(Number(a.x), Number(a.y));
+    return { hit: el ? describeEl(el) : "" };
+  }
+
   function hover_info(a) {
     var el = target(a, false);
     var r = hoverInfo(el);
@@ -3210,7 +3216,8 @@
   });
 
   function busy(a) {
-    var ms = a.ms != null && Number(a.ms) >= 0 ? Math.min(Number(a.ms), 30000) : 1500;
+    // Up to 10 minutes: a slow draw runs this long, and the caller always ends it with a short busy() when done.
+    var ms = a.ms != null && Number(a.ms) >= 0 ? Math.min(Number(a.ms), 600000) : 1500;
     act.busyUntil = Date.now() + ms;
     return { ok: true };
   }
@@ -3320,6 +3327,7 @@
     dom: api(dom),
     hover: api(hover),
     hover_info: api(hover_info),
+    at: api(at),
     find: api(find),
     form_input: api(form_input),
     storage: api(storage),

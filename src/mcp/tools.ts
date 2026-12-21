@@ -595,7 +595,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       name: "chrome_screenshot",
       title: "Screenshot",
       description:
-        "Takes a JPEG screenshot (about 1280 px wide); highRes:true for a full-resolution PNG. Prefer chrome_snapshot: it costs far fewer tokens.",
+        "Takes a JPEG screenshot (about 1280 px wide; its pixels are viewport coordinates), without Vixi's own indicator; highRes:true for a full-resolution PNG. Prefer chrome_snapshot: it costs far fewer tokens.",
       inputSchema: schema({
         ...withTab,
         fullPage: { type: "boolean" },
@@ -683,7 +683,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       name: "chrome_draw",
       title: "Draw",
       description:
-        "Drags the mouse along a path (canvas, signatures, whiteboards): points for one stroke or strokes for several, in viewport coordinates.",
+        "Drags the mouse along a path (canvas, signatures, whiteboards): points for one stroke or strokes for several (at most 50), in viewport coordinates. durationMs is the time per stroke (default 400).",
       inputSchema: schema({
         ...withTab,
         points: { type: "array", items: point },

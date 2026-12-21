@@ -95,6 +95,7 @@ Found by using Vixi on real work (Word, Jira) in a signed-in browser, each fixed
 | --- | --- | --- |
 | A new Chrome window per task | `chrome_open` made its own window | Background tab in the user's last-focused window, in the red Vixi group |
 | Heavy pages flashed dark after each action | The indicator was removed and rebuilt (blur layer, entrance animation) around every screenshot | Hidden with `visibility` only; no backdrop blur, no endless animation |
+| The page flashed on each screenshot of the tab the user was watching | A clipped capture makes Chrome draw the page at another size for a frame (half size on a Retina screen) | What is on screen is captured as is and cropped in the extension; an end-to-end test watches the drawn frames |
 | Pages resized during screenshots | `captureBeyondViewport` was on for every element or full-page shot | Only when the picture reaches past the screen (end-to-end test counts resizes) |
 | Every tab jumped when the debugging bar came and went | The debugger let go of Vixi's tabs while the model was thinking | Stays attached until the agent has been quiet for 10 minutes or closes its tabs |
 | A tab group could land in the user's window | A new group was made in the last-focused window, pulling the agent's tabs into view | Made in the agent's tabs' own window |

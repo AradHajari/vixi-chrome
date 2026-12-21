@@ -53,6 +53,9 @@ export interface OverlayMsg {
   dir?: "up" | "down";
   /** cursor, action "drag": where the drag ends. */
   to?: { x: number; y: number };
+  /** cursor: the real pointer is moving (a stroke being drawn): follow it at an even pace, no glide or ripple, and go
+   * back to rest only once the updates stop. */
+  live?: boolean;
   state?: OverlayState;
   /** An extra line under the title, e.g. "Emulating iPhone 15" (already localised by the extension: a key or free text). */
   note?: string;
@@ -79,6 +82,8 @@ const ARROW_REACH = 18; // the arrow's body reaches this far right of / below it
 const NARROW = 640; // below this width the bar spans the bottom: rest sits above it
 const BAR_CLEAR = 60;
 const BACK_MS = 600;
+const LIVE_STEP_MS = 40; // a live update eases over about the time until the next one
+const LIVE_HOLD_MS = 900; // a live cursor stays on the stroke this long after the last update
 const FADE_MS = 3000;
 const STILL_MS = 4000; // a status that lasts this long says "Still working…"
 const STATUS_GAP = 2800; // the same status repeated within this gap is one long step (the extension repeats it every 1.5 s)
@@ -159,6 +164,7 @@ button.danger:hover, button.danger:focus-visible { background: color-mix(in okla
   font: 600 12px/16px "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
   transition: transform var(--dur, 380ms) cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms var(--ease-out); }
 .cur.on { opacity: 1; }
+.cur.live { transition: transform var(--dur, 40ms) linear, opacity 260ms var(--ease-out); }
 .frame.off, .dock.off { display: none; }
 .cur-arrow { position: absolute; left: -3px; top: -3px; width: 24px; height: 24px; overflow: visible; transform-origin: 3px 3px;
   filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.4)) drop-shadow(0 5px 10px rgb(0 0 0 / 0.28)); }
@@ -528,12 +534,13 @@ function build(): Api {
       clear();
       statusKey = "";
       statusMsg = null;
-      el.classList.remove("on", "click");
+      el.classList.remove("on", "click", "live");
     };
     const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
     /** Sits at rest in the corner with `m`'s words (a status), or "Working…" when nothing was said yet. */
     const settle = (m: OverlayMsg | null, ms: number) => {
       const r = rest();
+      el.classList.remove("live");
       el.setAttribute("data-rest", "");
       el.setAttribute(
         "data-action",
@@ -586,11 +593,24 @@ function build(): Api {
       const x = clamp(m.x!, 0, Math.max(0, vw - 2));
       const y = clamp(m.y!, 0, Math.max(0, vh - 2));
       el.removeAttribute("data-rest");
+      el.classList.toggle("live", m.live === true && !reduced());
       text.textContent = label(m);
       el.setAttribute("data-action", action);
       if (m.dir) el.setAttribute("data-dir", m.dir);
       else el.removeAttribute("data-dir");
       el.setAttribute("data-btn", action === "rightclick" ? "right" : "left");
+      if (m.live) {
+        place(x, y, reduced() ? 0 : LIVE_STEP_MS);
+        flip(x, y);
+        wait(() => {
+          el.classList.remove("live");
+          const r = rest();
+          const ms = glideMs(r.x, r.y);
+          settle(statusMsg, ms);
+          fade = setTimeout(hide, ms + FADE_MS);
+        }, LIVE_HOLD_MS);
+        return 0;
+      }
       let total = glide(x, y);
       flip(x, y);
       if (action === "click" || action === "dblclick" || action === "rightclick")

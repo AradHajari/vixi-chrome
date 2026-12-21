@@ -162,6 +162,49 @@ export async function cdpScreenshot(
     clip.y < vv.pageY ||
     clip.x + clip.width > vv.pageX + vv.clientWidth + 0.5 ||
     clip.y + clip.height > vv.pageY + vv.clientHeight + 0.5;
+  // A clip makes Chrome capture under an emulated pixel ratio: on a Retina screen the page re-renders at 1x and back
+  // around every capture, and heavy pages visibly flash. What is on screen is captured as it is and cropped here.
+  if (!beyond && typeof OffscreenCanvas !== "undefined" && typeof createImageBitmap !== "undefined") {
+    const raw = await cdp.send<{ data: string }>(tabId, "Page.captureScreenshot", {
+      format: o.highRes ? "png" : "jpeg",
+      ...(!o.highRes ? { quality: 92 } : {}),
+      fromSurface: true,
+    });
+    const type = o.highRes ? "image/png" : "image/jpeg";
+    const shot = await createImageBitmap(await (await fetch(`data:${type};base64,${raw.data}`)).blob());
+    try {
+      const k = shot.width / Math.max(1, vv.clientWidth); // captured pixels per CSS pixel
+      const crop = {
+        x: (clip.x - vv.pageX) * k,
+        y: (clip.y - vv.pageY) * k,
+        w: Math.min(shot.width, clip.width * k),
+        h: Math.min(shot.height, clip.height * k),
+      };
+      let data = "";
+      for (let i = 0; i < 6; i++) {
+        if (signal.aborted) throw signal.reason;
+        const c = new OffscreenCanvas(
+          Math.max(1, Math.round(clip.width * scale * dpr)),
+          Math.max(1, Math.round(clip.height * scale * dpr)),
+        );
+        const g = c.getContext("2d")!;
+        g.imageSmoothingQuality = "high";
+        g.drawImage(shot, crop.x, crop.y, crop.w, crop.h, 0, 0, c.width, c.height);
+        data = await blobToB64(
+          await c.convertToBlob(o.highRes ? { type } : { type, quality: quality / 100 }),
+        );
+        if (data.length <= limit) break;
+        scale *= Math.sqrt(limit / data.length) * 0.9;
+        if (!o.highRes) quality = Math.max(35, quality - 8);
+      }
+      if (data.length > limit)
+        throw new ToolError("invalid", "the screenshot is too large even after downscaling");
+      if (o.out) o.out.scale = Math.round(scale * dpr * 100) / 100;
+      return data;
+    } finally {
+      shot.close();
+    }
+  }
   let data = "";
   for (let i = 0; i < 6; i++) {
     if (signal.aborted) throw signal.reason;
@@ -187,6 +230,13 @@ export async function cdpScreenshot(
 
 const HIGH_RES_B64 = MAX_FRAME_BYTES - 64_000;
 
+async function blobToB64(blob: Blob): Promise<string> {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let j = 0; j < buf.length; j += 0x8000) bin += String.fromCharCode(...buf.subarray(j, j + 0x8000));
+  return btoa(bin);
+}
+
 /** Fallback without the debugger: only the visible tab of a window can be captured. */
 async function visibleTabScreenshot(t: chrome.tabs.Tab, highRes = false): Promise<string> {
   if (!t.active)
@@ -210,12 +260,9 @@ async function visibleTabScreenshot(t: chrome.tabs.Tab, highRes = false): Promis
         Math.max(1, Math.round(bmp.height * s)),
       );
       c.getContext("2d")!.drawImage(bmp, 0, 0, c.width, c.height);
-      const out = await c.convertToBlob(highRes ? { type: "image/png" } : { type: "image/jpeg", quality: 0.55 });
-      const buf = new Uint8Array(await out.arrayBuffer());
-      let bin = "";
-      for (let j = 0; j < buf.length; j += 0x8000)
-        bin += String.fromCharCode(...buf.subarray(j, j + 0x8000));
-      b64 = btoa(bin);
+      b64 = await blobToB64(
+        await c.convertToBlob(highRes ? { type: "image/png" } : { type: "image/jpeg", quality: 0.55 }),
+      );
       s *= 0.8;
     }
   }
@@ -562,6 +609,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const watch = watchNewTabs(d, id);
       await watch.ready;
       let created: Array<{ tab: string; url: string; title: string }> = [];
+      let hit = "";
       try {
         await allowDialog(
           trusted(d, id, 3600, async () => {
@@ -595,6 +643,10 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
                   y = r.y;
                   if (frameId) ({ x, y } = await toTopCoords(id, frameId, x, y));
                 }
+                if (byPoint)
+                  hit = await agentCall<{ hit: string }>(id, "at", { x, y })
+                    .then((r) => r.hit)
+                    .catch(() => "");
                 recorder.noteClick(id, x, y);
                 await cdpClick(cdp, id, x, y, button, double, clicks, modifiers);
               },
@@ -616,6 +668,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       }
       return {
         clicked: true,
+        ...(hit ? { hit } : {}),
         ...(await afterAction(id, s)),
         ...(created.length
           ? {

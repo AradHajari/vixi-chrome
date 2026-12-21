@@ -102,8 +102,28 @@ describe("a real browser", () => {
     const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/resize` }))) as { tab: string };
     await ok("chrome_screenshot", { tab }); // the first attach may show Chrome's debugging bar once
     await ok("chrome_evaluate", { tab, expression: "window.__resizes = 0" });
-    for (const shot of [{}, { fullPage: true }, { highRes: true }, {}])
-      await ok("chrome_screenshot", { tab, ...shot });
+    // What Chrome draws, seen from a second DevTools client: a capture must never render the page at another size
+    // (a clipped capture did, for a frame, at half size on a Retina-like screen: the flash on the user's screen).
+    const page = vixi.ctx.pages().find((p) => p.url().endsWith("/resize"))!;
+    const watcher = await vixi.ctx.newCDPSession(page);
+    const sizes = new Set<string>();
+    watcher.on("Page.screencastFrame", (f) => {
+      sizes.add(`${f.metadata.deviceWidth}x${f.metadata.deviceHeight}`);
+      void watcher.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => undefined);
+    });
+    await watcher.send("Page.startScreencast", { format: "jpeg", quality: 20 });
+    await until(async () => sizes.size > 0);
+    for (const shot of [{}, { highRes: true }, {}]) {
+      const res = await ok("chrome_screenshot", { tab, ...shot });
+      // In CSS pixels, so a point read off the picture is a point to click.
+      const meta = JSON.parse((res.content as Array<{ type: string; text?: string }>).find((c) => c.type === "text")!.text!);
+      expect({ w: meta.width, h: meta.height }).toEqual(meta.viewport);
+    }
+    await new Promise((r) => setTimeout(r, 300));
+    await watcher.send("Page.stopScreencast");
+    await watcher.detach();
+    expect([...sizes]).toHaveLength(1);
+    await ok("chrome_screenshot", { tab, fullPage: true }); // a short page: the whole of it is on screen
     await ok("chrome_act", { tab, kind: "click", selector: "#go" });
     const { value } = JSON.parse(textOf(await ok("chrome_evaluate", { tab, expression: "window.__resizes" })));
     expect(value).toBe(0);

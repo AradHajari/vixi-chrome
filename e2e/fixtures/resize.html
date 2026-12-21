@@ -4,10 +4,21 @@
   <body>
     <h1>Resize watch</h1>
     <button id="go" type="button">Go</button>
+    <p id="tick">0</p>
     <script>
       // Every resize the page sees: a heavy page (Word, Docs) redraws on each, and the user sees it flash.
+      // A change of pixel ratio re-renders the whole page the same way (a clipped CDP capture emulates one).
       window.__resizes = 0;
       addEventListener("resize", () => window.__resizes++);
+      let dpr = devicePixelRatio;
+      const watch = () => {
+        if (devicePixelRatio !== dpr) window.__resizes++;
+        tick.textContent = String(+tick.textContent + 1); // a page that keeps painting, like a real app
+        dpr = devicePixelRatio;
+        window.__raf = (window.__raf || 0) + 1;
+        requestAnimationFrame(watch);
+      };
+      watch();
     </script>
   </body>
 </html>

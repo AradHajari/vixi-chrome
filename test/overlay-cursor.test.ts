@@ -304,6 +304,23 @@ describe("overlay cursor", () => {
     expect(r.ms).toBeGreaterThan(260 + 140);
   });
 
+  it("live: follows a stroke point by point at an even pace, and goes back to rest only once the updates stop", () => {
+    send({ op: "cursor", x: 100, y: 100, action: "drag", labelKey: "dragAny" });
+    vi.advanceTimersByTime(500);
+    for (let i = 1; i <= 20; i++) {
+      // a stroke lasting longer than the 600 ms an ordinary action stays out before going back to rest
+      const r = send({ op: "cursor", x: 100 + i * 10, y: 100 + i * 5, action: "drag", labelKey: "dragAny", live: true });
+      expect(r.ms).toBe(0);
+      expect(cur().style.transform).toBe(`translate3d(${100 + i * 10}px, ${100 + i * 5}px, 0)`);
+      expect(cur().classList.contains("live")).toBe(true);
+      expect(cur().hasAttribute("data-rest")).toBe(false);
+      vi.advanceTimersByTime(40);
+    }
+    vi.advanceTimersByTime(1000);
+    expect(cur().hasAttribute("data-rest")).toBe(true);
+    expect(cur().classList.contains("live")).toBe(false);
+  });
+
   it("clamps the point into the viewport", async () => {
     send({ op: "cursor", x: -50, y: 5000, action: "move", labelKey: "clickAny" });
     expect(cur().style.transform).toBe("translate3d(0px, 698px, 0)");

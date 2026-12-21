@@ -55,7 +55,8 @@ export async function startVixi() {
   const ctx = await chromium.launchPersistentContext(join(work, "profile"), {
     channel: "chromium",
     headless: true,
-    args: [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`],
+    // A Retina-like pixel ratio, natively (not emulated): screenshots must not make the page change it.
+    args: [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`, "--force-device-scale-factor=2"],
   });
   const worker = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent("serviceworker"));
   let ids = 0;

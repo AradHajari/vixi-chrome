@@ -59,6 +59,20 @@ describe("browser.batch", () => {
     expect(r).toMatchObject({ ok: true, tab: "5", results: [{ tool: "browser.click", ok: true }] });
   });
 
+  it("says where the tab is only when it changed, not after every step", async () => {
+    let url = "https://a.test/";
+    const at = { "browser.click": async () => ({ clicked: true, url, title: "A" }) };
+    const r = await runBatch(
+      at,
+      { steps: [{ tool: "click" }, { tool: "click" }, { tool: "click" }] },
+      ctx(),
+    );
+    expect(r.results.map((x) => (x.result as { url?: string }).url)).toEqual([url, undefined, undefined]);
+    url = "https://b.test/";
+    const moved = await runBatch(at, { steps: [{ tool: "click" }] }, ctx());
+    expect((moved.results[0]!.result as { url?: string }).url).toBe(url);
+  });
+
   it("refuses nested batches", async () => {
     const r = await runBatch(
       { ...tools, "browser.batch": async () => ({}) },
