@@ -95,18 +95,10 @@ export function createMcpHandler(o: {
         const args = (
           params.arguments && typeof params.arguments === "object" ? params.arguments : {}
         ) as Json;
-        const required = tool.inputSchema.required;
-        const missing = Array.isArray(required)
-          ? required.filter((k) => args[k as string] == null || args[k as string] === "")
-          : [];
-        // A missing required argument is an error, never a silent default (a close without `tab` must not pick one).
-        if (missing.length)
-          return isNote
-            ? null
-            : ok({
-                content: [{ type: "text", text: `Missing required argument: ${missing.join(", ")}` }],
-                isError: true,
-              });
+        // The schema is the contract: a missing required argument or a value outside an enum is an error, never a
+        // silent default (a close without `tab` must not pick one; `kind` must not reach a tool the schema leaves out).
+        const problem = checkArgs(tool.inputSchema, args);
+        if (problem) return isNote ? null : ok({ content: [{ type: "text", text: problem }], isError: true });
         const ac = new AbortController();
         if (!isNote) inflight.set(m.id, ac);
         try {
@@ -165,4 +157,18 @@ export function serveStdio(
     }
   });
   return new Promise((resolve) => input.on("end", () => resolve()));
+}
+
+/** Top-level checks of `args` against a tool's input schema: required keys and enum values. */
+export function checkArgs(schema: Record<string, unknown>, args: Json): string | null {
+  const required = Array.isArray(schema.required) ? (schema.required as string[]) : [];
+  const missing = required.filter((k) => args[k] == null || args[k] === "");
+  if (missing.length) return `Missing required argument: ${missing.join(", ")}`;
+  const props = (schema.properties ?? {}) as Record<string, { enum?: unknown[] }>;
+  for (const [k, v] of Object.entries(args)) {
+    const allowed = props[k]?.enum;
+    if (v != null && allowed && !allowed.includes(v))
+      return `Invalid ${k}: ${JSON.stringify(v)}. Use one of: ${allowed.join(", ")}`;
+  }
+  return null;
 }

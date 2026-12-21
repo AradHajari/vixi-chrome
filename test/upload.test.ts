@@ -46,4 +46,12 @@ describe("readUploads", () => {
     const { root } = setup();
     expect(uploadRoots({ VIXI_CHROME_UPLOAD_ROOTS: root }, "/")).toEqual([root]);
   });
+
+  it("leaves out a working directory that is the home folder or the filesystem root", () => {
+    const { root } = setup();
+    const home = join(root, "..");
+    expect(uploadRoots({}, root, home)).toContain(root);
+    expect(uploadRoots({}, home, home)).not.toContain(realpathSync(home));
+    expect(uploadRoots({}, "/", home)).not.toContain("/");
+  });
 });

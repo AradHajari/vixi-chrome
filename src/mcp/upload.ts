@@ -3,7 +3,7 @@
 // size-capped before anything is read.
 import { realpathSync, statSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, extname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, delimiter, extname, isAbsolute, join, parse, relative, sep } from "node:path";
 
 export const MAX_FILES = 10;
 /** The extension socket carries the files base64-encoded (4/3 larger) in a 16 MiB frame. */
@@ -34,17 +34,31 @@ export interface UploadFile {
   data_b64: string;
 }
 
-/** VIXI_CHROME_UPLOAD_ROOTS (path-list) when set; otherwise the working directory, the temp dir and ~/Downloads. */
-export function uploadRoots(env: NodeJS.ProcessEnv = process.env, cwd = process.cwd()): string[] {
+const real = (p: string) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * VIXI_CHROME_UPLOAD_ROOTS (path-list) when set; otherwise the working directory, the temp dir and ~/Downloads. A
+ * working directory that is the home folder or the filesystem root (GUI hosts often start servers there) is left out:
+ * it would open every file the user has.
+ */
+export function uploadRoots(
+  env: NodeJS.ProcessEnv = process.env,
+  cwd = process.cwd(),
+  home = homedir(),
+): string[] {
   const configured = (env.VIXI_CHROME_UPLOAD_ROOTS ?? "").split(delimiter).filter(Boolean);
-  const roots = configured.length ? configured : [cwd, tmpdir(), join(homedir(), "Downloads")];
-  return roots.flatMap((r) => {
-    try {
-      return [realpathSync(r)];
-    } catch {
-      return [];
-    }
-  });
+  if (configured.length) return configured.map(real).filter((r): r is string => r != null);
+  const dir = real(cwd);
+  const broad = dir == null || dir === real(home) || dir === parse(dir).root;
+  return [...(broad ? [] : [dir]), tmpdir(), join(home, "Downloads")]
+    .map(real)
+    .filter((r): r is string => r != null);
 }
 
 const within = (root: string, file: string) => {

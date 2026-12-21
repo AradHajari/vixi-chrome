@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -255,12 +255,29 @@ describe("vixi-chrome MCP bridge", () => {
     const res = await pair(await mintCode());
     const { token } = (await res.json()) as { token: string };
     const ext = await connectExtension(token, () => ({ ok: true, result: {}, truncated: false }));
-    const r = await callTool("chrome_act", {
-      kind: "upload",
-      ref: "e1",
-      paths: [join(process.env.HOME ?? "/", ".ssh", "id_ed25519")],
-    });
-    expect(r.isError).toBe(true);
+    // A real file, so the refusal is the sandbox's and not a missing file's.
+    const elsewhere = mkdtempSync(join(homedir(), "vixi-upload-test-"));
+    const file = join(elsewhere, "report.txt");
+    writeFileSync(file, "private");
+    try {
+      const r = await callTool("chrome_act", { kind: "upload", ref: "e1", paths: [file] });
+      expect(r.isError).toBe(true);
+      expect(JSON.stringify(r.content)).toMatch(/outside/);
+      expect(ext.invokes).toHaveLength(0);
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a kind the schema does not list, so no hidden tool is reachable", async () => {
+    const res = await pair(await mintCode());
+    const { token } = (await res.json()) as { token: string };
+    const ext = await connectExtension(token, () => ({ ok: true, result: {}, truncated: false }));
+    for (const kind of ["storage", "close", "downloads"]) {
+      const r = await callTool("chrome_act", { kind });
+      expect(r.isError).toBe(true);
+      expect(JSON.stringify(r.content)).toMatch(/Invalid kind/);
+    }
     expect(ext.invokes).toHaveLength(0);
   });
 
