@@ -13,7 +13,8 @@ function setup() {
   vi.stubGlobal("chrome", {
     tabs: {
       get: async (id: number) => tabs.get(id) ?? Promise.reject(new Error("no tab")),
-      query: async () => [tabs.get(10)],
+      query: async ({ windowId }: { windowId: number }) =>
+        [...tabs.values()].filter((t) => t.active && t.windowId === windowId),
       update,
       onCreated: {
         addListener: (f: typeof created) => (created = f),
@@ -34,7 +35,8 @@ function setup() {
   } as never;
   const open = (id: number, openerTabId: number) => {
     const t = { id, windowId: 1, active: true, openerTabId, url: "https://example.com/" } as chrome.tabs.Tab;
-    tabs.set(id, t);
+    for (const o of tabs.values()) o.active = false; // Chrome selects a tab a link opens
+    tabs.set(id, { ...t }); // onCreated gets a snapshot, not the live tab
     created?.(t);
   };
   const windowOpen = () => cdp.forEach((f) => f(20, "Page.windowOpen", {}));
@@ -74,5 +76,26 @@ describe("tabs opened while Vixi clicks", () => {
     open(30, 20);
     await watch.collect(0);
     expect(adopted).toEqual([30]);
+  });
+
+  it("counts a window open that Chrome credited to Vixi's tab, so it cannot adopt the user's tab too", async () => {
+    const { d, open, windowOpen, adopted } = setup();
+    const watch = watchNewTabs(d, 20);
+    await tick();
+    windowOpen();
+    open(30, 20); // Vixi's popup, credited to Vixi's tab
+    open(31, 10); // the user's own, at the same moment
+    expect((await watch.collect(0)).map((t) => t.tab)).toEqual(["30"]);
+    expect(adopted).toEqual([30]);
+  });
+
+  it("knows the user's selected tab once ready, so a popup that takes the selection gives it back", async () => {
+    const { d, open, update } = setup();
+    const watch = watchNewTabs(d, 20);
+    await watch.ready; // the click and press tools wait for this before they act
+    open(30, 20);
+    await watch.collect(0);
+    await tick();
+    expect(update).toHaveBeenCalledWith(10, { active: true });
   });
 });

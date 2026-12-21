@@ -6,8 +6,9 @@
 // screenshot, evaluate, wait). devtools.ts adds hover / dom / find / console / network / dialog / drag / upload / ...,
 // manage.ts adds window and tab management. Every tool that targets a tab goes through `tabTool` (common.ts): the
 // tab is adopted into Vixi's session (red "Vixi" tab group + in-page indicator) and brought to the front.
-import { redactUrl } from "../../shared/redact";
+import { redactUrl, redactUrlFields } from "../../shared/redact";
 import { type ToolArgs, ToolError, type ToolFn } from "../hnp";
+import { MAX_FRAME_BYTES } from "../connection";
 import { CdpDialogOpen, type CdpManager } from "./cdp";
 import {
   type Scope,
@@ -22,6 +23,7 @@ import {
   keySequence,
   leaveBlocked,
   num,
+  isIllegalReturn,
   scriptPlan,
   str,
   tabInfo,
@@ -148,7 +150,8 @@ export async function cdpScreenshot(
   if (!o.highRes && area > 4_000_000) scale *= Math.sqrt(4_000_000 / area);
   // The live view asks for a small picture (max_w px wide, JPEG quality, at most max_b64 characters).
   if (!o.highRes && o.maxWidth && clip.width * scale > o.maxWidth) scale = o.maxWidth / clip.width;
-  const limit = o.highRes ? Number.POSITIVE_INFINITY : (o.maxB64 ?? MAX_SCREENSHOT_B64);
+  // A high-res PNG keeps full detail while it fits in one frame to the server; past that it is scaled down, not refused.
+  const limit = o.highRes ? HIGH_RES_B64 : (o.maxB64 ?? MAX_SCREENSHOT_B64);
   let quality = o.quality ?? 75;
   if (o.viewport) {
     o.viewport.w = Math.round(vv.clientWidth);
@@ -182,6 +185,8 @@ export async function cdpScreenshot(
   return data;
 }
 
+const HIGH_RES_B64 = MAX_FRAME_BYTES - 64_000;
+
 /** Fallback without the debugger: only the visible tab of a window can be captured. */
 async function visibleTabScreenshot(t: chrome.tabs.Tab, highRes = false): Promise<string> {
   if (!t.active)
@@ -194,17 +199,18 @@ async function visibleTabScreenshot(t: chrome.tabs.Tab, highRes = false): Promis
     ...(!highRes ? { quality: 75 } : {}),
   });
   let b64 = url.slice(url.indexOf(",") + 1);
-  if (!highRes && b64.length > MAX_SCREENSHOT_B64 && typeof OffscreenCanvas !== "undefined") {
+  const cap = highRes ? HIGH_RES_B64 : MAX_SCREENSHOT_B64;
+  if (b64.length > cap && typeof OffscreenCanvas !== "undefined") {
     const blob = await (await fetch(url)).blob();
     const bmp = await createImageBitmap(blob);
-    let s = Math.sqrt(MAX_SCREENSHOT_B64 / b64.length) * 0.9;
-    for (let i = 0; i < 4 && b64.length > MAX_SCREENSHOT_B64; i++) {
+    let s = Math.sqrt(cap / b64.length) * 0.9;
+    for (let i = 0; i < 4 && b64.length > cap; i++) {
       const c = new OffscreenCanvas(
         Math.max(1, Math.round(bmp.width * s)),
         Math.max(1, Math.round(bmp.height * s)),
       );
       c.getContext("2d")!.drawImage(bmp, 0, 0, c.width, c.height);
-      const out = await c.convertToBlob({ type: "image/jpeg", quality: 0.55 });
+      const out = await c.convertToBlob(highRes ? { type: "image/png" } : { type: "image/jpeg", quality: 0.55 });
       const buf = new Uint8Array(await out.arrayBuffer());
       let bin = "";
       for (let j = 0; j < buf.length; j += 0x8000)
@@ -213,8 +219,8 @@ async function visibleTabScreenshot(t: chrome.tabs.Tab, highRes = false): Promis
       s *= 0.8;
     }
   }
-  if (!highRes && b64.length > MAX_SCREENSHOT_B64)
-    throw new ToolError("invalid", "the screenshot is too large");
+  if (b64.length > cap)
+    throw new ToolError("invalid", "the screenshot is too large: take it without highRes");
   return b64;
 }
 
@@ -554,6 +560,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const { frameId, args: fa } = frameOf(args);
       const target = { ref: fa.ref, selector: fa.selector };
       const watch = watchNewTabs(d, id);
+      await watch.ready;
       let created: Array<{ tab: string; url: string; title: string }> = [];
       try {
         await allowDialog(
@@ -670,6 +677,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       keys.forEach((k) => parseKey(k)); // validate every key before pressing any
       const repeat = Math.max(1, Math.min(100, Math.floor(num(args.repeat) ?? 1)));
       const watch = watchNewTabs(d, id);
+      await watch.ready;
       let created: Array<{ tab: string; url: string; title: string }> = [];
       try {
         await allowDialog(
@@ -862,13 +870,12 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const id = s.t.id;
       const expression = str(args.expression);
       if (!expression.trim()) throw new ToolError("invalid", "expression is required");
-      const plan = scriptPlan(expression); // top-level await (REPL mode) and a `return` body (async function)
       const value = await allowDialog(
         withCdp(
           cdp,
           id,
           async () => {
-            const r = await cdp.send<{
+            const run = (plan: { expression: string; repl: boolean }) => cdp.send<{
               result: {
                 type: string;
                 value?: unknown;
@@ -888,6 +895,9 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
                 ...(plan.repl ? { replMode: true } : {}),
               },
             );
+            let r = await run(scriptPlan(expression));
+            if (isIllegalReturn(r.exceptionDetails?.exception?.description))
+              r = await run(scriptPlan(expression, true));
             if (r.exceptionDetails) {
               if ((r.exceptionDetails.exception?.description ?? "").includes(PAGE_GUARD_ERROR))
                 throw blockedError();
@@ -1016,7 +1026,11 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
     ...devtoolsTools(d, afterAction),
     ...manageTools(d),
   };
-  return Object.assign(all, extraTools(d, all));
+  Object.assign(all, extraTools(d, all));
+  // browser.evaluate returns exactly what the model's own script asked for; every other result is scrubbed here.
+  for (const [name, fn] of Object.entries(all))
+    if (name !== "browser.evaluate") all[name] = async (args, ctx) => redactUrlFields(await fn(args, ctx));
+  return all;
 }
 
 export { isRestrictedUrl };

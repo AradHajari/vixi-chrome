@@ -96,7 +96,7 @@ const tools = createChromeTools({
   allowEvaluate: async () => (await node.settings()).allowEvaluate,
 });
 
-// Live tab streaming (stream.*): independent of tool calls, so "Take control" pauses the agent but not the view.
+// Live tab streaming (stream.*): independent of tool calls, so "Take over" pauses the agent but not the view.
 const streams = new StreamManager({
   cdp,
   notify: (method, params) => node.notify(method, params),
@@ -114,6 +114,11 @@ const streams = new StreamManager({
     ),
   cursorOf: (tabId) => vixi.lastCursor.get(tabId),
   isPaused: () => node.status.paused,
+});
+// A dialog that opened during a click left the pill locked (the page was blocked, so it could not be told): unlock once
+// the dialog is gone, whoever closed it.
+cdp.listen((tabId, method) => {
+  if (method === "Page.javascriptDialogClosed") void vixi.lock(tabId, false);
 });
 chrome.debugger?.onDetach.addListener((source) => {
   if (source.tabId != null) streams.onTabGone(source.tabId, "detached");

@@ -160,13 +160,46 @@ export function serveStdio(
 }
 
 /** Top-level checks of `args` against a tool's input schema: required keys and enum values. */
+function typeMatches(type: string, v: unknown): boolean {
+  switch (type) {
+    case "string":
+      return typeof v === "string";
+    case "number":
+      return typeof v === "number" && Number.isFinite(v);
+    case "integer":
+      return Number.isInteger(v);
+    case "boolean":
+      return typeof v === "boolean";
+    case "array":
+      return Array.isArray(v);
+    case "object":
+      return typeof v === "object" && !Array.isArray(v);
+    default:
+      return true;
+  }
+}
+
+/** Checks top-level arguments against a tool's schema, turning numbers into text where text is expected. */
 export function checkArgs(schema: Record<string, unknown>, args: Json): string | null {
   const required = Array.isArray(schema.required) ? (schema.required as string[]) : [];
   const missing = required.filter((k) => args[k] == null || args[k] === "");
   if (missing.length) return `Missing required argument: ${missing.join(", ")}`;
-  const props = (schema.properties ?? {}) as Record<string, { enum?: unknown[] }>;
-  for (const [k, v] of Object.entries(args)) {
-    const allowed = props[k]?.enum;
+  const props = (schema.properties ?? {}) as Record<string, { enum?: unknown[]; type?: unknown }>;
+  const names = Object.keys(props);
+  for (const k of Object.keys(args)) {
+    const known = Object.hasOwn(props, k);
+    // An argument the tool does not take is a mistake to report, not to drop: the model believes it was used. A tool that
+    // takes nothing ignores what some client adapters add to an empty call.
+    if (!known && schema.additionalProperties === false && names.length)
+      return `Unknown argument: ${k}. This tool takes: ${names.join(", ")}`;
+    if (!known) continue;
+    const type = props[k]!.type;
+    // Models often send ids as numbers; a number where text is expected means the same thing.
+    if (type === "string" && typeof args[k] === "number" && Number.isFinite(args[k])) args[k] = String(args[k]);
+    const v = args[k];
+    if (v != null && typeof type === "string" && !typeMatches(type, v))
+      return `Invalid ${k}: expected ${type === "integer" ? "an integer" : `a ${type}`}`;
+    const allowed = props[k]!.enum;
     if (v != null && allowed && !allowed.includes(v))
       return `Invalid ${k}: ${JSON.stringify(v)}. Use one of: ${allowed.join(", ")}`;
   }

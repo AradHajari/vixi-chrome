@@ -20,8 +20,8 @@ type Target = { deviceId: string; tabId?: number } | { error: string };
 /** A tab by id, or by text found in exactly one tab's URL or title (two matches could be the wrong tab, so neither wins). */
 const findTab = (d: DeviceView, tab: string | number) => {
   const byId = d.tabs.find((t) => String(t.tabId) === String(tab));
-  if (byId || typeof tab === "number") return byId;
-  const needle = tab.toLowerCase();
+  if (byId || /^\d+$/.test(String(tab))) return byId;
+  const needle = String(tab).toLowerCase();
   const hits = d.tabs.filter(
     (t) => t.url.toLowerCase().includes(needle) || t.title.toLowerCase().includes(needle),
   );

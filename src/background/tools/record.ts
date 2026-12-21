@@ -87,7 +87,7 @@ class Recorder {
     if (!r || r.stopped)
       throw new ToolError(
         "invalid",
-        "this tab is not recording: run the record step with action=start first (a chrome_batch step)",
+        "this tab is not recording: run the record step with action=start first",
       );
     if (!this.capture) throw new ToolError("invalid", "recording is not available here");
     const shot = await this.capture(tabId, r.width);
@@ -113,7 +113,7 @@ class Recorder {
     if (!r)
       throw new ToolError(
         "invalid",
-        "this tab has no recording: run the record step with action=start first (a chrome_batch step)",
+        "this tab has no recording: run the record step with action=start first",
       );
     r.stopped = true;
     return r.frames.length;

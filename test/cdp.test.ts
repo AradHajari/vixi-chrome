@@ -64,6 +64,34 @@ describe("CdpManager and the debugging bar", () => {
       expect(detached).toContain(1);
     });
 
+    it("forgets a linger once detached, so a later attach detaches after 30 s again", async () => {
+      const { cdp } = setup();
+      await cdp.ensure(1);
+      cdp.pin(1);
+      cdp.unpin(1, true);
+      await cdp.detach(1); // Pause / Disconnect
+      await cdp.ensure(1);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(cdp.isAttached(1)).toBe(false);
+    });
+
+    it("the watchdog lets go of a debugger it no longer tracks, and nothing else", async () => {
+      const detached: number[] = [];
+      const api = {
+        ...fakeApi().api,
+        getTargets: async () => [
+          { attached: true, tabId: 4 },
+          { attached: true, tabId: 5 },
+          { attached: false, tabId: 6 },
+        ],
+        detach: async ({ tabId }: { tabId: number }) => void detached.push(tabId),
+      } as unknown as typeof chrome.debugger;
+      const cdp = new CdpManager(api, 30_000, () => 1);
+      await cdp.ensure(5);
+      await cdp.sweep();
+      expect(detached).toEqual([4]);
+    });
+
     it("the user's own tab still detaches 30 s after Vixi lets it go", async () => {
       const { cdp } = setup();
       await cdp.ensure(5);

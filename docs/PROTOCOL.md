@@ -57,8 +57,10 @@ JSON-RPC 2.0 text frames, at most 1 MB each, at most 40 a second from the extens
 | `node.unpair` | ext → server | The user disconnected: the server forgets the device |
 | `stream.*` | both | A live view of a tab (start, frame, ack, stop, ended) |
 
-A failed tool returns `ok:false` with `result: {error: {code, message}}`. Codes: `invalid`, `no_tab`, `no_element`,
-`timeout`, `not_allowed`, `restricted_url`, `paused`, `stopped`, `user_stopped`, `cancelled`, `unreachable`.
+A failed tool returns `ok:false` with `result: {error: {code, message}}`. Codes: `invalid`, `unknown_tool`, `no_tab`,
+`no_element`, `covered`, `dialog_open`, `page_load_failed`, `timeout`, `not_allowed`, `restricted_url`, `blocked_url`,
+`vixi_blocked_origin`, `paused`, `stopped`, `user_stopped`, `user_took_over`, `cancelled`, `unreachable`. A result
+larger than one frame is replaced by an `invalid` error; a high-resolution screenshot is scaled down to fit instead.
 
 ### Close codes
 

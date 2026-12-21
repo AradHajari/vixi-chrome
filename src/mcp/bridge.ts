@@ -120,7 +120,7 @@ export function pairPage(input: {
       : "No browser paired yet.";
   const link = input.code ? `${input.origin}/pair?code=${encodeURIComponent(input.code)}` : "";
   const codeBlock = input.code
-    ? `<p><b>Click <strong>Connect</strong> in the Vixi extension popup — no typing needed.</b></p><button id="copy-link" type="button">Copy connection link</button><span id="copy-state" role="status" aria-live="polite"></span><p>If needed, paste the connection link into either popup field:</p><p class="code">${escapeHtml(input.code)}</p><script>history.replaceState(null,'','/pair');document.getElementById('copy-link').addEventListener('click',async()=>{const b=document.getElementById('copy-link');try{await navigator.clipboard.writeText(${JSON.stringify(link)});b.textContent='Copied!';document.getElementById('copy-state').textContent=' Copied!';setTimeout(()=>{b.textContent='Copy connection link';document.getElementById('copy-state').textContent=''},1600)}catch{document.getElementById('copy-state').textContent=' Select and copy the link from the address bar.'}})</script>`
+    ? `<p><b>Click <strong>Connect</strong> in the Vixi extension popup — no typing needed.</b></p><button id="copy-link" type="button">Copy connection link</button><span id="copy-state" role="status" aria-live="polite"></span><p>If needed, paste the connection link into either popup field:</p><p class="code">${escapeHtml(input.code)}</p><script>history.replaceState(null,'','/pair');document.getElementById('copy-link').addEventListener('click',async()=>{const b=document.getElementById('copy-link');try{await navigator.clipboard.writeText(${JSON.stringify(link)});b.textContent='Copied!';document.getElementById('copy-state').textContent=' Copied!';setTimeout(()=>{b.textContent='Copy connection link';document.getElementById('copy-state').textContent=''},1600)}catch{document.getElementById('copy-state').textContent=' Copy the code above into the popup instead.'}})</script>`
     : `<p>Ask your agent to call <code>chrome_connect</code> for a pairing link.</p>`;
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Connect Chrome to your agent</title>${meta}
@@ -149,6 +149,15 @@ export interface RpcRoute {
   call: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
 }
 
+/** The path of a request target, or "" when it is not a valid URL path. */
+function pathOf(target: string | undefined): string {
+  try {
+    return new URL(target ?? "/", "http://x").pathname;
+  } catch {
+    return "";
+  }
+}
+
 export class Bridge {
   state: BridgeState = { kind: "starting" };
   private live = new Map<string, Live>();
@@ -167,9 +176,9 @@ export class Bridge {
     this.server = createServer((req, res) => void this.http(req, res));
     this.server.requestTimeout = 30_000;
     this.server.on("upgrade", (req, socket, head) => {
-      const path = new URL(req.url ?? "/", "http://x").pathname;
+      socket.on("error", () => undefined);
       if (
-        path !== WS_PATH ||
+        pathOf(req.url) !== WS_PATH ||
         !allowedHost(req.headers.host, this.port) ||
         !extensionOrComputer(req.headers.origin)
       )
@@ -234,17 +243,22 @@ export class Bridge {
   }
 
   /** Resolves true as soon as any browser is connected (false after `ms`). */
-  waitForOnline(ms: number): Promise<boolean> {
+  /** Resolves true once a browser is connected, false after `ms` or as soon as `signal` aborts. */
+  waitForOnline(ms: number, signal?: AbortSignal): Promise<boolean> {
     if (this.live.size) return Promise.resolve(true);
+    if (signal?.aborted) return Promise.resolve(false);
     return new Promise((resolve) => {
       const done = (v: boolean) => {
         clearTimeout(timer);
         this.onlineWaiters.delete(wake);
+        signal?.removeEventListener("abort", stop);
         resolve(v);
       };
       const wake = () => done(true);
-      const timer = setTimeout(() => done(false), ms);
+      const stop = () => done(false);
+      const timer = setTimeout(stop, ms);
       this.onlineWaiters.add(wake);
+      signal?.addEventListener("abort", stop, { once: true });
     });
   }
 
@@ -265,7 +279,12 @@ export class Bridge {
 
   // ------------------------------------------------------------------ HTTP
   private async http(req: IncomingMessage, res: ServerResponse) {
-    const url = new URL(req.url ?? "/", "http://x");
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://x");
+    } catch {
+      return void res.writeHead(400).end();
+    }
     // No CORS headers: the extension's service worker has host permissions and needs none, and no web page should read
     // these answers.
     const send = (status: number, type: string, body: string) => {
@@ -363,6 +382,8 @@ export class Bridge {
 
   // ------------------------------------------------------------------ WebSocket
   private attach(ws: WebSocket, req: IncomingMessage) {
+    // Errors before login (an oversized frame, a reset) must not take the daemon down for every session.
+    ws.on("error", () => undefined);
     const header = req.headers["sec-websocket-protocol"];
     const nonce = readSubprotocolNonce(header);
     // Only the signed handshake: a token is never sent before the server proves its key.
@@ -372,15 +393,15 @@ export class Bridge {
 
   /** Signs the extension's nonce, then waits for `auth.login {token}` before anything else is read or sent. */
   private handshake(ws: WebSocket, nonce: string) {
+    let sig: string;
+    try {
+      sig = this.o.store.signServerHello(nonce);
+    } catch {
+      return ws.close(CLOSE_UNAUTHORIZED, "unauthorized");
+    }
     const timer = setTimeout(() => ws.close(CLOSE_UNAUTHORIZED, "auth timeout"), AUTH_TIMEOUT_MS);
     ws.on("close", () => clearTimeout(timer));
-    ws.send(
-      JSON.stringify({
-        jsonrpc: "2.0",
-        method: "auth.hello",
-        params: { sig: this.o.store.signServerHello(nonce) },
-      }),
-    );
+    ws.send(JSON.stringify({ jsonrpc: "2.0", method: "auth.hello", params: { sig } }));
     ws.once("message", (data, isBinary) => {
       clearTimeout(timer);
       let m: Record<string, unknown> | null = null;
@@ -423,7 +444,6 @@ export class Bridge {
       this.failPending(me, "The browser disconnected.");
       this.log(`bridge: browser ${deviceId} disconnected`);
     });
-    ws.on("error", () => undefined);
   }
 
   private failPending(l: Live, message: string) {
@@ -521,6 +541,8 @@ export class Bridge {
     const rpcId = ++this.nextId;
     const callId = randomUUID();
     const timeoutS = Math.min(MAX_TIMEOUT_S, Math.max(1, Math.ceil(timeoutMs / 1000)));
+    if (signal?.aborted)
+      return Promise.reject(new ToolCallError("cancelled", `${tool} was cancelled.`));
     return new Promise<ToolOutcome>((resolve, reject) => {
       const stop = (e: ToolCallError) => {
         clearTimeout(timer);
@@ -537,7 +559,6 @@ export class Bridge {
         () => stop(new ToolCallError("timeout", `${tool} timed out after ${timeoutS}s.`)),
         timeoutS * 1000 + GRACE_MS,
       );
-      if (signal?.aborted) return onAbort();
       signal?.addEventListener("abort", onAbort, { once: true });
       l.pending.set(rpcId, (o) => {
         clearTimeout(timer);

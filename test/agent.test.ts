@@ -79,6 +79,18 @@ describe("page agent", () => {
     const dom = call("dom", { selector: "#b", mode: "attributes" });
     expect(dom.properties.dataset).toEqual({ csrfToken: "[hidden]", step: "2" });
     expect(JSON.stringify(dom)).not.toContain("t0k3n");
+    install(`<input id="sec" autocomplete="section-pay cc-number" value="4111111111111111">
+      <textarea id="key" name="api_key">sk-live-xyz</textarea>`);
+    expect(call("snapshot").snapshot as string).not.toContain("4111111111111111");
+    for (const mode of ["inner_text", "text_content"])
+      expect(JSON.stringify(call("dom", { selector: "#key", mode }))).not.toContain("sk-live-xyz");
+    install(`
+      <label>Card <input autocomplete="cc-number" value="4242424242424242"></label>
+      <label>Code <input autocomplete="one-time-code" value="123456"></label>`);
+    for (const sel of ['[autocomplete="cc-number"]', '[autocomplete="one-time-code"]']) {
+      const field = JSON.stringify(call("dom", { selector: sel, mode: "attributes" }));
+      expect(field).not.toMatch(/4242424242424242|123456/);
+    }
   });
 
   it("snapshots an indented outline with refs, labels, values and masked passwords", () => {

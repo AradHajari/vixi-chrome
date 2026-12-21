@@ -192,11 +192,12 @@ button.danger:hover, button.danger:focus-visible { background: color-mix(in okla
 @media (prefers-reduced-motion: no-preference) {
   .cur.click .cur-ripple { animation: vx-ripple 650ms var(--ease-out) both; }
   .cur.click .cur-arrow { animation: vx-press 260ms var(--ease-out); }
-  .cur[data-action="hover"] .cur-halo { animation: vx-halo 1.2s ease-in-out infinite; }
-  .cur-typing i { animation: vx-dot 1s ease-in-out infinite; }
-  .cur-typing i:nth-child(2) { animation-delay: 0.15s; }
-  .cur-typing i:nth-child(3) { animation-delay: 0.3s; }
-  .cur[data-action="scroll"] .cur-dir { animation: vx-bob 0.8s ease-in-out infinite; }
+  /* Looping motion only while the cursor is shown: a hidden one must not keep the compositor busy. */
+  .cur.on[data-action="hover"] .cur-halo { animation: vx-halo 1.2s ease-in-out infinite; }
+  .cur.on .cur-typing i { animation: vx-dot 1s ease-in-out infinite; }
+  .cur.on .cur-typing i:nth-child(2) { animation-delay: 0.15s; }
+  .cur.on .cur-typing i:nth-child(3) { animation-delay: 0.3s; }
+  .cur.on[data-action="scroll"] .cur-dir { animation: vx-bob 0.8s ease-in-out infinite; }
 }
 @media (prefers-reduced-motion: reduce) { .cur { transition: opacity 120ms linear; } .cur-typing i { opacity: 0.8; } }
 `;

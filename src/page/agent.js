@@ -1145,7 +1145,7 @@
     var ac = (el.getAttribute("autocomplete") || "").toLowerCase();
     if (ty === "password" || /current-password|new-password/.test(ac)) return "password";
     var nm = (el.getAttribute("name") || "") + " " + (el.getAttribute("id") || "");
-    if (ty === "hidden" || /^cc-|one-time-code/.test(ac) || SECRET_KEY.test(nm)) return "hidden";
+    if (ty === "hidden" || /(^|\s)cc-|one-time-code/.test(ac) || SECRET_KEY.test(nm)) return "hidden";
     return "";
   }
 
@@ -1901,7 +1901,11 @@
           el.shadowRoot.childElementCount +
           " children; query inside it with a selector)";
     } else if (mode === "inner_text" || mode === "text_content") {
-      var tx = mode === "inner_text" ? elementText(el) : String(el.textContent || "");
+      var tx = secretKind(el)
+        ? "[hidden]"
+        : mode === "inner_text"
+          ? elementText(el)
+          : String(el.textContent || "");
       out = {
         text: tx.slice(off, off + max),
         total_chars: tx.length,
@@ -1910,12 +1914,14 @@
       if (out.truncated) out.next_offset = off + max;
     } else if (mode === "attributes") {
       var attrs = {};
+      // A card number, one-time code or token field is as secret as a password (secretKind), in any mode.
+      var secretField = !!secretKind(el);
       for (var i = 0; i < el.attributes.length; i++) {
         var at = el.attributes[i];
         var secret =
-          (tagOf(el) === "input" &&
-            /^(password|hidden)$/i.test(el.getAttribute("type") || "") &&
-            at.name === "value") ||
+          (at.name === "value" &&
+            (secretField ||
+              (tagOf(el) === "input" && /^(password|hidden)$/i.test(el.getAttribute("type") || "")))) ||
           (SECRET_KEY.test(at.name) && at.name !== "aria-label");
         attrs[at.name] = secret ? "[hidden]" : String(at.value).slice(0, 500);
       }
@@ -1934,6 +1940,7 @@
         typeof el.value === "string" &&
         el.type !== "password" &&
         el.type !== "hidden" &&
+        !secretField &&
         !SECRET_KEY.test(el.name || "")
       )
         props.value = clip(el.value, 300);

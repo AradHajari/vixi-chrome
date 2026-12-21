@@ -60,6 +60,7 @@ export class CdpManager {
       const s = this.sessions.get(source.tabId);
       if (s?.timer) clearTimeout(s.timer);
       this.sessions.delete(source.tabId);
+      this.lingering.delete(source.tabId);
       // The user clicked "Cancel" on Chrome's debugging bar: respect it for a while.
       if (reason === "canceled_by_user") {
         this.blocked.set(source.tabId, this.now() + 5 * 60_000);
@@ -248,6 +249,7 @@ export class CdpManager {
     if (!s) return;
     if (s.timer) clearTimeout(s.timer);
     this.sessions.delete(tabId);
+    this.lingering.delete(tabId);
     try {
       await this.api?.detach({ tabId });
     } catch {
@@ -267,6 +269,20 @@ export class CdpManager {
   }
 
   async detachAll(): Promise<void> {
+    this.lingering.clear();
     await Promise.all([...this.sessions.keys()].map((id) => this.detach(id)));
+    await this.sweep(); // and any this worker lost track of when it restarted
+  }
+
+  /**
+   * The minute watchdog: a debugger this worker no longer tracks (it restarted and lost its timers) is let go, so Chrome's
+   * bar cannot stay up for good. Detaching only ever ends Vixi's own session (DevTools or another extension are untouched).
+   */
+  async sweep(): Promise<void> {
+    const targets = await this.api?.getTargets?.().catch(() => []);
+    for (const t of targets ?? []) {
+      if (!t.attached || t.tabId == null || this.sessions.has(t.tabId)) continue;
+      await this.api!.detach({ tabId: t.tabId }).catch(() => undefined);
+    }
   }
 }

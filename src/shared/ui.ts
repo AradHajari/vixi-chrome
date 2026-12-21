@@ -356,7 +356,7 @@ function offerCard(offer: { server: string }, busy: Busy): HTMLElement {
     "click",
     busy(yes, async () => {
       const result = await send({ type: "acceptOffer" });
-      if (result.phase === "pairing" || result.phase === "online") {
+      if (paired(result)) {
         pairingDraft = { serverUrl: "", code: "" };
         pairingDraftEdited = true;
         await clearPairingDraft();
@@ -386,6 +386,9 @@ function offerCard(offer: { server: string }, busy: Busy): HTMLElement {
   );
 }
 
+/** A pair call that went through: a successful one answers "connecting" (the socket opens after), never "unpaired". */
+const paired = (r: Status) => r.phase === "pairing" || r.phase === "connecting" || r.phase === "online";
+
 /** Manual pairing: the server address plus the one-time code from chrome_connect. */
 function pairForm(
   s: Status,
@@ -408,7 +411,7 @@ function pairForm(
     id: "pair-code",
     placeholder: "Paste connection link or code, e.g. VX7-K2Q9",
     value: offer?.code || pairingDraft.code || "",
-    maxlength: "32",
+    maxlength: "2048", // a whole connection link may be pasted here
     "aria-label": "Pairing code",
     autocomplete: "one-time-code",
     spellcheck: "false",
@@ -435,7 +438,7 @@ function pairForm(
     e.preventDefault();
     void busy(btn, async () => {
       const result = await send({ type: "pair", server: server.value, code: code.value });
-      if (result.phase === "pairing" || result.phase === "online") {
+      if (paired(result)) {
         pairingDraft = { serverUrl: "", code: "" };
         pairingDraftEdited = true;
         await clearPairingDraft();

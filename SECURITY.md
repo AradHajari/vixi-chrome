@@ -37,7 +37,8 @@ within a week.
   10 MB; read by the client's own process, not the shared daemon.
 - Secrets stay out of the model's context: passwords, card numbers, one-time codes and token-like fields are masked in
   snapshots and reads; OAuth codes, signatures, SAML data and other secret query parameters are redacted from every
-  URL Vixi reports.
+  URL Vixi reports (one pass over every tool result, so relative links and URLs in the fragment are covered too). The
+  exception is `chrome_evaluate`, whose result is whatever the agent's own script returned.
 - Tools act on the agent's own current tab by default, never on whatever tab you are looking at. Tabs you open while
   the agent clicks stay yours.
 - `chrome_handoff` shows the page's real hostname next to the agent's message, so a message cannot pretend to be
@@ -55,7 +56,8 @@ within a week.
 - **Chrome's debugger banner** ("… started debugging this browser") appears while Vixi uses the debugger. That is
   Chrome telling you the truth; Vixi does not hide it. Chrome shows it on every tab, not only Vixi's, and resizes the
   page when it comes or goes, so Vixi keeps it steady while the agent works and lets it go about 10 minutes after the
-  agent's last call or when the agent's tabs are closed. Pressing **Cancel** on it stops Vixi on that tab.
+  agent's last call or when the agent's tabs are closed. **Stop**, **Pause** and **Disconnect** let it go at once.
+  Pressing **Cancel** on it stops Vixi on that tab.
 - **Regular expressions** that tools accept (filters, `contains`) are length-limited, but a pathological pattern can
   still keep the extension busy for a moment.
 

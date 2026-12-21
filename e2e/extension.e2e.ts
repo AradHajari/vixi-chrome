@@ -70,6 +70,12 @@ describe("a real browser", () => {
     expect(logs).toContain("greeted Ada");
     expect(textOf(await ok("chrome_devtools", { kind: "errors" }))).toContain("missing.json");
     expect(textOf(await ok("chrome_evaluate", { expression: "document.title" }))).toContain("Fixture form");
+    const valueOf = async (expression: string) =>
+      (JSON.parse(textOf(await ok("chrome_evaluate", { expression }))) as { value: unknown }).value;
+    // A top-level return in a block, behind a regex with a quote, or only inside a nested function: each gives its value.
+    expect(await valueOf("if (document.title) { return 'block' }")).toBe("block");
+    expect(await valueOf("const s = 'a\"b'.replace(/[\"']/g, ''); return s")).toBe("ab");
+    expect(await valueOf("[1, 2].map((x) => { return x * 2 })")).toEqual([2, 4]);
 
     const batch = textOf(
       await ok("chrome_batch", {
@@ -96,7 +102,7 @@ describe("a real browser", () => {
     const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/resize` }))) as { tab: string };
     await ok("chrome_screenshot", { tab }); // the first attach may show Chrome's debugging bar once
     await ok("chrome_evaluate", { tab, expression: "window.__resizes = 0" });
-    for (const shot of [{}, { fullPage: true }, { selector: "#go" }, { clip: { x: 0, y: 0, width: 40, height: 40 } }])
+    for (const shot of [{}, { fullPage: true }, { highRes: true }, {}])
       await ok("chrome_screenshot", { tab, ...shot });
     await ok("chrome_act", { tab, kind: "click", selector: "#go" });
     const { value } = JSON.parse(textOf(await ok("chrome_evaluate", { tab, expression: "window.__resizes" })));

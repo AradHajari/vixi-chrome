@@ -81,7 +81,10 @@ export class VixiSession {
         this.cdp.pin(r.tabId);
         this.schedule(r);
       }
+      // Tabs closed while the worker was asleep: forget them now (their onRemoved finds nothing to delete).
+      if (this.recs.size < saved.length) await this.persist();
       if (this.recs.size) await this.registerScript();
+      else if (saved.length) await this.unregisterScript();
     })();
     return this.loaded;
   }
@@ -229,6 +232,9 @@ export class VixiSession {
         `The user pressed Stop on this tab (${why}). Stop working here and tell them; do not retry unless they ask you to continue.`,
       ),
     );
+    // Stop means stop: Chrome's debugging bar goes now, not when the stop expires.
+    this.cdp.unpin(tabId);
+    await this.cdp.detach(tabId);
     await this.pushOverlay(tabId);
     await this.persist();
   }
@@ -257,6 +263,7 @@ export class VixiSession {
     const rec = this.recs.get(tabId);
     if (!rec) return;
     this.cdp.clearCancelled(tabId);
+    this.cdp.pin(tabId);
     rec.state = "active";
     rec.until = undefined;
     rec.lastCall = this.now();
@@ -268,6 +275,7 @@ export class VixiSession {
   /** Called by the minute watchdog: the service worker may have slept through the timers. */
   async sweep(): Promise<void> {
     await this.load();
+    await this.cdp.sweep();
     const t = this.now();
     for (const rec of [...this.recs.values()]) {
       const limit =
@@ -282,6 +290,7 @@ export class VixiSession {
   async releaseAll(reason: string): Promise<void> {
     await this.load();
     for (const rec of [...this.recs.values()]) await this.release(rec.tabId, reason);
+    await this.cdp.detachAll();
   }
 
   async dismiss(tabId: number): Promise<void> {
@@ -290,6 +299,7 @@ export class VixiSession {
 
   /** The user (or a timeout) ends Vixi's use of the tab. */
   async release(tabId: number, reason = "done"): Promise<void> {
+    await this.load();
     const rec = this.recs.get(tabId);
     const t = this.timers.get(tabId);
     if (t?.idle) clearTimeout(t.idle);
@@ -297,12 +307,16 @@ export class VixiSession {
     this.timers.delete(tabId);
     if (!rec) return;
     this.recs.delete(tabId);
-    this.cdp.unpin(tabId, rec.opened);
+    // Only a tab Vixi opened that went quiet keeps the debugger (and Chrome's bar) for a while; Stop, Dismiss, Pause and
+    // Disconnect let go at once.
+    const linger = rec.opened && reason === "idle" && rec.state !== "stopped";
+    this.cdp.unpin(tabId, linger);
     try {
-      await this.onRelease?.(tabId, reason);
+      await this.onRelease?.(tabId, reason); // resets emulation through the debugger: before it goes
     } catch {
       /* best effort */
     }
+    if (!linger) await this.cdp.detach(tabId);
     await this.sendOverlay(tabId, { type: "vixi:overlay", op: "remove" }, false);
     if (!rec.opened) await this.restoreGroup(rec);
     if (!this.recs.size) await this.unregisterScript();
@@ -310,6 +324,7 @@ export class VixiSession {
   }
 
   async onTabRemoved(tabId: number) {
+    await this.load();
     const t = this.timers.get(tabId);
     if (t?.idle) clearTimeout(t.idle);
     if (t?.release) clearTimeout(t.release);
@@ -322,6 +337,7 @@ export class VixiSession {
 
   /** A page navigated in a Vixi tab: show the indicator again (the registered script usually beats this by a long way). */
   async onTabUpdated(tabId: number, changeInfo: chrome.tabs.OnUpdatedInfo) {
+    await this.load();
     if (!this.recs.has(tabId)) return;
     if (changeInfo.status === "complete") await this.pushOverlay(tabId);
   }
@@ -439,7 +455,8 @@ export class VixiSession {
 
   /** Switch the pill's buttons off while trusted input is dispatched (a click under the pill must reach the page). */
   async lock(tabId: number, locked: boolean) {
-    if (!this.recs.has(tabId)) return;
+    await this.load(); // a dialog can outlast the worker: the unlock may be the first event after a restart
+    if (locked && !this.recs.has(tabId)) return;
     await this.sendOverlay(
       tabId,
       { type: "vixi:overlay", op: "interactive", interactive: !locked },
@@ -532,9 +549,10 @@ export class VixiSession {
     }
   }
 
+  // Not gated on `registered`: the registration outlives a service worker restart, which resets the flag.
   private async unregisterScript() {
-    if (!this.registered) return;
     this.registered = false;
+    if (!chrome.scripting?.unregisterContentScripts) return;
     await chrome.scripting.unregisterContentScripts({ ids: [SCRIPT_ID] }).catch(() => undefined);
   }
 }

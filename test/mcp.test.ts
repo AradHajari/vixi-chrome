@@ -229,6 +229,25 @@ describe("vixi-chrome MCP bridge", () => {
     expect(byName.chrome_evaluate.annotations.destructiveHint).toBe(true);
   });
 
+  it("fails a call cancelled before it starts at once, instead of leaving it pending", async () => {
+    const res = await pair(await mintCode());
+    const { deviceId, token } = (await res.json()) as { deviceId: string; token: string };
+    const ext = await connectExtension(token, () => ({ ok: true, result: {}, truncated: false }));
+    const ac = new AbortController();
+    ac.abort();
+    await expect(srv.bridge.invoke(deviceId, "browser.tabs", {}, 5_000, ac.signal)).rejects.toMatchObject({
+      code: "cancelled",
+    });
+    expect(ext.invokes).toHaveLength(0);
+    ext.ws.close();
+    while (srv.bridge.devices().some((d) => d.online)) await new Promise((r) => setTimeout(r, 5));
+    // Waiting for the browser to come back ends with the call, not 15 s later.
+    const waiting = new AbortController();
+    const wait = srv.bridge.waitForOnline(60_000, waiting.signal);
+    waiting.abort();
+    expect(await wait).toBe(false);
+  });
+
   it("passes a client's cancellation on to the browser and sends no response", async () => {
     const res = await pair(await mintCode());
     const { token } = (await res.json()) as { token: string };
@@ -281,6 +300,22 @@ describe("vixi-chrome MCP bridge", () => {
       expect(r.isError).toBe(true);
       expect(JSON.stringify(r.content)).toMatch(/Invalid kind/);
     }
+    expect(ext.invokes).toHaveLength(0);
+  });
+
+  it("reports an argument the tool does not take or of the wrong type, instead of dropping it", async () => {
+    const res = await pair(await mintCode());
+    const { token } = (await res.json()) as { token: string };
+    const ext = await connectExtension(token, () => ({ ok: true, result: {}, truncated: false }));
+    const unknown = await callTool("chrome_screenshot", { selector: "#go" });
+    expect(unknown.isError).toBe(true);
+    expect(JSON.stringify(unknown.content)).toMatch(/Unknown argument: selector/);
+    const wrongType = await callTool("chrome_screenshot", { fullPage: "yes" });
+    expect(JSON.stringify(wrongType.content)).toMatch(/Invalid fullPage: expected a boolean/);
+    const inherited = await callTool("chrome_screenshot", { constructor: "x" });
+    expect(JSON.stringify(inherited.content)).toMatch(/Unknown argument: constructor/);
+    // A tool that takes nothing ignores a key some adapters add to empty calls.
+    expect((await callTool("chrome_status", { _dummy: true })).isError).toBeFalsy();
     expect(ext.invokes).toHaveLength(0);
   });
 

@@ -13,7 +13,8 @@ export async function joinGroup(ids: number[], title: string, color?: string): P
   const tabIds = ids as [number, ...number[]];
   const g: number = await (gid != null
     ? chrome.tabs.group({ tabIds, groupId: gid })
-    : chrome.tabs.group({ tabIds }));
+    : // Without a window, Chrome makes the group in the last focused one and moves the tabs into the user's view.
+      chrome.tabs.group({ tabIds, createProperties: { windowId: first.windowId } }));
   if (gid == null || color)
     await chrome.tabGroups.update(g, {
       title,

@@ -160,6 +160,25 @@ describe("server identity key", () => {
 });
 
 describe("local HTTP gates", () => {
+  it("survives a malformed request target, as a request and as an upgrade", async () => {
+    const { bridge } = await startBridge();
+    const { connect: rawConnect } = await import("node:net");
+    const raw = (text: string) =>
+      new Promise<string>((resolve) => {
+        const sock = rawConnect(bridge.port, "127.0.0.1", () => sock.write(text));
+        let got = "";
+        sock.on("data", (c) => (got += c));
+        sock.on("close", () => resolve(got));
+        sock.on("error", () => resolve(got));
+        setTimeout(() => sock.destroy(), 500);
+      });
+    expect(await raw(`GET //[ HTTP/1.1\r\nHost: 127.0.0.1:${bridge.port}\r\n\r\n`)).toMatch(/^HTTP\/1\.1 400/);
+    await raw(
+      `GET //[ HTTP/1.1\r\nHost: 127.0.0.1:${bridge.port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+    );
+    expect((await http(bridge.port, "GET", "/health")).status).toBe(200);
+  });
+
   it("answers no foreign Host (DNS rebinding) and sends no CORS headers", async () => {
     const { bridge } = await startBridge();
     const rebound = await http(bridge.port, "GET", "/health", { host: `evil.test:${bridge.port}` });

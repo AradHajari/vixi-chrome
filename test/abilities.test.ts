@@ -3,10 +3,10 @@
 // sequences with repeat, scroll at a point, find by description, form_input; plus the pure helpers behind the new tool arguments.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
-import { cdpClick, keySequence, scriptPlan } from "../src/background/tools/common";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cdpClick, isIllegalReturn, keySequence, scriptPlan } from "../src/background/tools/common";
 import { modMask } from "../src/background/tools/keymap";
-import { moreTabs } from "../src/background/tools/manage";
+import { joinGroup, moreTabs } from "../src/background/tools/manage";
 import { groupList } from "../src/background/tools/tabs";
 import { type ConsoleEntry, TabLog, userRegex } from "../src/background/tools/logs";
 import { recorder } from "../src/background/tools/record";
@@ -419,13 +419,13 @@ describe("helpers behind the new tool arguments", () => {
     expect(keySequence(" ")).toEqual([" "]);
   });
 
-  it("scriptPlan: top-level await uses REPL mode, a return body becomes an async function, plain scripts are untouched", () => {
+  it("scriptPlan: top-level await uses REPL mode; a script V8 rejects for its `return` runs again as a function body", () => {
     expect(scriptPlan("document.title")).toEqual({ expression: "document.title", repl: false });
     expect(scriptPlan("const r = await fetch('/x'); r.status")).toMatchObject({ repl: true });
-    const body = scriptPlan("const r = await fetch('/x');\nreturn r.status");
-    expect(body.repl).toBe(false);
-    expect(body.expression.startsWith("(async()=>{")).toBe(true);
-    expect(scriptPlan("[1,2].map(x => { return x })").repl).toBe(false);
+    const body = scriptPlan("if (!document.body) { return null }", true);
+    expect(body).toEqual({ expression: "(async()=>{if (!document.body) { return null }\n})()", repl: false });
+    expect(isIllegalReturn("SyntaxError: Illegal return statement")).toBe(true);
+    expect(isIllegalReturn("TypeError: x is not a function")).toBe(false);
   });
 
   it("cdpClick sends the modifiers on every mouse event and up to three clicks", async () => {
@@ -490,5 +490,21 @@ describe("helpers behind the new tool arguments", () => {
     expect(() => recorder.frame(7, 9)).toThrow(/no frame/);
     recorder.clear(7);
     expect(recorder.status(7)).toEqual({ recording: false, frames: 0 });
+  });
+});
+
+describe("joinGroup", () => {
+  it("makes a new group in the tabs' own window, never the one the user last focused", async () => {
+    const group = vi.fn(async () => 9);
+    vi.stubGlobal("chrome", {
+      tabs: { get: async (id: number) => ({ id, windowId: 4 }), group },
+      tabGroups: { query: async () => [], update: async () => ({}) },
+    });
+    try {
+      await joinGroup([20, 21], "Vixi");
+      expect(group).toHaveBeenCalledWith({ tabIds: [20, 21], createProperties: { windowId: 4 } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

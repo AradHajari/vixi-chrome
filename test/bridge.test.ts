@@ -361,6 +361,10 @@ describe("pairing and connecting", () => {
     for (let i = 0; i < 200 && FakeWebSocket.instances[0]?.readyState !== 3; i++)
       await new Promise((r) => setTimeout(r, 5));
     expect(node.status.phase).not.toBe("online");
+    for (let i = 0; i < 50 && node.status.phase !== "offline"; i++) await new Promise((r) => setTimeout(r, 5));
+    // The warning survives the close that follows it.
+    expect(node.status).toMatchObject({ phase: "offline", reason: "server" });
+    expect(node.status.error).toMatch(/could not prove/);
     FakeWebSocket.squatter = false;
     await node.reconnect();
     await online(node);

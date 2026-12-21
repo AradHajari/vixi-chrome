@@ -170,14 +170,18 @@ export function keySequence(key: string): string[] {
 }
 
 /**
- * How to run a page script: `await` at the top level works (Chrome's REPL mode), and a body with `return` runs inside an async
- * function. Everything else is evaluated as it always was.
+ * How to run a page script: `await` at the top level works (Chrome's REPL mode). A body with a top-level `return` is a
+ * syntax error as a script, which stops it before any of it runs; the caller then runs it again with `asBody`, inside an
+ * async function (V8 is the parser: no guessing at braces, strings or regexes here).
  */
-export function scriptPlan(src: string): { expression: string; repl: boolean } {
-  const hasReturn = /(^|[;{}\n])\s*return\b/.test(src);
-  if (hasReturn) return { expression: `(async()=>{${src}\n})()`, repl: false };
+export function scriptPlan(src: string, asBody = false): { expression: string; repl: boolean } {
+  if (asBody) return { expression: `(async()=>{${src}\n})()`, repl: false };
   return { expression: src, repl: /\bawait\b/.test(src) };
 }
+
+/** The script failed to compile only because of a top-level `return`. */
+export const isIllegalReturn = (description: string | undefined) =>
+  /^SyntaxError: Illegal return statement/.test(description ?? "");
 
 export async function cdpPress(cdp: CdpManager, tabId: number, spec: string) {
   const k = parseKey(spec);
@@ -377,12 +381,14 @@ export function watchNewTabs(
 ): {
   collect: (settleMs?: number) => Promise<Array<{ tab: string; url: string; title: string }>>;
   stop: () => void;
+  /** Await before acting: once a popup is selected, the user's own selected tab can no longer be looked up. */
+  ready: Promise<void>;
 } {
   const seen: chrome.tabs.Tab[] = [];
   // Chrome selects a tab a link opens. The user's view stays: whatever tab was selected in that window before is selected again.
   const shown = new Map<number, number>();
   let openerWindow: number | undefined;
-  void chrome.tabs
+  const ready = chrome.tabs
     .get(openerId)
     .then(async (o) => {
       openerWindow = o.windowId;
@@ -400,15 +406,19 @@ export function watchNewTabs(
   const pending: chrome.tabs.Tab[] = [];
   const adopt = (t: chrome.tabs.Tab) => {
     seen.push(t);
-    const prev = shown.get(t.windowId);
-    if (t.active && prev != null && prev !== t.id)
-      void chrome.tabs.update(prev, { active: true }).catch(() => undefined);
+    // After `ready`: a tab can open before the opener's window and its selected tab are known.
+    void ready.then(() => {
+      const prev = shown.get(t.windowId);
+      if (t.active && prev != null && prev !== t.id)
+        void chrome.tabs.update(prev, { active: true }).catch(() => undefined);
+    });
   };
   const viaUserTab = (t: chrome.tabs.Tab) =>
     t.openerTabId != null &&
     t.windowId === openerWindow &&
     shown.get(t.windowId) === t.openerTabId;
-  const credit = () => opens > seen.filter((t) => t.openerTabId !== openerId).length;
+  // Every adopted tab used up one window open, including those Chrome credits to Vixi's tab directly.
+  const credit = () => opens > seen.length;
   const on = (t: chrome.tabs.Tab) => {
     if (t.id == null) return;
     if (t.openerTabId === openerId) return adopt(t);
@@ -417,12 +427,14 @@ export function watchNewTabs(
   };
   chrome.tabs.onCreated.addListener(on);
   return {
+    ready,
     stop: () => {
       chrome.tabs.onCreated.removeListener(on);
       stopListening();
     },
     async collect(settleMs = 700) {
       await sleep(settleMs);
+      await ready;
       chrome.tabs.onCreated.removeListener(on);
       stopListening();
       for (const t of pending) if (viaUserTab(t) && credit()) adopt(t);

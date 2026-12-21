@@ -4,6 +4,7 @@
 // How a frame is matched to its <iframe> element without webNavigation: the agent in each frame answers a postMessage
 // ping from its parent with a random key (frames()), and the parent matches `event.source` with each iframe's
 // contentWindow. Each frame reports its own key and its children's (key, ref, rect), which gives the tree and offsets.
+import { redactUrl } from "../../shared/redact";
 import { agentCall, agentCallAll } from "./page";
 
 export interface ChildInfo {
@@ -205,7 +206,7 @@ export async function snapshotWithFrames(
       out.push(
         line.replace(
           "(contents not included)",
-          `[frame=f${link.frame.frameId}] ${link.frame.url.split("?")[0]}`,
+          `[frame=f${link.frame.frameId}] ${redactUrl(link.frame.url)}`,
         ),
       );
       out.push(...indentFrame(inner, link.frame.frameId, m[1]! + "  "));
@@ -239,7 +240,7 @@ export async function textWithFrames(
         f.frameId,
       );
       if (!t.text.trim()) continue;
-      const block = `\n\n--- frame f${f.frameId} (${f.url.split("?")[0]}) ---\n${t.text}`;
+      const block = `\n\n--- frame f${f.frameId} (${redactUrl(f.url)}) ---\n${t.text}`;
       parts.push(block);
       used += block.length;
     } catch {

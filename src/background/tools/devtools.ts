@@ -288,7 +288,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
         return {
           tab: String(s.t.id),
           ...q,
-          note: `Entries logged since Vixi attached to this tab (${new Date(log.attachedAt || Date.now()).toISOString()}), plus what Chrome replays from before. Pass since=last_id next time for only newer entries; reload=true re-runs the page start-up with logging on.`,
+          note: `Entries logged since Vixi attached to this tab (${new Date(log.attachedAt || Date.now()).toISOString()}), plus what Chrome replays from before. Pass since=last_id next time for only newer entries.`,
         };
       },
     ),
@@ -657,7 +657,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
       d.session.setNote(id, { key: "emulating", arg: preset || done.join(", ") });
       return {
         emulating: done,
-        note: "Emulation lasts until you run the emulate step with reset=true (a chrome_batch step) or Vixi lets go of the tab.",
+        note: "Emulation lasts until you run the emulate step with reset=true or Vixi lets go of the tab.",
       };
     }),
 

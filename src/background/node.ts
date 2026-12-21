@@ -10,7 +10,7 @@ import {
   validateOffer,
   wsUrl,
 } from "./config";
-import { Connection, type ServerKey, type WsCtor, isServerKey } from "./connection";
+import { CLOSE_BAD_SERVER, Connection, type ServerKey, type WsCtor, isServerKey } from "./connection";
 import { type Activity, Dispatcher, type ToolFn } from "./hnp";
 import type { KV } from "./store";
 import { type PairOffer, type Status, OFFER_KEY, SETTINGS_KEY, STATUS_KEY } from "../shared/types";
@@ -419,12 +419,14 @@ export class BrowserNode {
     }
     if (info.opened && this.now() - conn.openedAt > 60_000)
       this.backoffMs = this.d.minBackoffMs ?? 1000;
+    // An impostor on the port: keep the warning onServerRejected set, rather than "offline" with no reason.
+    const impostor = info.code === CLOSE_BAD_SERVER;
     await this.setStatus({
       phase: "offline",
       registered: false,
       connectedSince: null,
-      reason: info.opened ? null : "network",
-      error: info.opened ? null : "Cannot reach Vixi; retrying",
+      reason: impostor ? "server" : info.opened ? null : "network",
+      error: impostor ? this.status.error : info.opened ? null : "Cannot reach Vixi; retrying",
     });
     this.scheduleRetry();
   }

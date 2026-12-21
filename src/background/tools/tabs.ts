@@ -50,19 +50,21 @@ export function useAgentTabs(tabs: AgentTabs | null) {
 }
 
 /**
- * No tab given: the agent's current tab (the one it last opened or named), so leaving `tab` out never lands in an unrelated
- * tab the user happens to be looking at. Only before the agent has a tab does it fall back to the user's active tab.
+ * No tab given: the agent's current tab (the one it last opened or named), else the newest tab it opened that is still
+ * open. Never the tab the user is looking at: that one is only used when the agent names it.
  */
 export async function getTab(arg: unknown): Promise<chrome.tabs.Tab> {
   if (arg == null || arg === "") {
     const current = await agentTabs?.current();
-    if (current != null) {
-      const t = await chrome.tabs.get(current).catch(() => null);
+    const opened = [...((await agentTabs?.ids()) ?? [])].reverse();
+    for (const id of current != null ? [current, ...opened] : opened) {
+      const t = await chrome.tabs.get(id).catch(() => null);
       if (t?.id != null) return t;
     }
-    const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    if (!t?.id) throw new ToolError("no_tab", "no tab given and no active tab");
-    return t;
+    throw new ToolError(
+      "no_tab",
+      "no tab given and you have no open tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one of the user's tabs",
+    );
   }
   const id = parseTabId(arg);
   if (id == null) throw new ToolError("no_tab", `bad tab id ${JSON.stringify(arg)}`);

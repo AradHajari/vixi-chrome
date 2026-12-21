@@ -87,6 +87,7 @@ export function forward(
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<Forwarded> {
+  if (signal?.aborted) return Promise.resolve({ kind: "cancelled" });
   return new Promise((resolve) => {
     const body = JSON.stringify({ name, arguments: args });
     let settled = false;
@@ -287,7 +288,7 @@ export function createServer(
       store.read().devices.length &&
       !bridge.devices().some((d) => d.online)
     )
-      await bridge.waitForOnline(RECONNECT_WAIT_MS);
+      await bridge.waitForOnline(RECONNECT_WAIT_MS, signal);
     return t.run(args, signal);
   };
 

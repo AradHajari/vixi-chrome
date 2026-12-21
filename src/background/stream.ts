@@ -3,7 +3,7 @@
 // adapts to backpressure, and a screenshot poll for tabs whose compositor stops producing frames (background / occluded).
 // Nothing runs while no stream is active: no CDP listener, no timers.
 //
-// Streams are not tool calls, so the overlay's "Take control" (which refuses agent tools on the tab) does not pause them:
+// Streams are not tool calls, so the overlay's "Take over" (which refuses agent tools on the tab) does not pause them:
 // the person watching keeps seeing what the user does.
 import { MAX_FRAME_BYTES, tooBig } from "./connection";
 import { ToolError } from "./hnp";
@@ -37,7 +37,7 @@ export interface StreamDeps {
     listen(fn: Listener): () => void;
   };
   notify: (method: string, params: unknown) => void;
-  /** The tab to stream (args.tab, else the active tab); throws ToolError when it may not be streamed. */
+  /** The tab to stream (args.tab, else the agent's current tab, never the user's); throws ToolError when it may not be streamed. */
   resolveTab: (tab: unknown) => Promise<number>;
   /** Fallback still (base64 jpeg) for a tab without screencast frames. */
   screenshot: (tabId: number, maxWidth: number, quality: number) => Promise<string>;
