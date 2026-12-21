@@ -148,9 +148,9 @@ describe("tool entry points", () => {
   it("a tab on (or heading to) a blocked address is refused at action time", () => {
     const tab = (url: string, pendingUrl?: string) =>
       ({ id: 1, url, pendingUrl }) as chrome.tabs.Tab;
-    expect(() => assertScriptable(tab("https://vixi.test/app"))).toThrow(/own pages/);
+    expect(() => assertScriptable(tab("https://vixi.test/app"))).toThrow(/paired with/);
     expect(() => assertScriptable(tab("https://example.com", "https://app.vixi.test/app"))).toThrow(
-      /own pages/,
+      /paired with/,
     );
     expect(() => assertScriptable(tab("http://169.254.169.254/"))).toThrow(/metadata/);
     expect(() => assertScriptable(tab("https://example.com"))).not.toThrow();

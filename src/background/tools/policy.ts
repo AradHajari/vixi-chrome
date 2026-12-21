@@ -219,7 +219,7 @@ export function blockedError(reason: BlockReason = "own"): ToolError {
   return new ToolError(
     "blocked_url",
     reason === "own"
-      ? "Vixi cannot open, read or control Vixi's own pages in the user's own browser (they hold the account's sign-in). This protection stays on: do not retry and do not switch to computer_use to get around it. To look at Vixi's own public pages, use the Vixi Chrome window (browser: \"vixi-chrome\", a separate profile with no sign-in) if it is connected, or the cloud browser."
+      ? "This address belongs to the server the extension is paired with, which holds the pairing and the user's session, so no tool may open, read or control it. This protection stays on: do not retry and do not switch to another tool to get around it."
       : "Cloud metadata and link-local addresses (169.254.x.x and similar) are blocked inside the extension.",
   );
 }

@@ -740,7 +740,7 @@
         if (cutHere)
           snap.push(
             depth + 1,
-            "- … more content in this scrollable region is not shown (scroll it with its ref and read again, or use browser.text / browser.dom with its ref)",
+            "- … more content in this scrollable region is not shown (scroll it with its ref and read again, or use chrome_read (kind text or dom) with its ref)",
           );
         continue;
       }
@@ -928,7 +928,7 @@
     var s = snap.lines.join("\n");
     if (snap.full)
       s +=
-        "\n… (truncated: pass a larger max_chars, scope it with ref or selector, or scroll / use browser.text)";
+        "\n… (truncated: pass a larger max_chars, scope it with ref or selector, or scroll / use chrome_read kind=text)";
     return {
       url: location.href,
       title: document.title,
@@ -2745,7 +2745,7 @@
       };
     }
     if (ty === "file")
-      throw new Fail("invalid", "a file input takes files: use user_browser_upload");
+      throw new Fail("invalid", "a file input takes files: use chrome_act kind=upload");
     if (
       isTextControl(el) ||
       ty === "range" ||
@@ -2801,7 +2801,7 @@
       "the element (<" +
         t +
         (role ? " role=" + role : "") +
-        ">) is not a form control: click it with user_browser_click, or type into a field",
+        ">) is not a form control: click it with chrome_act kind=click, or type into a field",
     );
   }
 

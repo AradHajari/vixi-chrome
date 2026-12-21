@@ -1,5 +1,6 @@
 // Service worker entry (MV3, module). Listeners are registered synchronously at top level so Chrome can wake
 // the worker for them; the node itself is restored from storage on every start.
+import { redactUrl } from "../shared/redact";
 import { type Badge, BrowserNode } from "./node";
 import { chromeKV } from "./store";
 import { CdpManager } from "./tools/cdp";
@@ -152,7 +153,7 @@ async function sendTabs(): Promise<void> {
       .map((t) => ({
         tabId: t.id!,
         title: t.title ?? "",
-        url: t.url ?? t.pendingUrl ?? "",
+        url: redactUrl(t.url ?? t.pendingUrl ?? ""),
         active: !!t.active,
         ...(agentGroups.has(t.groupId) ? { agent: true } : {}),
       })),

@@ -1,4 +1,5 @@
 // Helpers shared by the browser.* tool groups (index.ts, devtools.ts, manage.ts).
+import { redactUrl } from "../../shared/redact";
 import { look, LOOK_LABEL, stillWorking } from "./cursor";
 import { type ToolArgs, type ToolContext, ToolError } from "../hnp";
 import type { VixiSession } from "../session";
@@ -34,7 +35,7 @@ export const num = (v: unknown): number | undefined =>
   typeof v === "number" && Number.isFinite(v) ? v : undefined;
 export const tabInfo = (t: chrome.tabs.Tab | null, fallbackId: number) => ({
   tab: String(t?.id ?? fallbackId),
-  url: t ? tabUrl(t) : "",
+  url: t ? redactUrl(tabUrl(t)) : "",
   title: t?.title ?? "",
   window: t ? String(t.windowId) : undefined,
 });
@@ -279,7 +280,7 @@ export interface TabToolOpts {
 export const dialogError = (dlg: { type: string; message: string }) =>
   new ToolError(
     "dialog_open",
-    `A ${dlg.type} dialog is open on this tab: ${JSON.stringify(dlg.message.slice(0, 300))}. Call user_browser_dialog (accept or dismiss) before doing anything else on this tab.`,
+    `A ${dlg.type} dialog is open on this tab: ${JSON.stringify(dlg.message.slice(0, 300))}. Call chrome_dialog (accept or dismiss) before doing anything else on this tab.`,
   );
 
 /**
@@ -301,7 +302,7 @@ export function tabTool(
     if (!(o.closeOwn && (await d.hermesTabs.ids()).has(t.id))) assertAllowedTab(t);
     if (!o.dialogOk && d.cdp.hasLog(t.id) && d.cdp.log(t.id).dialog)
       throw dialogError(d.cdp.log(t.id).dialog!);
-    if (!o.noAdopt) await d.session.enter(t.id, name, { focus: false }); // never in front: the user keeps their screen (user_browser_activate shows a tab when they ask)
+    if (!o.noAdopt) await d.session.enter(t.id, name, { focus: false }); // never in front: the user keeps their screen (browser.activate shows a tab when they ask)
     const link = d.session.link(t.id, ctx.signal);
     // A step that only looks at the page still shows what Vixi is doing (the live preview's pictures, `live`, are not steps).
     const lookKey = LOOK_LABEL[name];
@@ -347,7 +348,7 @@ export async function decorate(d: ToolDeps, tabId: number, res: unknown): Promis
       type: dlg.type,
       message: dlg.message.slice(0, 500),
       default_prompt: dlg.defaultPrompt,
-      next: "call user_browser_dialog with action accept or dismiss",
+      next: "call chrome_dialog with action accept or dismiss",
     };
     return out; // the page is blocked: do not script it
   }
@@ -368,7 +369,7 @@ export async function decorate(d: ToolDeps, tabId: number, res: unknown): Promis
         kinds: a.kinds,
         last_target: a.last_target,
         seconds_ago: a.age_ms != null ? Math.round(a.age_ms / 1000) : null,
-        note: "The user used this tab since your last call (typing, clicking or scrolling). Their changes are in the page now: re-read it (user_browser_snapshot) before relying on earlier refs or values, and do not undo what they did.",
+        note: "The user used this tab since your last call (typing, clicking or scrolling). Their changes are in the page now: re-read it (chrome_snapshot) before relying on earlier refs or values, and do not undo what they did.",
       };
     }
   } catch {
@@ -420,7 +421,7 @@ export function watchNewTabs(
         await d.session
           .enter(t.id, "browser.click", { opened: true, focus: false })
           .catch(() => undefined);
-        out.push({ tab: String(t.id), url: tabUrl(t), title: t.title ?? "" });
+        out.push({ tab: String(t.id), url: redactUrl(tabUrl(t)), title: t.title ?? "" });
       }
       return out;
     },

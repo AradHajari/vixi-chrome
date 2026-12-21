@@ -185,7 +185,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
       return {
         hovered: true,
         ...info,
-        hint: "Take a user_browser_snapshot (or screenshot) now to see what appeared; popups lists menus and tooltips that opened.",
+        hint: "Take a chrome_snapshot (or screenshot) now to see what appeared; popups lists menus and tooltips that opened.",
       };
     }),
 
@@ -239,7 +239,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
       if (args.ref == null && !args.selector)
         throw new ToolError(
           "invalid",
-          "pass ref (from user_browser_snapshot or user_browser_find) or selector",
+          "pass ref (from chrome_snapshot or chrome_read kind=find) or selector",
         );
       const { frameId, args: fa } = frameOf(args);
       await aim(
@@ -335,7 +335,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
           if (!rec)
             throw new ToolError(
               "no_element",
-              `no request ${str(args.request_id)} (the list restarts on every page load; call user_browser_network again)`,
+              `no request ${str(args.request_id)} (the list restarts on every page load; call chrome_devtools kind=network again)`,
             );
           const out: Record<string, unknown> = { request: { ...rec, startedMs: undefined } };
           if (args.body === true) {
@@ -660,7 +660,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
       d.session.setNote(id, { key: "emulating", arg: preset || done.join(", ") });
       return {
         emulating: done,
-        note: "Emulation lasts until you call user_browser_emulate with reset=true or Vixi lets go of the tab.",
+        note: "Emulation lasts until you run the emulate step with reset=true (a chrome_batch step) or Vixi lets go of the tab.",
       };
     }),
 

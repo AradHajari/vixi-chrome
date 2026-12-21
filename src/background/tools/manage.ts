@@ -104,7 +104,7 @@ export function manageTools(d: ToolDeps): Record<string, ToolFn> {
       if (wid == null)
         throw new ToolError(
           "invalid",
-          "window is required: a window id (see user_browser_tabs or action=list) or a tab in it",
+          "window is required: a window id (see chrome_tabs or action=list) or a tab in it",
         );
       const w = await chrome.windows.get(wid, { populate: true }).catch(() => null);
       if (!w) throw new ToolError("no_tab", `no window ${wid}`);
@@ -113,7 +113,7 @@ export function manageTools(d: ToolDeps): Record<string, ToolFn> {
         if (!(w.tabs ?? []).every((t) => t.id != null && mine.has(t.id))) {
           throw new ToolError(
             "not_allowed",
-            "That window holds tabs Vixi did not open, so Vixi will not close it. Close the tabs you opened (user_browser_close) or ask the user to close the window.",
+            "That window holds tabs Vixi did not open, so Vixi will not close it. Close the tabs you opened (chrome_close) or ask the user to close the window.",
           );
         }
         await chrome.windows.remove(wid);

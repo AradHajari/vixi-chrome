@@ -6,6 +6,7 @@
 // screenshot, evaluate, wait). devtools.ts adds hover / dom / find / console / network / dialog / drag / upload / ...,
 // manage.ts adds window and tab management. Every tool that targets a tab goes through `tabTool` (common.ts): the
 // tab is adopted into Vixi's session (red "Vixi" tab group + in-page indicator) and brought to the front.
+import { redactUrl } from "../../shared/redact";
 import { type ToolArgs, ToolError, type ToolFn } from "../hnp";
 import { CdpDialogOpen, type CdpManager } from "./cdp";
 import {
@@ -192,7 +193,7 @@ async function visibleTabScreenshot(t: chrome.tabs.Tab, highRes = false): Promis
   if (!t.active)
     throw new ToolError(
       "invalid",
-      "without the debugger only the selected tab can be captured, and Vixi does not select tabs on the user's screen: read it with user_browser_snapshot / user_browser_text instead (or ask the user to close DevTools on that tab)",
+      "without the debugger only the selected tab can be captured, and Vixi does not select tabs on the user's screen: read it with chrome_snapshot / chrome_read instead (or ask the user to close DevTools on that tab)",
     );
   const url = await chrome.tabs.captureVisibleTab(t.windowId, {
     format: highRes ? "png" : "jpeg",
@@ -303,7 +304,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
             tab: String(t.id),
             window: String(t.windowId),
             index: t.index,
-            url: tabUrl(t),
+            url: redactUrl(tabUrl(t)),
             title: t.title ?? "",
             active: !!t.active,
             pinned: !!t.pinned,
@@ -514,7 +515,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           : await snapshotWithFrames(s.t.id, r, max).catch(() => null);
       return {
         tab: String(s.t.id),
-        url: r.url,
+        url: redactUrl(r.url),
         title: r.title,
         snapshot: exp ? exp.snapshot : r.snapshot,
         truncated: exp ? exp.truncated : r.truncated,
@@ -558,7 +559,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       }
       return {
         tab: String(s.t.id),
-        url: r.url,
+        url: redactUrl(r.url),
         title: r.title,
         text,
         truncated,
@@ -948,7 +949,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           return {
             ...recorder.status(id),
             recording: true,
-            note: "Every step that changes the page now adds a frame (max 60, the middle ones are dropped when full). Call user_browser_record action=export when done.",
+            note: "Every step that changes the page now adds a frame (max 60, the middle ones are dropped when full). Run the record step with action=export when done.",
           };
         }
         case "stop":
@@ -1025,7 +1026,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
               found: ok,
               waited_ms: waited,
               ...detail,
-              ...(cur ? { url: tabUrl(cur), title: cur.title ?? "" } : {}),
+              ...(cur ? { url: redactUrl(tabUrl(cur)), title: cur.title ?? "" } : {}),
             };
           await sleep(Math.min(250, timeout - waited), s.signal);
         }

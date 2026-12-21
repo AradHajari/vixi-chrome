@@ -2,6 +2,7 @@
 // tool.invoke round trips. Mirrors apps/server/src/preview/ChromeExtensionBridge.ts.
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
+import { redactUrl } from "../shared/redact";
 import { WebSocket, WebSocketServer } from "ws";
 import { type DeviceStore, type PairingCodes, normalizeCode } from "./store";
 
@@ -73,7 +74,7 @@ const toTab = (v: unknown): Tab | undefined => {
   return {
     tabId: v.tabId,
     title: typeof v.title === "string" ? v.title : "",
-    url: typeof v.url === "string" ? v.url : "",
+    url: typeof v.url === "string" ? redactUrl(v.url) : "",
     active: v.active === true,
     ...(v.agent === true ? { agent: true as const } : {}),
   };

@@ -27,7 +27,7 @@ function normalize(raw: unknown): string {
     const scheme = m[1]!.toLowerCase();
     if (scheme === "http" || scheme === "https") return s;
     if (scheme === "javascript")
-      throw new ToolError("invalid", "javascript: URLs are not allowed; use browser.evaluate");
+      throw new ToolError("invalid", "javascript: URLs are not allowed; use chrome_evaluate");
     throw new ToolError(
       "invalid",
       `${scheme}: addresses are not allowed; use an http or https address`,

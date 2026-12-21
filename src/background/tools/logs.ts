@@ -3,6 +3,7 @@
 // While a tab is in Vixi's session the debugger stays attached, so these fill as the page runs; Runtime.enable also
 // replays the console messages the page logged before we attached.
 
+import { redactUrl } from "../../shared/redact";
 import { ToolError } from "../hnp";
 import { isBlockedUrl } from "./policy";
 
@@ -68,8 +69,7 @@ export interface DownloadRecord {
 
 const SECRET_HEADER =
   /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token|x-amz-security-token|x-goog-api-key)$/i;
-const SECRET_PARAM =
-  /^(access_token|id_token|refresh_token|token|api[-_]?key|key|secret|client_secret|password|passwd|pwd|code|auth|authorization|sig|signature|session|sessionid|sid|jwt|otp)$/i;
+export { redactUrl };
 
 export function redactHeaders(
   h: Record<string, unknown> | undefined,
@@ -81,26 +81,6 @@ export function redactHeaders(
   return out;
 }
 
-/** The URL with token-looking query values replaced (a signed link or OAuth code must not reach the chat). */
-export function redactUrl(raw: string): string {
-  try {
-    const u = new URL(raw);
-    let changed = false;
-    for (const k of [...u.searchParams.keys()]) {
-      if (SECRET_PARAM.test(k)) {
-        u.searchParams.set(k, "[redacted]");
-        changed = true;
-      }
-    }
-    if (u.password) {
-      u.password = "";
-      changed = true;
-    }
-    return changed ? u.toString().replace(/%5Bredacted%5D/gi, "[redacted]") : raw;
-  } catch {
-    return raw.slice(0, 500);
-  }
-}
 
 interface RemoteObject {
   type?: string;
@@ -438,7 +418,7 @@ export class TabLog {
       requests: shown.map((r) => ({
         id: r.id,
         method: r.method,
-        url: r.url.length > 300 ? `${r.url.slice(0, 300)}…` : r.url,
+        url: redactUrl(r.url),
         status: r.status ?? null,
         type: r.type,
         mime: r.mime,
