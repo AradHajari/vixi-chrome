@@ -16,7 +16,7 @@ import type { KV } from "./store";
 import { type PairOffer, type Status, OFFER_KEY, SETTINGS_KEY, STATUS_KEY } from "../shared/types";
 
 const PAIRED = "paired";
-/** Server close codes that mean the token is no longer valid (device removed in the Vixi app). */
+/** Server close codes that mean the token is no longer valid (the device was unpaired on the server). */
 export const CLOSE_REVOKED = new Set([4401, 4403]);
 /** The server dropped this socket for a newer one from the same device: never fight it with reconnects. */
 export const CLOSE_REPLACED = 4409;
@@ -197,13 +197,13 @@ export class BrowserNode {
   }
 
   // ------------------------------------------------------------------ pairing
-  /** Exchanges a one-time code from the Vixi app (Settings → Browser) for this browser's token. */
+  /** Exchanges a one-time pairing code (from chrome_connect) for this browser's token. */
   async pair(rawServer: string, rawCode: string): Promise<Status> {
     const server = normalizeOrigin(rawServer);
     const code = rawCode.replace(/\s+/g, "").toUpperCase();
     if (!server)
-      return this.pairFailed("", "Enter the Vixi server address, like http://localhost:3773.");
-    if (!code) return this.pairFailed(server, "Enter the code shown in Vixi → Settings → Browser.");
+      return this.pairFailed("", "Enter the server address, like http://127.0.0.1:19989.");
+    if (!code) return this.pairFailed(server, "Enter the pairing code your agent gave you.");
     const s = await this.settings();
     await this.setStatus({ phase: "pairing", server, error: null });
     let r: Response;
@@ -227,7 +227,7 @@ export class BrowserNode {
     }
     if (!r.ok) {
       const msg = [400, 401, 403, 404, 410].includes(r.status)
-        ? "That code is wrong or expired. Get a new one in Vixi → Settings → Browser."
+        ? "That code is wrong or expired. Ask your agent to connect Chrome again for a new one."
         : `Vixi answered HTTP ${r.status}.`;
       return this.pairFailed(server, msg, r.status >= 500 ? "server" : null);
     }
@@ -297,7 +297,7 @@ export class BrowserNode {
     if (!offer) {
       await this.setStatus({
         offer: null,
-        error: "That pairing link expired. Get a new one in Vixi → Settings → Browser.",
+        error: "That pairing link expired. Ask your agent to connect Chrome again for a new one.",
       });
       return this.status;
     }
@@ -451,7 +451,7 @@ export class BrowserNode {
       registered: false,
       connectedSince: null,
       reason: null,
-      error: "This browser was removed in the Vixi app. Connect it again with a new code.",
+      error: "This browser was unpaired on the server. Connect it again with a new code.",
     });
   }
 

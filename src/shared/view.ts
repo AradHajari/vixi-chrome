@@ -34,9 +34,9 @@ export const STRINGS = {
   signedoutLine: "Signed out",
   signedoutTitle: "This browser is not connected",
   signedoutNext:
-    "In Vixi, open Settings → Browser and click Connect, or enter the server and code below.",
+    "Ask your agent to connect Chrome and open the link it gives you, or enter the server and code below.",
   revokedNext:
-    "This browser was removed in the Vixi app. Get a new code in Settings → Browser to connect it again.",
+    "This browser was unpaired on the server. Ask your agent to connect Chrome again for a new code.",
   pausedLine: "Paused",
   pausedTitle: "Vixi is paused",
   pausedNext: "Vixi cannot use this browser. Turn Pause off to let it continue.",

@@ -293,7 +293,7 @@ export function renderStatus(root: HTMLElement, s: Status, opts: { compact?: boo
       busy(disc, async () => {
         if (
           confirm(
-            "Disconnect this browser from Vixi? You need a new code from Settings → Browser to connect it again.",
+            "Disconnect this browser from Vixi? You need a new pairing code to connect it again.",
           )
         )
           await send({ type: "disconnect" });
@@ -380,13 +380,13 @@ function offerCard(offer: { server: string }, busy: Busy): HTMLElement {
     h(
       "p",
       { class: "caption" },
-      "Vixi agents on that server will be able to see and use this browser's tabs. Only continue if you just clicked Connect in Vixi.",
+      "Vixi agents on that server will be able to see and use this browser's tabs. Only continue if you just asked your agent to connect Chrome.",
     ),
     h("div", { class: "row" }, no, yes),
   );
 }
 
-/** Manual pairing: the server address plus the one-time code from Vixi → Settings → Browser. */
+/** Manual pairing: the server address plus the one-time code from chrome_connect. */
 function pairForm(
   s: Status,
   busy: Busy,

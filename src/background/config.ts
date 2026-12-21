@@ -2,7 +2,7 @@
 
 export const WS_PATH = "/ws/browser-extension";
 export const PAIR_PATH = "/api/browser-extension/pair";
-export const DEFAULT_SERVER_PLACEHOLDER = "http://localhost:3773";
+export const DEFAULT_SERVER_PLACEHOLDER = "http://127.0.0.1:19989";
 
 export interface Settings {
   deviceName: string;

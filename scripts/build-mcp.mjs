@@ -1,6 +1,6 @@
 // Bundles the stdio MCP server (src/mcp) into dist-mcp/cli.mjs: one file, no runtime dependencies.
 //   node scripts/build-mcp.mjs
-// Register it with any MCP client as {command: "node", args: ["<abs>/apps/browser-extension/dist-mcp/cli.mjs"]}.
+// Register it with any MCP client as {command: "node", args: ["<abs>/dist-mcp/cli.mjs"]}.
 import { chmod, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
