@@ -9,11 +9,11 @@ type Agent = Record<string, (a?: unknown) => string> & {
   version: string;
   wait: (a: unknown) => Promise<string>;
 };
-const agent = () => (window as unknown as { __hermesAgent: Agent }).__hermesAgent;
+const agent = () => (window as unknown as { __vixiAgent: Agent }).__vixiAgent;
 const call = (fn: string, a: unknown = {}) => JSON.parse(agent()[fn]!(JSON.stringify(a)));
 
 function install(html: string) {
-  delete (window as unknown as { __hermesAgent?: unknown }).__hermesAgent;
+  delete (window as unknown as { __vixiAgent?: unknown }).__vixiAgent;
   document.title = "Fixture";
   document.body.innerHTML = html;
   // The file's completion value (what executeScript returns) is the version; eval it the same way.
@@ -64,6 +64,21 @@ describe("page agent", () => {
     expect((0, eval)(SRC)).toBe("6");
     expect(agent()).toBe(a);
     expect(call("snapshot").snapshot).toBe(s1);
+  });
+
+  it("masks card, one-time-code and token fields in snapshots, and secret data-* in dom attributes", () => {
+    install(`
+      <label>Card <input autocomplete="cc-number" value="4242424242424242"></label>
+      <label>Code <input autocomplete="one-time-code" value="123456"></label>
+      <label>Key <input name="api_key" value="sk-live-abc"></label>
+      <label>City <input name="city" value="Montreal"></label>
+      <button id="b" data-csrf-token="t0k3n" data-step="2">Go</button>`);
+    const s = call("snapshot").snapshot as string;
+    for (const secret of ["4242424242424242", "123456", "sk-live-abc"]) expect(s).not.toContain(secret);
+    expect(s).toContain('value="Montreal"');
+    const dom = call("dom", { selector: "#b", mode: "attributes" });
+    expect(dom.properties.dataset).toEqual({ csrfToken: "[hidden]", step: "2" });
+    expect(JSON.stringify(dom)).not.toContain("t0k3n");
   });
 
   it("snapshots an indented outline with refs, labels, values and masked passwords", () => {

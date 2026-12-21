@@ -13,7 +13,7 @@
 //   Vixi is about to click / double click / right click / hover / drag, ripples on a click, and otherwise RESTS in the bottom-right
 //   corner with a status label ("Reading the page", "Typing", "Scrolling" ...), returning there after each mouse action; it fades
 //   out a few quiet seconds after the last message. It is the same look as the live view's agent cursor (packages/ui live.css .lv-cursor*) and
-//   lives in the same closed shadow root, so it never takes a click. python/hermes_node/.../vixi_overlay.js is its twin
+//   lives in the same closed shadow root, so it never takes a click.
 //   for Vixi's own Chrome window and Safari: keep both in step.
 import {
   CURSOR_STRINGS,
@@ -156,6 +156,7 @@ button.danger:hover, button.danger:focus-visible { background: color-mix(in okla
 .handoff[hidden] { display: none; }
 .handoff .bar { pointer-events: auto; white-space: normal; }
 .handoff button { background: var(--logo-star); color: #fff; }
+.handoff .site { font-weight: 700; margin-inline-end: 6px; }
 
 /* The AI cursor: the live view's agent cursor (gradient arrow, white edge, label pill), made safe for any page. */
 .cur { position: fixed; left: 0; top: 0; z-index: 2147483647; pointer-events: none; opacity: 0; will-change: transform;
@@ -289,7 +290,10 @@ function build(): Api {
     handoff.hidden = true;
     send("handoff-continue");
   });
-  handoffBar.append(logo.cloneNode(true), handoffText, handoffBtn);
+  // The site this request is for, from the page itself: the agent's message is its own text and could claim any site.
+  const handoffSite = document.createElement("b");
+  handoffSite.className = "site";
+  handoffBar.append(logo.cloneNode(true), handoffSite, handoffText, handoffBtn);
   handoff.append(handoffBar);
   root.append(frame, dock, cursor.el, handoff);
 
@@ -376,6 +380,7 @@ function build(): Api {
           break;
         case "handoff":
           mount();
+          handoffSite.textContent = location.hostname;
           handoffText.textContent = m.message
             ? th("yourTurnMsg", m.message.slice(0, 300))
             : th("yourTurn");

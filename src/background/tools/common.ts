@@ -8,14 +8,14 @@ import { agentCall } from "./page";
 import { FRAME_TOOLS, recorder } from "./record";
 import { charKey, parseKey } from "./keymap";
 import { blockReason, blockedError, isBlockedUrl } from "./policy";
-import { type HermesTabs, assertAllowedTab, assertScriptable, getTab, sleep, tabUrl } from "./tabs";
+import { type AgentTabs, assertAllowedTab, assertScriptable, getTab, sleep, tabUrl } from "./tabs";
 
 export const MAX_SCREENSHOT_B64 = 700_000;
 export const MAX_EVAL_BYTES = 64 * 1024;
 
 export interface ToolDeps {
   cdp: CdpManager;
-  hermesTabs: HermesTabs;
+  agentTabs: AgentTabs;
   session: VixiSession;
   allowEvaluate: () => Promise<boolean>;
   browserName: string;
@@ -299,10 +299,10 @@ export function tabTool(
       id: number;
     };
     // Vixi's own origins and metadata addresses (policy.ts): no tool at all, restricted-page tools included.
-    if (!(o.closeOwn && (await d.hermesTabs.ids()).has(t.id))) assertAllowedTab(t);
+    if (!(o.closeOwn && (await d.agentTabs.ids()).has(t.id))) assertAllowedTab(t);
     if (!o.dialogOk && d.cdp.hasLog(t.id) && d.cdp.log(t.id).dialog)
       throw dialogError(d.cdp.log(t.id).dialog!);
-    if (!o.closeOwn) await d.hermesTabs.setCurrent(t.id);
+    if (!o.closeOwn) await d.agentTabs.setCurrent(t.id);
     if (!o.noAdopt) await d.session.enter(t.id, name, { focus: false }); // never in front: the user keeps their screen (browser.activate shows a tab when they ask)
     const link = d.session.link(t.id, ctx.signal);
     // A step that only looks at the page still shows what Vixi is doing (the live preview's pictures, `live`, are not steps).
@@ -418,7 +418,7 @@ export function watchNewTabs(
         const t = await chrome.tabs.get(s.id!).catch(() => null);
         if (!t || t.id == null) continue;
         if (isBlockedUrl(t.url) || isBlockedUrl(t.pendingUrl)) continue; // the user's own Vixi page: not adopted, not reported
-        await d.hermesTabs.add(t.id);
+        await d.agentTabs.add(t.id);
         await d.session
           .enter(t.id, "browser.click", { opened: true, focus: false })
           .catch(() => undefined);
@@ -443,7 +443,7 @@ export async function leaveBlocked(
   if (!reason) return;
   if (opened) {
     await chrome.tabs.remove(tabId).catch(() => undefined);
-    await d.hermesTabs.remove(tabId);
+    await d.agentTabs.remove(tabId);
     await d.session.onTabRemoved(tabId);
     d.cdp.forget(tabId);
   } else {

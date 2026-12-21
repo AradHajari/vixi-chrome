@@ -1,5 +1,4 @@
-// Settings and the Vixi server wire constants. Mirrors packages/contracts/src/browserExtension.ts (copied, not imported:
-// the extension bundle stays free of Effect).
+// Settings and the server wire constants (docs/PROTOCOL.md).
 
 export const WS_PATH = "/ws/browser-extension";
 export const PAIR_PATH = "/api/browser-extension/pair";

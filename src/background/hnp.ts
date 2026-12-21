@@ -1,4 +1,4 @@
-// HNP dispatcher (JSON-RPC 2.0) for the browser node. Mirrors python/hermes_node/src/hermes_node/hnp.py:
+// HNP dispatcher (JSON-RPC 2.0) for the browser node:
 //   tool.invoke{call_id, tool, args, timeout_s} -> {call_id, ok, result, truncated}
 //       (also sent as a `tool.result` notification when the invoke was itself a notification)
 //   tool.cancel{call_id} -> {call_id, cancelled}

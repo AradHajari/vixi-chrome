@@ -20,6 +20,7 @@ export interface Point {
 
 const MAX_DRAW_MS = 10_000;
 const MAX_STEPS = 2_000;
+const MAX_STROKES = 50;
 const MAX_HANDOFF_MS = 900_000;
 
 /** Pending browser.handoff calls by tab: the overlay's Continue button resolves them (index.ts "handoff-continue"). */
@@ -254,7 +255,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
     "browser.draw": tabTool(d, "browser.draw", {}, async (args, s) => {
       const id = s.t.id;
       const strokes = Array.isArray(args.strokes)
-        ? args.strokes.map((st, i) => parsePoints(st, `strokes[${i}]`))
+        ? args.strokes.slice(0, MAX_STROKES).map((st, i) => parsePoints(st, `strokes[${i}]`))
         : [parsePoints(args.points, "points")];
       const button = buttonOf(args.button);
       const modifiers = modMask(args.modifiers);

@@ -117,7 +117,7 @@ export class BrowserNode {
     return s;
   }
 
-  /** `node.register` params (BROWSER_EXTENSION_PROTOCOL.register in packages/contracts). */
+  /** `node.register` params (docs/PROTOCOL.md). */
   registerParams(): Record<string, unknown> {
     return {
       deviceId: this.paired?.deviceId ?? null,

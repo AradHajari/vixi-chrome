@@ -1,5 +1,5 @@
 // The extension's server side without the Vixi server: pairing over HTTP, the `/ws/browser-extension` JSON-RPC socket, and
-// tool.invoke round trips. Mirrors apps/server/src/preview/ChromeExtensionBridge.ts.
+// tool.invoke round trips (docs/PROTOCOL.md).
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import { redactUrl } from "../shared/redact";
@@ -127,7 +127,7 @@ export function pairPage(input: {
       : "No browser paired yet.";
   const link = input.code ? `${input.origin}/pair?code=${encodeURIComponent(input.code)}` : "";
   const codeBlock = input.code
-    ? `<p><b>Click <strong>Connect</strong> in the Vixi extension popup — no typing needed.</b></p><button id="copy-link" type="button">Copy connection link</button><span id="copy-state" role="status" aria-live="polite"></span><p>If needed, paste the connection link into either popup field:</p><p class="code">${escapeHtml(input.code)}</p><script>document.getElementById('copy-link').addEventListener('click',async()=>{const b=document.getElementById('copy-link');try{await navigator.clipboard.writeText(${JSON.stringify(link)});b.textContent='Copied!';document.getElementById('copy-state').textContent=' Copied!';setTimeout(()=>{b.textContent='Copy connection link';document.getElementById('copy-state').textContent=''},1600)}catch{document.getElementById('copy-state').textContent=' Select and copy the link from the address bar.'}})</script>`
+    ? `<p><b>Click <strong>Connect</strong> in the Vixi extension popup — no typing needed.</b></p><button id="copy-link" type="button">Copy connection link</button><span id="copy-state" role="status" aria-live="polite"></span><p>If needed, paste the connection link into either popup field:</p><p class="code">${escapeHtml(input.code)}</p><script>history.replaceState(null,'','/pair');document.getElementById('copy-link').addEventListener('click',async()=>{const b=document.getElementById('copy-link');try{await navigator.clipboard.writeText(${JSON.stringify(link)});b.textContent='Copied!';document.getElementById('copy-state').textContent=' Copied!';setTimeout(()=>{b.textContent='Copy connection link';document.getElementById('copy-state').textContent=''},1600)}catch{document.getElementById('copy-state').textContent=' Select and copy the link from the address bar.'}})</script>`
     : `<p>Ask your agent to call <code>chrome_connect</code> for a pairing link.</p>`;
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Connect Chrome to your agent</title>${meta}

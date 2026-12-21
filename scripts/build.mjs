@@ -26,7 +26,7 @@ async function statics() {
   await copyFile(join(root, "src/popup/popup.html"), join(dist, "popup.html"));
   await copyFile(join(root, "src/options/options.html"), join(dist, "options.html"));
   await copyFile(join(root, "src/shared/ui.css"), join(dist, "ui.css"));
-  // Vixi poses for the popup and options page (from apps/app-assets/public/brand/mascot/192).
+  // Vixi poses for the popup and options page.
   await mkdir(join(dist, "assets"), { recursive: true });
   for (const f of await readdir(join(root, "src/assets")))
     if (f.endsWith(".webp")) await copyFile(join(root, "src/assets", f), join(dist, "assets", f));

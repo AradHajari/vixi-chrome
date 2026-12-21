@@ -13,11 +13,11 @@ import { recorder } from "../src/background/tools/record";
 
 const SRC = readFileSync(join(__dirname, "../src/page/agent.js"), "utf8");
 type Agent = Record<string, (a?: unknown) => string> & { version: string };
-const agent = () => (window as unknown as { __hermesAgent: Agent }).__hermesAgent;
+const agent = () => (window as unknown as { __vixiAgent: Agent }).__vixiAgent;
 const call = (fn: string, a: unknown = {}) => JSON.parse(agent()[fn]!(JSON.stringify(a)));
 
 function install(html: string) {
-  delete (window as unknown as { __hermesAgent?: unknown }).__hermesAgent;
+  delete (window as unknown as { __vixiAgent?: unknown }).__vixiAgent;
   document.title = "Fixture";
   document.body.innerHTML = html;
   // eslint-disable-next-line no-eval

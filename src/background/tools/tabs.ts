@@ -43,9 +43,9 @@ export function groupList(
   return [...out.values()].filter((g) => g.tabs.length > 0);
 }
 
-let agentTabs: HermesTabs | null = null;
+let agentTabs: AgentTabs | null = null;
 /** Lets getTab default to the agent's current tab (index.ts wires the session's store in). */
-export function useAgentTabs(tabs: HermesTabs | null) {
+export function useAgentTabs(tabs: AgentTabs | null) {
   agentTabs = tabs;
 }
 
@@ -192,27 +192,27 @@ export async function settle(
 
 // ------------------------------------------------------------------ tabs Vixi opened
 
-const HERMES_TABS = "hermesTabs";
+const AGENT_TABS = "agentTabs";
 
 /** The ids of tabs Vixi opened (kept in session storage; the "Vixi" tab group itself is managed by VixiSession). */
 const CURRENT_TAB = "currentTab";
 
-export class HermesTabs {
+export class AgentTabs {
   constructor(private session: KV) {}
 
   async ids(): Promise<Set<number>> {
-    return new Set((await this.session.get<number[]>(HERMES_TABS)) ?? []);
+    return new Set((await this.session.get<number[]>(AGENT_TABS)) ?? []);
   }
 
   async add(tabId: number) {
     const s = await this.ids();
     s.add(tabId);
-    await this.session.set(HERMES_TABS, [...s]);
+    await this.session.set(AGENT_TABS, [...s]);
   }
 
   async remove(tabId: number) {
     const s = await this.ids();
-    if (s.delete(tabId)) await this.session.set(HERMES_TABS, [...s]);
+    if (s.delete(tabId)) await this.session.set(AGENT_TABS, [...s]);
     if ((await this.current()) === tabId) await this.session.remove(CURRENT_TAB);
   }
 

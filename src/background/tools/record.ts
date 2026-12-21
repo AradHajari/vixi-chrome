@@ -1,6 +1,6 @@
 // browser.record: a short filmstrip of a run (gif_creator's frames). While a tab is recording, every step that changes what the
 // page shows adds one small JPEG frame (with the click point, so the cloud can draw a click indicator). The cloud pulls the frames
-// one at a time (`frame`, each well under the 1 MB frame limit) and assembles the animated GIF (hermes_plugin/browser_record.py).
+// one at a time (`frame`, each well under the 1 MB frame limit) and assembles them into an animated GIF.
 // Frames live in the service worker's memory only: a worker restart ends the recording (the next `frame` says so).
 import { ToolError } from "../hnp";
 

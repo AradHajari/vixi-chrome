@@ -43,7 +43,7 @@ export function moreTabs(v: unknown, first: number): number[] {
 }
 
 export function manageTools(d: ToolDeps): Record<string, ToolFn> {
-  const { hermesTabs, session } = d;
+  const { agentTabs, session } = d;
 
   return {
     "browser.window": async (args, ctx) => {
@@ -82,7 +82,7 @@ export function manageTools(d: ToolDeps): Record<string, ToolFn> {
         }
         const first = created?.tabs?.[0];
         if (first?.id != null) {
-          await hermesTabs.add(first.id);
+          await agentTabs.add(first.id);
           await session
             .enter(first.id, "browser.window", { opened: true, focus: false })
             .catch(() => undefined);
@@ -109,7 +109,7 @@ export function manageTools(d: ToolDeps): Record<string, ToolFn> {
       const w = await chrome.windows.get(wid, { populate: true }).catch(() => null);
       if (!w) throw new ToolError("no_tab", `no window ${wid}`);
       if (action === "close") {
-        const mine = await hermesTabs.ids();
+        const mine = await agentTabs.ids();
         if (!(w.tabs ?? []).every((t) => t.id != null && mine.has(t.id))) {
           throw new ToolError(
             "not_allowed",
@@ -178,7 +178,7 @@ export function manageTools(d: ToolDeps): Record<string, ToolFn> {
           case "duplicate": {
             const dup = await chrome.tabs.duplicate(id);
             if (dup?.id != null) {
-              await hermesTabs.add(dup.id);
+              await agentTabs.add(dup.id);
               await session
                 .enter(dup.id, "browser.tab_action", { opened: true, focus: false })
                 .catch(() => undefined);

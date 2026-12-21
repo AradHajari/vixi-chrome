@@ -1,4 +1,4 @@
-// The browser.* tools of docs/BROWSER.md, implemented with chrome.tabs/windows/tabGroups, chrome.scripting
+// The browser.* tools (docs/PROTOCOL.md), implemented with chrome.tabs/windows/tabGroups, chrome.scripting
 // (page agent, every frame) and chrome.debugger (trusted input, screenshots, evaluate, DevTools logs) with fallbacks
 // when the debugger cannot be used.
 //
@@ -255,7 +255,7 @@ function wheelOf(args: ToolArgs): { dx: number; dy: number } | null {
 }
 
 export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
-  const { cdp, hermesTabs, session } = d;
+  const { cdp, agentTabs, session } = d;
 
   const afterAction = async (tabId: number, s: Scope) => {
     if (cdp.hasLog(tabId) && cdp.log(tabId).dialog) return {}; // a dialog blocks the page: do not wait for it
@@ -292,7 +292,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const [tabs, focused, mine, groups] = await Promise.all([
         chrome.tabs.query({}),
         chrome.windows.getLastFocused().catch(() => null),
-        hermesTabs.ids(),
+        agentTabs.ids(),
         chrome.tabGroups ? chrome.tabGroups.query({}).catch(() => []) : Promise.resolve([]),
       ]);
       const gt = new Map(groups.map((g) => [g.id, g.title ?? ""]));
@@ -306,14 +306,14 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
             index: t.index,
             url: redactUrl(tabUrl(t)),
             title: t.title ?? "",
-            active: !!t.active,
-            pinned: !!t.pinned,
-            audible: !!t.audible,
-            muted: !!t.mutedInfo?.muted,
-            incognito: !!t.incognito,
-            group: t.groupId != null && t.groupId >= 0 ? (gt.get(t.groupId) ?? "") : null,
-            hermes: mine.has(t.id!),
-            vixi: session.stateOf(t.id!),
+            // Only what is true, to keep a long tab list short.
+            ...(t.active ? { active: true } : {}),
+            ...(t.pinned ? { pinned: true } : {}),
+            ...(t.audible ? { audible: true } : {}),
+            ...(t.incognito ? { incognito: true } : {}),
+            ...(t.groupId != null && t.groupId >= 0 ? { group: gt.get(t.groupId) ?? "" } : {}),
+            ...(mine.has(t.id!) ? { agent: true } : {}),
+            ...(session.stateOf(t.id!) ? { state: session.stateOf(t.id!) } : {}),
           })),
         groups: groupList(tabs, groups),
         focused_window: focused?.id != null ? String(focused.id) : null,
@@ -334,7 +334,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       } else if (windowId == null) {
         const [windows, mine] = await Promise.all([
           chrome.windows.getAll({ populate: true }).catch(() => []),
-          hermesTabs.ids(),
+          agentTabs.ids(),
         ]);
         const existingWorker = selectWorkerWindow(windows, mine);
         if (existingWorker?.id != null) {
@@ -365,8 +365,8 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           } catch (e) {
             throw new ToolError("invalid", `could not open ${url}: ${(e as Error).message}`);
           }
-          await hermesTabs.add(created.id!);
-          await hermesTabs.setCurrent(created.id!);
+          await agentTabs.add(created.id!);
+          await agentTabs.setCurrent(created.id!);
           await session.enter(created.id!, "browser.open", {
             opened: true,
             focus: inCurrentWindow,
@@ -380,7 +380,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       if (await showsErrorPage(t)) {
         // The site did not load (Chrome's error page): that is a failed open, not an opened page. Close the empty error tab.
         await chrome.tabs.remove(id).catch(() => undefined);
-        await hermesTabs.remove(id);
+        await agentTabs.remove(id);
         await session.onTabRemoved(id);
         d.cdp.forget(id);
         throw new ToolError(
@@ -407,7 +407,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       async (_a, s) => {
         const id = s.t.id;
         await chrome.tabs.remove(id);
-        await hermesTabs.remove(id);
+        await agentTabs.remove(id);
         await session.onTabRemoved(id);
         cdp.forget(id);
         return { closed: true, tab_closed: true };

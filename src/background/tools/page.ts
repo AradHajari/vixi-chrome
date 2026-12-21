@@ -98,8 +98,8 @@ async function exec(
     func: (name: string, a: string, want: string, guard: string) => {
       if (new RegExp(guard, "i").test((location.host || location.origin).replace(/\.(?=:|$)/, ""))) return { __blocked: true }; // policy.ts, checked inside the document
       const ag = (
-        globalThis as unknown as { __hermesAgent?: Record<string, unknown> & { version?: string } }
-      ).__hermesAgent;
+        globalThis as unknown as { __vixiAgent?: Record<string, unknown> & { version?: string } }
+      ).__vixiAgent;
       if (!ag || ag.version !== want || typeof ag[name] !== "function") return { __noagent: true };
       return (ag[name] as (x: string) => unknown)(a);
     },
@@ -116,7 +116,7 @@ async function inject(tabId: number, frameId: number): Promise<void> {
   });
 }
 
-/** Calls `window.__hermesAgent.<fn>(args)` in one frame of the tab, injecting the agent when needed. */
+/** Calls `window.__vixiAgent.<fn>(args)` in one frame of the tab, injecting the agent when needed. */
 export async function agentCall<T = Record<string, unknown>>(
   tabId: number,
   fn: AgentFn,
@@ -168,9 +168,9 @@ export async function agentCallAll<T = Record<string, unknown>>(
         if (new RegExp(guard, "i").test((location.host || location.origin).replace(/\.(?=:|$)/, ""))) return { __blocked: true }; // policy.ts, checked inside the document
         const ag = (
           globalThis as unknown as {
-            __hermesAgent?: Record<string, unknown> & { version?: string };
+            __vixiAgent?: Record<string, unknown> & { version?: string };
           }
-        ).__hermesAgent;
+        ).__vixiAgent;
         if (!ag || ag.version !== want || typeof ag[name] !== "function")
           return { __noagent: true };
         return (ag[name] as (x: string) => unknown)(a);

@@ -9,19 +9,20 @@ import { StreamManager } from "./stream";
 import { isBlockedUrl } from "./tools/policy";
 import { resetEmulation } from "./tools/devtools";
 import { handoffs, heldButtons } from "./tools/extra";
-import { HermesTabs, assertScriptable, getTab, useAgentTabs } from "./tools/tabs";
+import { recorder } from "./tools/record";
+import { AgentTabs, assertScriptable, getTab, useAgentTabs } from "./tools/tabs";
 import { GROUP_TITLE, VixiSession } from "./session";
 import { detectBrowser } from "./config";
 import { setOwnOrigins } from "./tools/policy";
 import { createOfferSurface } from "./offer-surface";
 import type { Request, Status } from "../shared/types";
 
-const WATCHDOG = "hermes-watchdog";
+const WATCHDOG = "vixi-watchdog";
 const local = chromeKV(chrome.storage.local);
 const sessionKV = chromeKV(chrome.storage.session);
 const cdp = new CdpManager(typeof chrome.debugger !== "undefined" ? chrome.debugger : undefined);
-const hermesTabs = new HermesTabs(sessionKV);
-useAgentTabs(hermesTabs);
+const agentTabs = new AgentTabs(sessionKV);
+useAgentTabs(agentTabs);
 // Which tabs Vixi is driving right now: the red "Vixi" tab group, the in-page indicator, Stop / Take over.
 const vixi = new VixiSession(sessionKV, cdp);
 vixi.onRelease = (tabId) => resetEmulation(cdp, tabId);
@@ -89,7 +90,7 @@ let hadOffer = true;
 
 const tools = createChromeTools({
   cdp,
-  hermesTabs,
+  agentTabs,
   session: vixi,
   browserName,
   allowEvaluate: async () => (await node.settings()).allowEvaluate,
@@ -222,8 +223,9 @@ chrome.runtime.onInstalled.addListener((d) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   streams.onTabGone(tabId, "tab_closed");
   heldButtons.delete(tabId);
+  recorder.clear(tabId);
   cdp.forget(tabId);
-  void hermesTabs.remove(tabId);
+  void agentTabs.remove(tabId);
   void vixi.onTabRemoved(tabId);
 });
 
@@ -247,6 +249,7 @@ function onOverlayMessage(
   const act = async () => {
     switch (msg.action) {
       case "stop":
+        streams.onTabGone(tabId, "stopped"); // Stop also ends any live view of the tab
         return vixi.stop(tabId);
       case "takeover":
         return vixi.takeover(tabId);
@@ -328,5 +331,3 @@ chrome.runtime.onMessage.addListener((msg: Request, sender, sendResponse) => {
   return true;
 });
 
-// For tests and debugging from the service worker console.
-(globalThis as unknown as { hermes: unknown }).hermes = { node, cdp, tools, vixi };

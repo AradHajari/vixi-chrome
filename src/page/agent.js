@@ -1,20 +1,17 @@
 /*
- * Vixi page agent (docs/BROWSER.md). PLAIN JS, no imports, no build step.
+ * Vixi page agent. PLAIN JS, no imports, no build step.
  *
- * Shared verbatim by:
- *   - Hermes for Chrome: injected with chrome.scripting.executeScript({files:["page/agent.js"]}) into the
- *     extension's ISOLATED world (top frame), then called with executeScript({func}) in the same world.
- *   - Safari via hermes-node: AppleScript `do JavaScript` (page main world). Inject the file text, then call
- *     `window.__hermesAgent.<fn>('<argsJSON>')`.
+ * Injected with chrome.scripting.executeScript({files:["page/agent.js"]}) into the extension's ISOLATED world, then
+ * called with executeScript({func}) in the same world.
  *
  * Installing is idempotent: running the file again keeps the existing agent (and its refs) unless the
  * version differs. The file's completion value is the version string.
  *
  * API: every entry point takes ONE argument, a JSON string (or a plain object), and returns a JSON STRING
  * synchronously, except `wait`, which returns a Promise of a JSON string. Failures never throw; they
- * return `{"error":{"code","message"}}` with the codes of docs/BROWSER.md (`no_element`, `invalid`, `timeout`).
+ * return `{"error":{"code","message"}}` with the codes of docs/PROTOCOL.md (`no_element`, `invalid`, `timeout`).
  *
- *   window.__hermesAgent.version                      -> "6"
+ *   window.__vixiAgent.version                      -> "6"
  *   info()                                            -> {url, title, ready_state}
  *   snapshot({max_chars=20000})                       -> {url, title, snapshot, truncated}
  *       Indented outline: landmarks, headings, links (-> href), buttons, inputs (type/name/value/placeholder,
@@ -51,7 +48,7 @@
  *   busy({ms}) marks the next ms as "the agent is driving"; activity({reset}) reports trusted user input outside
  *       those windows (so a tool result can say "the user changed the page; re-read it").
  *
- * Version 4 adds (parity with the best browser-agent tools; docs/BROWSER-PARITY.md):
+ * Version 4 adds:
  *   snapshot({filter:"interactive", depth})  only lines with a ref / nothing nested deeper than depth.
  *   text({main:true})                         the article / main block (+ the page's h1) instead of the whole page.
  *   click({clicks:1|2|3, modifiers:["shift","ctrl","alt","cmd"]}), press({key:"Meta+a Backspace", repeat:n}).
@@ -66,11 +63,11 @@
   "use strict";
   var VERSION = "6";
   var root = typeof window !== "undefined" ? window : globalThis;
-  if (root.__hermesAgent && root.__hermesAgent.version === VERSION) return VERSION;
+  if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
-  if (root.__hermesAgentCleanup) {
+  if (root.__vixiAgentCleanup) {
     try {
-      root.__hermesAgentCleanup();
+      root.__vixiAgentCleanup();
     } catch (e) {
       /* ignore */
     }
@@ -584,7 +581,8 @@
           if (el.files && el.files.length) bits.push("files=" + el.files.length);
         } else {
           var val = el.value == null ? "" : String(el.value);
-          if (ty === "password") {
+          // Card numbers, one-time codes and token fields are masked like passwords (secretKind).
+          if (secretKind(el)) {
             if (val) bits.push('value="••••"');
           } else if (val) bits.push("value=" + q(clip(val, 120)));
           var ph = el.getAttribute("placeholder");
@@ -1939,7 +1937,11 @@
         !SECRET_KEY.test(el.name || "")
       )
         props.value = clip(el.value, 300);
-      if (el.dataset) props.dataset = Object.assign({}, el.dataset);
+      if (el.dataset) {
+        props.dataset = {};
+        for (var dk in el.dataset)
+          props.dataset[dk] = SECRET_KEY.test(dk) ? "[hidden]" : String(el.dataset[dk]).slice(0, 500);
+      }
       out = { attributes: attrs, properties: props };
     } else if (mode === "computed_style") {
       var want =
@@ -3223,7 +3225,7 @@
     return r;
   }
 
-  root.__hermesAgentCleanup = function () {
+  root.__vixiAgentCleanup = function () {
     root.removeEventListener("message", onMessage, true);
     ACT_EVENTS.forEach(function (t) {
       root.removeEventListener(t, onUser, { capture: true });
@@ -3322,14 +3324,14 @@
     activity: api(activity),
   };
   try {
-    Object.defineProperty(root, "__hermesAgent", {
+    Object.defineProperty(root, "__vixiAgent", {
       value: agent,
       configurable: true,
       enumerable: false,
       writable: false,
     });
   } catch (e) {
-    root.__hermesAgent = agent;
+    root.__vixiAgent = agent;
   }
   return VERSION;
 })();
