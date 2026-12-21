@@ -268,6 +268,9 @@ describe("loopback aliases of the paired server", () => {
       "http://127.0.0.2:19989/",
       "http://[::1]:19989/",
       "http://LOCALHOST.:19989/",
+      "http://0.0.0.0:19989/",
+      "http://[::]:19989/",
+      "http://[::ffff:127.0.0.1]:19989/",
     ])
       expect(isBlockedUrl(u), u).toBe(true);
     expect(isBlockedUrl("http://localhost:3000/")).toBe(false);

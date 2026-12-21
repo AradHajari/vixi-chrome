@@ -123,6 +123,9 @@ describe("vixi-chrome MCP bridge", () => {
 
     const page = await (await fetch(`${srv.bridge.origin}/pair?code=${code}`)).text();
     expect(page).toContain('name="vixi-browser-pair"');
+    // A made-up code offers nothing: any page could open such a link to pop the extension's pairing prompt.
+    const made = await (await fetch(`${srv.bridge.origin}/pair?code=AAAA-BBBB`)).text();
+    expect(made).not.toContain('name="vixi-browser-pair"');
     expect(page).toContain(`&quot;server&quot;:&quot;${srv.bridge.origin}&quot;`);
 
     const res = await pair(code.toLowerCase().replace("-", ""));

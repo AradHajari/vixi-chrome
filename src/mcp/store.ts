@@ -206,6 +206,16 @@ export class PairingCodes {
     return { code: formatCode(code), expiresAt };
   }
 
+  /** Whether a code is open, without spending it: the pair page offers only live codes to the extension. */
+  has(input: string): boolean {
+    const t = this.now();
+    const guess = normalizeCode(input);
+    return (
+      guess.length === 8 &&
+      this.pending.some((p) => p.expiresAt > t && sameText(p.code, guess))
+    );
+  }
+
   /** Returns the code's options when it is valid (and spends it), otherwise null. */
   consume(input: string): { setDefault: boolean } | null {
     const t = this.now();

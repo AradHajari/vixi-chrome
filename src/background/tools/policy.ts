@@ -53,7 +53,16 @@ export function setOwnOrigins(urls: Array<string | null | undefined>): void {
       // A server on loopback is the same server under every loopback name: block them all on its port.
       if (/^(localhost|127(\.\d{1,3}){3}|\[::1\])$/.test(host)) {
         const port = u.port ? `:${u.port}` : "";
-        for (const alias of ["localhost", "127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}", "\\[::1\\]"])
+        for (const alias of [
+          "localhost",
+          "127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}",
+          "\\[::1\\]",
+          // Also reach the same server: 0.0.0.0 and [::] (macOS, Linux) and IPv4-mapped loopback, which URL parsing
+          // writes in hex ([::ffff:127.0.0.1] becomes [::ffff:7f00:1]).
+          "0\\.0\\.0\\.0",
+          "\\[::\\]",
+          "\\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\\]",
+        ])
           out.add(`${alias}${esc(port)}`);
       } else out.add(esc(u.host.toLowerCase()));
     } catch {

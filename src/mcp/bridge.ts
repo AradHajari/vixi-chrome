@@ -315,7 +315,8 @@ export class Bridge {
     }
     if (req.method === "GET" && (url.pathname === "/pair" || url.pathname === "/")) {
       const raw = url.searchParams.get("code");
-      const code = raw && /^[A-Za-z0-9-]{4,32}$/.test(raw) ? raw : null;
+      // Only a code chrome_connect issued and that is still open: a link with any other code offers nothing to pair.
+      const code = raw && /^[A-Za-z0-9-]{4,32}$/.test(raw) && this.o.codes.has(raw) ? raw : null;
       return send(
         200,
         "text/html; charset=utf-8",
