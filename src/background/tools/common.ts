@@ -69,6 +69,7 @@ export async function withCdp<T>(
 }
 
 const INPUT_SETTLE_MS = 600;
+const KEEP_BUSY_MS = 2000;
 
 /** Tell the page agent "the next ms of input is Vixi's, not the user's" and make the pill click-through meanwhile. */
 export async function trusted<T>(
@@ -80,9 +81,16 @@ export async function trusted<T>(
   const dialogOpen = () => d.cdp.hasLog(tabId) && !!d.cdp.log(tabId).dialog;
   await agentCall(tabId, "busy", { ms }).catch(() => undefined);
   await d.session.lock(tabId, true);
+  // Input can run past its estimate (thousands of drawing points on a busy page): keep the page agent told.
+  const started = Date.now();
+  const keep = setInterval(() => {
+    if (Date.now() - started > ms - KEEP_BUSY_MS && !dialogOpen())
+      void agentCall(tabId, "busy", { ms: KEEP_BUSY_MS * 2 }).catch(() => undefined);
+  }, KEEP_BUSY_MS);
   try {
     return await fn();
   } finally {
+    clearInterval(keep);
     // The agent's own input is over: from here on trusted events in the page are the user's. (A page dialog blocks the
     // renderer: scripting or messaging it would hang.)
     if (!dialogOpen()) {

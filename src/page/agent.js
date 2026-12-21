@@ -61,7 +61,7 @@
  */
 (function () {
   "use strict";
-  var VERSION = "8";
+  var VERSION = "9";
   var root = typeof window !== "undefined" ? window : globalThis;
   if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
@@ -551,7 +551,19 @@
       var ps = p ? styleOf(p) : null;
       if (!ps || ps.cursor !== "pointer") return { role: "clickable", kind: "action", soft: true };
     }
+    // Tool palettes (paint apps, editors) are rows of titled boxes with no role and a default cursor.
+    if (el.hasAttribute("title") && el.getAttribute("class") && el.childElementCount <= 3 && likeSiblings(el) >= 2)
+      return { role: "clickable", kind: "action", soft: true };
     return null;
+  }
+
+  function likeSiblings(el) {
+    var n = 0;
+    var p = el.parentElement;
+    if (!p || p.childElementCount > 200) return 0;
+    for (var c = p.firstElementChild; c && n < 2; c = c.nextElementSibling)
+      if (c !== el && c.getAttribute("class") === el.getAttribute("class") && c.hasAttribute("title")) n++;
+    return n;
   }
 
   function describeAction(el, role) {

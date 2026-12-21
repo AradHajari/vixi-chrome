@@ -58,10 +58,10 @@ describe("page agent", () => {
   });
 
   it("installs once and is idempotent (keeps refs)", () => {
-    expect(install("<button>One</button>")).toBe("8");
+    expect(install("<button>One</button>")).toBe("9");
     const a = agent();
     const s1 = call("snapshot").snapshot as string;
-    expect((0, eval)(SRC)).toBe("8");
+    expect((0, eval)(SRC)).toBe("9");
     expect(agent()).toBe(a);
     expect(call("snapshot").snapshot).toBe(s1);
   });
@@ -425,6 +425,15 @@ describe("page agent", () => {
       properties: ["color", "display"],
     });
     expect(r.styles).toEqual({ color: "rgb(255, 0, 0)", display: "block" });
+  });
+
+  it("lists a palette of titled tool boxes as clickable, but not a lone titled box", () => {
+    install(`<div class="tools"><div class="tool" title="Fill With Color"><span></span></div>
+      <div class="tool" title="Pick Color"><span></span></div><div class="tool" title="Magnifier"><span></span></div></div>
+      <div class="note" title="Just a tooltip">Hello</div>`);
+    const s = call("snapshot", { interactiveOnly: true }).snapshot as string;
+    expect(refFor(s, "Fill With Color")).toMatch(/^e\d+$/);
+    expect(s).not.toContain("Just a tooltip");
   });
 
   it("hover fires the pointer-over events on the element and its ancestors and reads title / tooltip", () => {

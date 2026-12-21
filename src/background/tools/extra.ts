@@ -10,6 +10,7 @@ import {
   withCdp,
 } from "./common";
 import { modMask } from "./keymap";
+import { agentCall } from "./page";
 import { sleep, tabUrl } from "./tabs";
 
 export interface Point {
@@ -319,6 +320,12 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
         drawPath(pts, { smooth: args.smooth === true, steps: num(args.steps) }),
       );
       const first = paths[0]![0]!;
+      // What each stroke starts on, so a stroke that began on a border or toolbar is visible without a screenshot.
+      const starts: Record<string, number> = {};
+      const hits = await Promise.all(
+        paths.map((p) => agentCall<{ hit: string }>(id, "at", { x: p[0]!.x, y: p[0]!.y }).then((r) => r.hit, () => "")),
+      );
+      for (const hit of hits) starts[hit || "?"] = (starts[hit || "?"] ?? 0) + 1;
       // The cursor glides to the first point and the pen waits for it; from there it follows the pen (follow below).
       const arrive = await d.session
         .cursor(id, { action: "drag", labelKey: "drawing", x: first.x, y: first.y })
@@ -379,6 +386,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
         drawn: true,
         strokes: paths.length,
         points: paths.reduce((n, p) => n + p.length, 0),
+        starts_on: starts,
       };
     }),
 
