@@ -3,7 +3,7 @@
 // Under cli.ts the owner is a detached `cli.mjs serve` daemon, so the port outlives every agent turn (a stdio process that
 // owned it took the extension offline whenever its session ended). Without `spawnDaemon` the first process to bind owns it.
 import { randomBytes } from "node:crypto";
-import { readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -20,11 +20,15 @@ export const DEFAULT_PORT = 19989;
 const RECONNECT_WAIT_MS = 15_000;
 const NO_BROWSER_TOOLS = new Set(["chrome_status", "chrome_connect", "chrome_set_default"]);
 
-interface BridgeFile {
+export interface BridgeFile {
   pid: number;
   port: number;
   token: string;
+  version?: string;
 }
+
+/** Asks a daemon to exit (sent by a newer vixi-chrome that finds an older daemon on the port). */
+export const SHUTDOWN = "vixi.shutdown";
 
 type Forwarded =
   | { kind: "ok"; result: CallResult }
@@ -32,14 +36,16 @@ type Forwarded =
   | { kind: "unauthorized" }
   | { kind: "refused" }
   | { kind: "reset" }
-  | { kind: "timeout" };
+  | { kind: "timeout" }
+  | { kind: "cancelled" };
 
 const isAlive = (pid: number) => {
   try {
     process.kill(pid, 0);
     return true;
   } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
+    // EPERM: the pid now belongs to another user, so it is not our daemon.
+    return false;
   }
 };
 
@@ -55,6 +61,18 @@ const isListening = (port: number, timeoutMs = 500) =>
     sock.once("error", () => done(false));
   });
 
+/** The daemon named in bridge.json, when that process is still alive. */
+export function readBridgeFile(dir: string): BridgeFile | null {
+  try {
+    const j = JSON.parse(readFileSync(join(dir, "bridge.json"), "utf8")) as Partial<BridgeFile>;
+    if (typeof j.pid !== "number" || typeof j.port !== "number" || typeof j.token !== "string")
+      return null;
+    return isAlive(j.pid) ? (j as BridgeFile) : null;
+  } catch {
+    return null;
+  }
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const errorResult = (text: string): CallResult => ({
@@ -62,11 +80,12 @@ const errorResult = (text: string): CallResult => ({
   isError: true,
 });
 
-function forward(
+export function forward(
   owner: BridgeFile,
   name: string,
   args: unknown,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<Forwarded> {
   return new Promise((resolve) => {
     const body = JSON.stringify({ name, arguments: args });
@@ -117,6 +136,15 @@ function forward(
       req.destroy();
       finish({ kind: "timeout" });
     }, timeoutMs);
+    // Dropping the request tells the owner (bridge.serveRpc) to cancel the call in the browser.
+    signal?.addEventListener(
+      "abort",
+      () => {
+        req.destroy();
+        finish({ kind: "cancelled" });
+      },
+      { once: true },
+    );
     req.on("error", (e: NodeJS.ErrnoException) =>
       finish({ kind: e.code === "ECONNREFUSED" ? "refused" : "reset" }),
     );
@@ -133,6 +161,8 @@ export function createServer(
     /** Starts a detached owner (`cli.mjs serve`) instead of binding the port in this short-lived process. */
     spawnDaemon?: () => void;
     daemonReadyMs?: number;
+    /** Set on a daemon: a newer vixi-chrome may ask it to exit (SHUTDOWN). */
+    onShutdown?: () => void;
   } = {},
 ) {
   const env = o.env ?? process.env;
@@ -151,34 +181,28 @@ export function createServer(
 
   bridge.setRpc({
     secret,
-    call: async (name, args) => {
+    call: async (name, args, signal) => {
+      if (name === SHUTDOWN && o.onShutdown) {
+        setImmediate(o.onShutdown);
+        return { ok: true };
+      }
       const t = localByName.get(name);
       if (!t) throw new Error(`Unknown tool: ${name}`);
-      return t.run(args);
+      return t.run(args, signal);
     },
   });
 
   const readOwner = (): BridgeFile | null => {
-    try {
-      const j = JSON.parse(readFileSync(file, "utf8")) as Partial<BridgeFile>;
-      if (typeof j.pid !== "number" || typeof j.port !== "number" || typeof j.token !== "string")
-        return null;
-      return j.port === port && isAlive(j.pid) ? (j as BridgeFile) : null;
-    } catch {
-      return null;
-    }
+    const j = readBridgeFile(store.dir);
+    return j && j.port === port ? j : null;
   };
 
   const writeOwner = () => {
     mkdirSync(store.dir, { recursive: true, mode: 0o700 });
-    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(
-      tmp,
-      JSON.stringify({ pid: process.pid, port: bridge.port, token: secret }) + "\n",
-      {
-        mode: 0o600,
-      },
-    );
+    chmodSync(store.dir, 0o700);
+    const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+    const body: BridgeFile = { pid: process.pid, port: bridge.port, token: secret, version: VERSION };
+    writeFileSync(tmp, JSON.stringify(body) + "\n", { mode: 0o600, flag: "wx" });
     renameSync(tmp, file);
   };
 
@@ -234,6 +258,16 @@ export function createServer(
     }
   };
 
+  let upgraded = false;
+  /** A daemon left by an older install keeps serving its old code after an upgrade: ask it to exit, once. */
+  const replaceStaleDaemon = async (found: BridgeFile) => {
+    if (upgraded || !spawnDaemon || found.version === VERSION) return;
+    upgraded = true;
+    log(`the daemon (pid ${found.pid}) runs ${found.version ?? "an older version"}; restarting it as ${VERSION}`);
+    await forward(found, SHUTDOWN, {}, 3_000);
+    for (let i = 0; i < 30 && (await isListening(port)); i++) await sleep(100);
+  };
+
   let claiming: Promise<void> | null = null;
   /** Finds or becomes the port owner; afterwards this process either owns the browser connection or proxies. */
   const claim = () =>
@@ -241,7 +275,12 @@ export function createServer(
       claiming = null;
     }));
 
-  const runLocal = async (t: ToolDef, args: Record<string, unknown>, promoted: boolean) => {
+  const runLocal = async (
+    t: ToolDef,
+    args: Record<string, unknown>,
+    promoted: boolean,
+    signal?: AbortSignal,
+  ) => {
     if (
       promoted &&
       !NO_BROWSER_TOOLS.has(t.name) &&
@@ -249,7 +288,7 @@ export function createServer(
       !bridge.devices().some((d) => d.online)
     )
       await bridge.waitForOnline(RECONNECT_WAIT_MS);
-    return t.run(args);
+    return t.run(args, signal);
   };
 
   const asProxy = (name: string, r: CallResult, o: BridgeFile): CallResult => {
@@ -267,12 +306,20 @@ export function createServer(
     }
   };
 
-  const run = async (t: ToolDef, args: Record<string, unknown>): Promise<CallResult> => {
+  const run = async (
+    t: ToolDef,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<CallResult> => {
     if (!owner) {
       let o = readOwner();
+      if (o && spawnDaemon && o.version !== VERSION && !upgraded) {
+        await replaceStaleDaemon(o);
+        o = null;
+      }
       if (!o) {
         await claim();
-        if (owner) return runLocal(t, args, true);
+        if (owner) return runLocal(t, args, true, signal);
         o = readOwner();
       }
       if (!o) {
@@ -283,12 +330,14 @@ export function createServer(
       }
       const timeoutMs = Math.max(toolTimeoutMs(t.name, args) + 10_000, 15_000);
       for (let attempt = 0; attempt < 2; attempt++) {
-        const r = await forward(o, t.name, args, timeoutMs);
+        const r = await forward(o, t.name, args, timeoutMs, signal);
         switch (r.kind) {
           case "ok":
             return asProxy(t.name, r.result, o);
           case "failed":
             return errorResult(r.error);
+          case "cancelled":
+            return errorResult(`${t.name} was cancelled.`);
           case "timeout":
             return errorResult(
               `${t.name} got no answer from the vixi-chrome owner (pid ${o.pid}) in ${timeoutMs} ms.`,
@@ -303,7 +352,7 @@ export function createServer(
           case "unauthorized": {
             if (r.kind === "refused") {
               await claim();
-              if (owner) return runLocal(t, args, true);
+              if (owner) return runLocal(t, args, true, signal);
             }
             const next = readOwner();
             if (!next) break;
@@ -315,7 +364,7 @@ export function createServer(
         "retryable: could not reach the vixi-chrome owner; retry in a few seconds.",
       );
     }
-    return t.run(args);
+    return t.run(args, signal);
   };
 
   const handle = createMcpHandler({
@@ -325,14 +374,14 @@ export function createServer(
       "Vixi for Chrome controls the user's real authenticated Chrome tabs in the background without stealing the user's screen or focus. Start with chrome_status (or chrome_connect if unpaired); prefer this over headless browsers when the user needs their logged-in Chrome session or existing tabs. Be fast and token-efficient: chrome_snapshot defaults to compact interactiveOnly: true (pass false only for full page text), and batch multi-step actions with chrome_batch (with snapshot: true) in one call. Use chrome_draw, chrome_mouse, and highRes screenshots when delicate accuracy is needed. Agent-opened tabs run in a dedicated background Vixi window; always close temporary tabs you opened with chrome_close when done, and keep open tabs the user asked for or was already using. Use chrome_handoff for logins, 2FA, payments, or CAPTCHAs.",
     tools: local.map((t) => ({
       ...t,
-      run: async (args) => {
+      run: async (args, signal) => {
         let prepared: Record<string, unknown>;
         try {
           prepared = t.prepare ? t.prepare(args) : args;
         } catch (e) {
           return errorResult((e as Error).message);
         }
-        return run(t, prepared);
+        return run(t, prepared, signal);
       },
     })),
   });

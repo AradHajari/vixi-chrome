@@ -29,7 +29,8 @@ export interface ToolDef {
   /** Runs in the process the MCP client started, before the call may be forwarded to the shared daemon: work that
    * depends on this client (its working directory, its files) happens here. Throws an Error to refuse the call. */
   prepare?: (args: Record<string, unknown>) => Record<string, unknown>;
-  run: (args: Record<string, unknown>) => Promise<CallResult>;
+  /** `signal` aborts when the client cancels the request (notifications/cancelled). */
+  run: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<CallResult>;
 }
 
 type Json = Record<string, unknown>;
@@ -47,6 +48,7 @@ export function createMcpHandler(o: {
   instructions?: string;
 }) {
   const byName = new Map(o.tools.map((t) => [t.name, t]));
+  const inflight = new Map<unknown, AbortController>();
   return async function handle(msg: unknown): Promise<Json | null> {
     const m = msg as Json;
     if (!m || typeof m !== "object" || typeof m.method !== "string") {
@@ -73,6 +75,9 @@ export function createMcpHandler(o: {
       }
       case "ping":
         return ok({});
+      case "notifications/cancelled":
+        inflight.get(params.requestId)?.abort(new Error("cancelled by the client"));
+        return null;
       case "tools/list":
         return ok({
           tools: o.tools.map(({ name, title, description, inputSchema, annotations }) => ({
@@ -90,13 +95,20 @@ export function createMcpHandler(o: {
         const args = (
           params.arguments && typeof params.arguments === "object" ? params.arguments : {}
         ) as Json;
+        const ac = new AbortController();
+        if (!isNote) inflight.set(m.id, ac);
         try {
-          return ok(await tool.run(args));
+          const result = await tool.run(args, ac.signal);
+          // A cancelled request gets no response (MCP cancellation).
+          return ac.signal.aborted ? null : ok(result);
         } catch (e) {
+          if (ac.signal.aborted) return null;
           return ok({
             content: [{ type: "text", text: (e as Error)?.message ?? String(e) }],
             isError: true,
           });
+        } finally {
+          inflight.delete(m.id);
         }
       }
       default:

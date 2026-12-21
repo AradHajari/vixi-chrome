@@ -226,6 +226,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
   const call = async (
     tool: string,
     args: Args,
+    signal: AbortSignal | undefined,
     extArgs: Args,
     opts: { timeoutMs?: number; tabArg?: boolean } = {},
   ): Promise<CallResult> => {
@@ -251,6 +252,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         tool,
         payload,
         opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        signal,
       );
       return formatOutcome(tool, o);
     } catch (e) {
@@ -306,7 +308,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         setDefault: { type: "boolean", description: "Make the newly paired browser the default." },
       }),
       annotations: LOCAL,
-      run: async (args) => {
+      run: async (args, signal) => {
         const down = bridgeDown();
         if (down) return down;
         const { code, expiresAt } = codes.mint(args.setDefault === true);
@@ -338,7 +340,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["deviceId"],
       ),
       annotations: { ...LOCAL, idempotentHint: true },
-      run: async (args) => {
+      run: async (args, signal) => {
         const want = String(args.deviceId ?? "");
         const d =
           bridge.devices().find((x) => x.deviceId === want) ??
@@ -354,7 +356,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       description: "Lists the open tabs (id, title, URL, which is active, which you opened).",
       inputSchema: schema(common),
       annotations: READ,
-      run: (args) => call("browser.tabs", args, {}, { tabArg: false }),
+      run: (args, signal) => call("browser.tabs", args, signal, {}, { tabArg: false }),
     },
     {
       name: "chrome_open",
@@ -366,8 +368,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["url"],
       ),
       annotations: ACT,
-      run: (args) =>
-        call("browser.open", args, pick(args, ["url", "inCurrentWindow"]), { tabArg: false }),
+      run: (args, signal) =>
+        call("browser.open", args, signal, pick(args, ["url", "inCurrentWindow"]), { tabArg: false }),
     },
     {
       name: "chrome_close",
@@ -375,7 +377,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       description: "Closes a tab. Close the tabs you opened when you are done.",
       inputSchema: schema(withTab, ["tab"]),
       annotations: ACT,
-      run: (args) => call("browser.close", args, {}),
+      run: (args, signal) => call("browser.close", args, signal, {}),
     },
     {
       name: "chrome_navigate",
@@ -387,9 +389,9 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         action: { type: "string", enum: ["back", "forward", "reload"] },
       }),
       annotations: ACT,
-      run: (args) => {
+      run: (args, signal) => {
         if (!args.url && !args.action) return Promise.resolve(text("Pass url or action.", true));
-        return call("browser.navigate", args, pick(args, ["url", "action"]));
+        return call("browser.navigate", args, signal, pick(args, ["url", "action"]));
       },
     },
     {
@@ -404,8 +406,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         max_chars: { type: "number", description: "Default 20000." },
       }),
       annotations: READ,
-      run: (args) =>
-        call("browser.snapshot", args, {
+      run: (args, signal) =>
+        call("browser.snapshot", args, signal, {
           ...pick(args, ["ref", "selector", "max_chars"]),
           interactiveOnly: args.interactiveOnly !== false,
         }),
@@ -433,19 +435,19 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["kind"],
       ),
       annotations: READ,
-      run: (args) => {
+      run: (args, signal) => {
         const kind = String(args.kind ?? "");
         if (kind === "text")
-          return call("browser.text", args, pick(args, ["ref", "selector", "main", "offset", "max_chars"]));
+          return call("browser.text", args, signal, pick(args, ["ref", "selector", "main", "offset", "max_chars"]));
         if (kind === "find") {
           if (typeof args.query !== "string" || !args.query.trim())
             return Promise.resolve(text("find needs query.", true));
           // Short literal words search the page text; a longer description asks the page agent to match elements.
           const q = args.query.trim();
-          return call("browser.find", args, /\s/.test(q) && q.split(/\s+/).length > 3 ? { query: q } : { text: q });
+          return call("browser.find", args, signal, /\s/.test(q) && q.split(/\s+/).length > 3 ? { query: q } : { text: q });
         }
         if (kind === "dom")
-          return call("browser.dom", args, pick(args, ["ref", "selector", "mode", "offset", "max_chars"]));
+          return call("browser.dom", args, signal, pick(args, ["ref", "selector", "mode", "offset", "max_chars"]));
         return Promise.resolve(text("kind must be text, find or dom.", true));
       },
     },
@@ -500,7 +502,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         const { paths, ...rest } = args;
         return { ...rest, files: readUploads(Array.isArray(paths) ? paths : [], uploadRoots()) };
       },
-      run: async (args) => {
+      run: async (args, signal) => {
         const kind = String(args.kind ?? "");
         const tool = `browser.${kind}`;
         const ext = pick(args, ["ref", "selector", "x", "y", "text", "key", "value", "dx", "dy", "force", "submit", "clear"]);
@@ -511,7 +513,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
               : args.selector !== undefined
                 ? { selector: args.selector }
                 : { x: args.x, y: args.y };
-          return call(tool, args, { ...pick(args, ["dx", "dy", "to"]), from });
+          return call(tool, args, signal, { ...pick(args, ["dx", "dy", "to"]), from });
         }
         if (kind === "upload") {
           // prepare() read the files in the client's own process; never read a path here, in the shared daemon.
@@ -519,7 +521,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             return text("upload needs paths: absolute paths of local files.", true);
           ext.files = args.files;
         }
-        return call(tool, args, ext);
+        return call(tool, args, signal, ext);
       },
     },
     {
@@ -548,7 +550,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["steps"],
       ),
       annotations: ACT,
-      run: (args) => {
+      run: (args, signal) => {
         const steps = Array.isArray(args.steps) ? (args.steps as Args[]) : [];
         const names = steps.map((st) => String(st?.tool ?? "").replace(/^browser\./, ""));
         const bad = names.filter((n) => !BATCH_STEPS.has(n));
@@ -557,9 +559,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           return Promise.resolve(
             text(`Not allowed in a batch: ${[...new Set(bad)].join(", ")}. Use its own chrome_* tool.`, true),
           );
-        return call(
-          "browser.batch",
-          args,
+        return call("browser.batch", args, signal,
           {
             steps: steps.map((st, i) => ({ tool: `browser.${names[i]}`, args: st.args ?? {} })),
             ...pick(args, ["continueOnError", "snapshot"]),
@@ -585,10 +585,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         timeout_ms: { type: "number", description: "Default 10000, max 120000." },
       }),
       annotations: { readOnlyHint: true, openWorldHint: false },
-      run: (args) =>
-        call(
-          "browser.wait",
-          args,
+      run: (args, signal) =>
+        call("browser.wait", args, signal,
           pick(args, ["text", "selector", "gone", "url_contains", "network_idle", "ms", "timeout_ms"]),
           { timeoutMs: toolTimeoutMs("chrome_wait", args) },
         ),
@@ -604,8 +602,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         highRes: { type: "boolean" },
       }),
       annotations: READ,
-      run: (args) =>
-        call("browser.screenshot", args, {
+      run: (args, signal) =>
+        call("browser.screenshot", args, signal, {
           ...(args.fullPage === true ? { full_page: true } : {}),
           ...(args.highRes === true ? { highRes: true } : {}),
         }),
@@ -631,13 +629,11 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["kind"],
       ),
       annotations: READ,
-      run: (args) => {
+      run: (args, signal) => {
         const kind = String(args.kind ?? "");
         if (!["console", "network", "errors"].includes(kind))
           return Promise.resolve(text("kind must be console, network or errors.", true));
-        return call(
-          `browser.${kind}`,
-          args,
+        return call(`browser.${kind}`, args, signal,
           pick(args, ["level", "contains", "url_contains", "failed_only", "request_id", "body", "since", "limit"]),
         );
       },
@@ -649,7 +645,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         "Runs a JavaScript expression in the page and returns its JSON value (await allowed). The user can turn this off in the extension's options.",
       inputSchema: schema({ ...withTab, expression: { type: "string" } }, ["expression"]),
       annotations: ACT,
-      run: (args) => call("browser.evaluate", args, pick(args, ["expression"])),
+      run: (args, signal) => call("browser.evaluate", args, signal, pick(args, ["expression"])),
     },
     {
       name: "chrome_dialog",
@@ -664,7 +660,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["action"],
       ),
       annotations: ACT,
-      run: (args) => call("browser.dialog", args, pick(args, ["action", "text"])),
+      run: (args, signal) => call("browser.dialog", args, signal, pick(args, ["action", "text"])),
     },
     {
       name: "chrome_mouse",
@@ -681,7 +677,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["action", "x", "y"],
       ),
       annotations: ACT,
-      run: (args) => call("browser.mouse", args, pick(args, ["action", "x", "y", "button"])),
+      run: (args, signal) => call("browser.mouse", args, signal, pick(args, ["action", "x", "y", "button"])),
     },
     {
       name: "chrome_draw",
@@ -696,8 +692,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         durationMs: { type: "number" },
       }),
       annotations: ACT,
-      run: (args) =>
-        call("browser.draw", args, pick(args, ["points", "strokes", "smooth", "durationMs"]), {
+      run: (args, signal) =>
+        call("browser.draw", args, signal, pick(args, ["points", "strokes", "smooth", "durationMs"]), {
           timeoutMs: toolTimeoutMs("chrome_draw", args),
         }),
     },
@@ -715,10 +711,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["message"],
       ),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-      run: (args) =>
-        call(
-          "browser.handoff",
-          args,
+      run: (args, signal) =>
+        call("browser.handoff", args, signal,
           { message: args.message, timeoutMs: handoffMs(args) },
           { timeoutMs: toolTimeoutMs("chrome_handoff", args) },
         ),

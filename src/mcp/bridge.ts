@@ -153,7 +153,7 @@ export interface BridgeOptions {
 /** Other vixi-chrome processes (one per agent session) forward chrome_* calls to the port owner over this route. */
 export interface RpcRoute {
   secret: string;
-  call: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+  call: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
 }
 
 export class Bridge {
@@ -355,8 +355,13 @@ export class Bridge {
     }
     if (typeof body?.name !== "string") return json(400, { ok: false, error: "name is required" });
     const args = isRecord(body.arguments) ? body.arguments : {};
+    // The proxy drops the request when its client cancels: pass that on to the browser.
+    const ac = new AbortController();
+    res.on("close", () => {
+      if (!res.writableFinished) ac.abort(new Error("cancelled"));
+    });
     try {
-      json(200, { ok: true, result: await this.rpc.call(body.name, args) });
+      json(200, { ok: true, result: await this.rpc.call(body.name, args, ac.signal) });
     } catch (e) {
       json(200, { ok: false, error: (e as Error)?.message ?? String(e) });
     }
@@ -510,7 +515,13 @@ export class Bridge {
   }
 
   /** Runs one extension tool. Resolves with the extension's outcome (ok or not); rejects only on timeout / offline. */
-  invoke(deviceId: string, tool: string, args: unknown, timeoutMs: number): Promise<ToolOutcome> {
+  invoke(
+    deviceId: string,
+    tool: string,
+    args: unknown,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<ToolOutcome> {
     const l = this.live.get(deviceId);
     if (!l)
       return Promise.reject(
@@ -523,23 +534,26 @@ export class Bridge {
     const callId = randomUUID();
     const timeoutS = Math.min(MAX_TIMEOUT_S, Math.max(1, Math.ceil(timeoutMs / 1000)));
     return new Promise<ToolOutcome>((resolve, reject) => {
+      const stop = (e: ToolCallError) => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        if (!l.pending.delete(rpcId)) return;
+        if (l.ws.readyState === WebSocket.OPEN)
+          l.ws.send(
+            JSON.stringify({ jsonrpc: "2.0", method: "tool.cancel", params: { call_id: callId } }),
+          );
+        reject(e);
+      };
+      const onAbort = () => stop(new ToolCallError("cancelled", `${tool} was cancelled.`));
       const timer = setTimeout(
-        () => {
-          l.pending.delete(rpcId);
-          if (l.ws.readyState === WebSocket.OPEN)
-            l.ws.send(
-              JSON.stringify({
-                jsonrpc: "2.0",
-                method: "tool.cancel",
-                params: { call_id: callId },
-              }),
-            );
-          reject(new ToolCallError("timeout", `${tool} timed out after ${timeoutS}s.`));
-        },
+        () => stop(new ToolCallError("timeout", `${tool} timed out after ${timeoutS}s.`)),
         timeoutS * 1000 + GRACE_MS,
       );
+      if (signal?.aborted) return onAbort();
+      signal?.addEventListener("abort", onAbort, { once: true });
       l.pending.set(rpcId, (o) => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         resolve(o);
       });
       l.ws.send(

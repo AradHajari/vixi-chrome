@@ -222,6 +222,31 @@ describe("vixi-chrome MCP bridge", () => {
     expect(byName.chrome_evaluate.annotations.destructiveHint).toBe(true);
   });
 
+  it("passes a client's cancellation on to the browser and sends no response", async () => {
+    const res = await pair(await mintCode());
+    const { token } = (await res.json()) as { token: string };
+    const cancels: Json[] = [];
+    const ext = await connectExtension(token, () => ({ ok: true, result: {}, truncated: false }));
+    // This extension never answers chrome_handoff; record the tool.cancel it gets instead.
+    ext.ws.removeAllListeners("message");
+    ext.ws.on("message", (raw) => {
+      const m = JSON.parse(raw.toString()) as Json;
+      if (m.method === "tool.invoke") ext.invokes.push(m.params);
+      if (m.method === "tool.cancel") cancels.push(m.params);
+    });
+    const pending = srv.handle({
+      jsonrpc: "2.0",
+      id: 77,
+      method: "tools/call",
+      params: { name: "chrome_handoff", arguments: { message: "Sign in" } },
+    });
+    while (!ext.invokes.length) await new Promise((r) => setTimeout(r, 5));
+    await srv.handle({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 77 } });
+    expect(await pending).toBeNull();
+    while (!cancels.length) await new Promise((r) => setTimeout(r, 5));
+    expect(cancels[0]!.call_id).toBe(ext.invokes[0]!.call_id);
+  });
+
   it("refuses uploads outside the allowed folders before anything is sent", async () => {
     const res = await pair(await mintCode());
     const { token } = (await res.json()) as { token: string };
@@ -502,7 +527,7 @@ describe.skipIf(!existsSync(cli))("built cli.mjs", () => {
       await got;
       const byId = Object.fromEntries(lines.map((l) => [l.id, l.result]));
       expect(byId[1]).toMatchObject({
-        protocolVersion: "2025-06-18",
+        protocolVersion: "2025-11-25",
         serverInfo: { name: "vixi-chrome" },
       });
       expect(byId[2].tools.map((t: Json) => t.name)).toContain("chrome_snapshot");
