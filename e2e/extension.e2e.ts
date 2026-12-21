@@ -42,6 +42,7 @@ describe("a real browser", () => {
     await ok("chrome_act", { kind: "type", ref: ref("textbox \"Name\""), text: "Ada" });
     await ok("chrome_act", { kind: "click", ref: ref("button \"Greet\"") });
     await ok("chrome_wait", { text: "Hello, Ada" });
+    expect(textOf(await ok("chrome_wait", { network_idle: true, timeout_ms: 5000 }))).toMatch(/"found": true/);
     // It opened in the user's window, and acting on it never selected it on their screen.
     const placed = await vixi.worker.evaluate(async (id) => {
       const t = await chrome.tabs.get(Number(id));

@@ -979,6 +979,12 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           const cur = await getTab(id).catch(() => null);
           if (a.url_contains != null) ok = ok && !!cur && tabUrl(cur).includes(str(a.url_contains));
           if (a.network_idle === true) {
+            // Only an attached debugger sees requests; without one, "nothing in flight" would be a guess.
+            if (!(await cdp.ensure(id)))
+              throw new ToolError(
+                "not_allowed",
+                "network_idle needs Chrome's debugger on this tab (it is not available right now): wait for text or a selector instead",
+              );
             const log = cdp.log(id);
             const quiet =
               log.inflight.size === 0 && Date.now() - Math.max(log.lastNetAt, log.attachedAt) > 600;
