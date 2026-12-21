@@ -26,7 +26,7 @@ function setup(heartbeatMs = 20_000, maxPerSec = 40) {
   const events: string[] = [];
   const conn: Connection = new Connection(
     "wss://vixi.test/ws/browser-extension",
-    "tok-123",
+    { token: "tok-123" },
     dispatcher,
     params,
     {

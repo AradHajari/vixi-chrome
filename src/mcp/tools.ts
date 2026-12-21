@@ -1,6 +1,4 @@
 // The chrome_* MCP tools: routing to a paired browser and mapping to the extension's browser.* tools.
-import { readFileSync } from "node:fs";
-import { basename, extname } from "node:path";
 import {
   type Bridge,
   type DeviceView,
@@ -10,6 +8,7 @@ import {
 } from "./bridge";
 import type { CallResult, ToolDef } from "./mcp";
 import type { DeviceStore, PairingCodes } from "./store";
+import { readUploads, uploadRoots } from "./upload";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const CONNECT_HINT =
@@ -18,15 +17,15 @@ const CONNECT_HINT =
 type Args = Record<string, unknown>;
 type Target = { deviceId: string; tabId?: number } | { error: string };
 
+/** A tab by id, or by text found in exactly one tab's URL or title (two matches could be the wrong tab, so neither wins). */
 const findTab = (d: DeviceView, tab: string | number) => {
-  if (typeof tab === "number") return d.tabs.find((t) => t.tabId === tab);
+  const byId = d.tabs.find((t) => String(t.tabId) === String(tab));
+  if (byId || typeof tab === "number") return byId;
   const needle = tab.toLowerCase();
-  return d.tabs.find(
-    (t) =>
-      String(t.tabId) === tab ||
-      t.url.toLowerCase().includes(needle) ||
-      t.title.toLowerCase().includes(needle),
+  const hits = d.tabs.filter(
+    (t) => t.url.toLowerCase().includes(needle) || t.title.toLowerCase().includes(needle),
   );
+  return hits.length === 1 ? hits[0] : undefined;
 };
 
 /**
@@ -108,6 +107,12 @@ export function formatOutcome(tool: string, o: ToolOutcome): CallResult {
         ],
       };
     }
+    // chrome_batch with snapshot:true nests browser.snapshot's result: print its outline raw, not JSON-escaped.
+    const nested = rec.snapshot as Args | undefined;
+    if (nested && typeof nested === "object" && typeof nested.snapshot === "string") {
+      const { snapshot: _, ...rest } = rec;
+      return text(`${JSON.stringify(rest)}\n\n${nested.snapshot}`);
+    }
     for (const key of ["snapshot", "text"]) {
       if (typeof rec[key] === "string") {
         const { [key]: body, ...rest } = rec;
@@ -119,17 +124,6 @@ export function formatOutcome(tool: string, o: ToolOutcome): CallResult {
   return text(JSON.stringify(r, null, 2) + (o.truncated ? "\n\n[truncated]" : ""));
 }
 
-const MIME: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".pdf": "application/pdf",
-  ".txt": "text/plain",
-  ".csv": "text/csv",
-  ".json": "application/json",
-};
 
 const pick = (args: Args, keys: string[]) => {
   const out: Args = {};
@@ -137,20 +131,20 @@ const pick = (args: Args, keys: string[]) => {
   return out;
 };
 
-const strOrNum = { anyOf: [{ type: "string" }, { type: "number" }] };
 const common = {
-  deviceId: {
-    type: "string",
-    description: "Paired browser id or label. Default: the default browser.",
-  },
+  deviceId: { type: "string", description: "Paired browser id or label (default browser if omitted)." },
 };
 const withTab = {
   ...common,
   tab: {
-    ...strOrNum,
+    type: "string",
     description:
-      "Tab id from chrome_tabs, or text matching its URL or title. Default: the active tab.",
+      "Tab id (from chrome_open or chrome_tabs). Default: the tab you last opened or used.",
   },
+};
+const target = {
+  ref: { type: "string", description: "Element ref from chrome_snapshot (preferred)." },
+  selector: { type: "string", description: "CSS selector." },
 };
 const schema = (properties: Args, required: string[] = []) => ({
   type: "object",
@@ -158,6 +152,32 @@ const schema = (properties: Args, required: string[] = []) => ({
   ...(required.length ? { required } : {}),
   additionalProperties: false,
 });
+
+/** MCP tool annotations: clients use them to decide what needs the user's approval. */
+const READ = { readOnlyHint: true, openWorldHint: true } as const;
+const ACT = { readOnlyHint: false, destructiveHint: true, openWorldHint: true } as const;
+const LOCAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
+
+/** Steps chrome_batch runs. Anything with its own approval-worthy tool (evaluate, upload, close) is left out, so a client
+ * that gates that tool cannot be bypassed through a batch. */
+export const BATCH_STEPS = new Set([
+  "navigate",
+  "click",
+  "type",
+  "press",
+  "hover",
+  "select",
+  "scroll",
+  "drag",
+  "form_input",
+  "mouse",
+  "draw",
+  "wait",
+  "dialog",
+  "snapshot",
+  "text",
+  "find",
+]);
 
 const handoffMs = (args: Args) =>
   typeof args.timeoutMs === "number" && args.timeoutMs > 0 ? args.timeoutMs : 300_000;
@@ -223,7 +243,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     if (opts.tabArg !== false && tab !== undefined && tab !== "") {
       if (target.tabId !== undefined) payload.tab = target.tabId;
       else if (typeof tab === "number" || /^\d+$/.test(String(tab))) payload.tab = tab;
-      else return text(`No open tab matches "${String(tab)}". chrome_tabs lists the tabs.`, true);
+      else return text(`No single open tab matches "${String(tab)}". Pass its id from chrome_tabs.`, true);
     }
     try {
       const o = await bridge.invoke(
@@ -244,43 +264,48 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     const def = store.read().defaultDeviceId;
     return {
       bridge: bridge.state.kind === "listening" ? "owner" : bridge.state.kind,
-      pid: process.pid,
       ...(bridge.state.kind === "error" ? { message: bridge.state.message } : {}),
-      port: bridge.port,
       url: bridge.origin,
-      defaultDeviceId: def,
       devices: devices.map((d) => ({
         deviceId: d.deviceId,
         label: d.label,
-        browser: d.browser,
         online: d.online,
-        default: d.deviceId === def,
-        pairedAt: d.pairedAt,
+        ...(d.deviceId === def ? { default: true } : {}),
         ...(d.extensionVersion ? { extensionVersion: d.extensionVersion } : {}),
-        ...(d.online ? { tabs: d.tabs } : {}),
+        ...(d.online
+          ? {
+              tabCount: d.tabs.length,
+              agentTabs: d.tabs
+                .filter((t) => t.agent)
+                .map((t) => ({ tab: String(t.tabId), title: t.title, url: t.url })),
+            }
+          : {}),
       })),
-      extensionPath: distPath,
       ...(bridge.state.kind !== "listening" || devices.some((d) => d.online)
         ? {}
-        : { hint: CONNECT_HINT }),
+        : { hint: CONNECT_HINT, extensionPath: distPath }),
     };
   };
 
   return [
     {
       name: "chrome_status",
+      title: "Browser status",
       description:
-        "Shows whether the user's Chrome is connected: the local bridge, paired browsers (online or offline), the default browser, open tabs, and the unpacked extension path. Call first.",
+        "Shows whether the user's Chrome is connected: paired browsers (online or offline), the default one, and the tabs you opened. Call first.",
       inputSchema: schema({}),
+      annotations: { readOnlyHint: true, openWorldHint: false },
       run: async () => text(JSON.stringify(status(), null, 2)),
     },
     {
       name: "chrome_connect",
+      title: "Pair a browser",
       description:
-        "Starts pairing the user's Chrome. Returns a one-click link to give the user (valid 10 minutes, one use), the code for manual entry, and how to install the extension if it is not installed yet. Then call chrome_status to see it connect.",
+        "Starts pairing the user's Chrome. Returns a one-click link to give the user (valid 10 minutes, one use), the code for manual entry, and how to install the extension. Then call chrome_status to see it connect.",
       inputSchema: schema({
         setDefault: { type: "boolean", description: "Make the newly paired browser the default." },
       }),
+      annotations: LOCAL,
       run: async (args) => {
         const down = bridgeDown();
         if (down) return down;
@@ -291,9 +316,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             {
               link,
               code,
-              server: bridge.origin,
               expiresAt: new Date(expiresAt).toISOString(),
-              extensionPath: distPath,
               steps: [
                 `Open ${link} in Chrome. If the Vixi extension is installed it asks the user to confirm; done.`,
                 `Not installed: open chrome://extensions, turn on Developer mode, click "Load unpacked" and pick ${distPath}, then reload the link.`,
@@ -308,11 +331,13 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     },
     {
       name: "chrome_set_default",
+      title: "Set default browser",
       description: "Sets which paired browser the chrome_* tools use when deviceId is omitted.",
       inputSchema: schema(
         { deviceId: { type: "string", description: "Id or label from chrome_status." } },
         ["deviceId"],
       ),
+      annotations: { ...LOCAL, idempotentHint: true },
       run: async (args) => {
         const want = String(args.deviceId ?? "");
         const d =
@@ -325,36 +350,43 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     },
     {
       name: "chrome_tabs",
-      description:
-        "Lists the open tabs (ids, titles, URLs, which is active) in the connected Chrome. Use chrome_close to close a tab.",
+      title: "List tabs",
+      description: "Lists the open tabs (id, title, URL, which is active, which you opened).",
       inputSchema: schema(common),
+      annotations: READ,
       run: (args) => call("browser.tabs", args, {}, { tabArg: false }),
     },
     {
-      name: "chrome_close",
-      description: "Closes the specified tab. Get its id from chrome_tabs first.",
-      inputSchema: schema(withTab, ["tab"]),
-      run: (args) => call("browser.close", args, {}),
-    },
-    {
       name: "chrome_open",
+      title: "Open a tab",
       description:
-        "Opens a URL in a background Vixi window so it never steals the user's screen. Set inCurrentWindow:true only when the user specifically asks for the tab in their active window. Returns the new tab id.",
+        "Opens a URL in a background Vixi window that never takes the user's screen, and makes it your current tab. Returns its id as `tab`. inCurrentWindow:true only when the user asks for it in their window.",
       inputSchema: schema(
         { ...common, url: { type: "string" }, inCurrentWindow: { type: "boolean" } },
         ["url"],
       ),
+      annotations: ACT,
       run: (args) =>
         call("browser.open", args, pick(args, ["url", "inCurrentWindow"]), { tabArg: false }),
     },
     {
+      name: "chrome_close",
+      title: "Close a tab",
+      description: "Closes a tab. Close the tabs you opened when you are done.",
+      inputSchema: schema(withTab, ["tab"]),
+      annotations: ACT,
+      run: (args) => call("browser.close", args, {}),
+    },
+    {
       name: "chrome_navigate",
+      title: "Navigate",
       description: "Navigates a tab to a URL, or goes back, forward, or reloads.",
       inputSchema: schema({
         ...withTab,
         url: { type: "string" },
         action: { type: "string", enum: ["back", "forward", "reload"] },
       }),
+      annotations: ACT,
       run: (args) => {
         if (!args.url && !args.action) return Promise.resolve(text("Pass url or action.", true));
         return call("browser.navigate", args, pick(args, ["url", "action"]));
@@ -362,89 +394,116 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     },
     {
       name: "chrome_snapshot",
+      title: "Read page structure",
       description:
-        "Reads a tab as an accessibility snapshot with refs for chrome_act. Default interactiveOnly:true gives a compact list and saves tokens; pass false to read full page text. Prefer this or chrome_batch with snapshot:true over screenshots or one-by-one calls.",
+        "Reads a tab as an outline with [ref=…] handles for chrome_act. Default lists only actionable elements (compact); interactiveOnly:false adds the page text. Scope with ref or selector to read one section.",
       inputSchema: schema({
         ...withTab,
-        interactiveOnly: {
-          type: "boolean",
-          description:
-            "Default true (compact interactive elements, saves tokens); pass false to read full page text.",
-        },
-        max_chars: { type: "number" },
+        ...target,
+        interactiveOnly: { type: "boolean", description: "Default true." },
+        max_chars: { type: "number", description: "Default 20000." },
       }),
+      annotations: READ,
       run: (args) =>
         call("browser.snapshot", args, {
-          ...pick(args, ["interactiveOnly", "max_chars"]),
+          ...pick(args, ["ref", "selector", "max_chars"]),
           interactiveOnly: args.interactiveOnly !== false,
         }),
     },
     {
-      name: "chrome_act",
+      name: "chrome_read",
+      title: "Read page content",
       description:
-        "Acts on a tab: click, type, press (key), hover, select (option), scroll, drag, upload (file), form_input (set a field's value). Target with ref from chrome_snapshot (preferred), a CSS selector, or x/y viewport coordinates.",
+        "Reads content: text (the page's readable text, main:true for just the article; paginate with offset), find (elements matching words, or a description like \"search box\"), dom (an element's html, text, attributes or box).",
+      inputSchema: schema(
+        {
+          ...withTab,
+          kind: { type: "string", enum: ["text", "find", "dom"] },
+          ...target,
+          main: { type: "boolean", description: "text: only the main content." },
+          offset: { type: "number", description: "text / dom: start at this character." },
+          max_chars: { type: "number" },
+          query: { type: "string", description: "find: words to find, or a description of the element." },
+          mode: {
+            type: "string",
+            enum: ["outer_html", "inner_html", "inner_text", "attributes", "box"],
+            description: "dom: what to return (default outer_html).",
+          },
+        },
+        ["kind"],
+      ),
+      annotations: READ,
+      run: (args) => {
+        const kind = String(args.kind ?? "");
+        if (kind === "text")
+          return call("browser.text", args, pick(args, ["ref", "selector", "main", "offset", "max_chars"]));
+        if (kind === "find") {
+          if (typeof args.query !== "string" || !args.query.trim())
+            return Promise.resolve(text("find needs query.", true));
+          // Short literal words search the page text; a longer description asks the page agent to match elements.
+          const q = args.query.trim();
+          return call("browser.find", args, /\s/.test(q) && q.split(/\s+/).length > 3 ? { query: q } : { text: q });
+        }
+        if (kind === "dom")
+          return call("browser.dom", args, pick(args, ["ref", "selector", "mode", "offset", "max_chars"]));
+        return Promise.resolve(text("kind must be text, find or dom.", true));
+      },
+    },
+    {
+      name: "chrome_act",
+      title: "Act on the page",
+      description:
+        "Acts on a tab: click, type, press (a key or chord), hover, select (an option), scroll, drag, upload (local files), form_input (set a field's value directly). Target with ref (preferred), selector, or viewport x/y.",
       inputSchema: schema(
         {
           ...withTab,
           kind: {
             type: "string",
-            enum: [
-              "click",
-              "type",
-              "press",
-              "hover",
-              "select",
-              "scroll",
-              "drag",
-              "upload",
-              "form_input",
-            ],
+            enum: ["click", "type", "press", "hover", "select", "scroll", "drag", "upload", "form_input"],
           },
-          ref: { type: "string" },
-          selector: { type: "string" },
+          ...target,
           x: { type: "number" },
           y: { type: "number" },
-          text: { type: "string", description: "type: the text to type." },
-          key: { type: "string", description: 'press: a key or chord, e.g. "Enter", "Meta+a".' },
+          text: { type: "string", description: "type: the text." },
+          key: { type: "string", description: 'press: e.g. "Enter", "Meta+a".' },
           value: {
-            ...strOrNum,
-            description: "select: option value; form_input: the value to set.",
+            anyOf: [
+              { type: "string" },
+              { type: "number" },
+              { type: "boolean" },
+              { type: "array", items: { type: "string" } },
+            ],
+            description: "select: option value. form_input: text, number, true/false (checkbox), or a list (multi-select).",
           },
           dx: { type: "number", description: "scroll / drag: horizontal pixels." },
           dy: { type: "number", description: "scroll / drag: vertical pixels." },
           to: {
             type: "object",
-            description: "drag: drop target as {ref}, {selector} or {x, y} (or use dx/dy).",
+            properties: { ...target, x: { type: "number" }, y: { type: "number" } },
+            additionalProperties: false,
+            description: "drag: where to drop (or use dx/dy).",
           },
           paths: {
             type: "array",
             items: { type: "string" },
-            description:
-              "upload: absolute paths of local files to put into the file input or drop zone.",
+            description: "upload: absolute paths of local files (from the allowed upload folders).",
           },
           submit: { type: "boolean", description: "type: press Enter afterwards." },
-          clear: { type: "boolean", description: "type: clear the field first." },
+          clear: { type: "boolean", description: "type: replace the field's text (default true); false appends." },
           force: { type: "boolean", description: "Act even if the element looks covered." },
         },
         ["kind"],
       ),
+      annotations: ACT,
+      prepare: (args) => {
+        if (args.kind !== "upload") return args;
+        const { paths, ...rest } = args;
+        return { ...rest, files: readUploads(Array.isArray(paths) ? paths : [], uploadRoots()) };
+      },
       run: async (args) => {
         const kind = String(args.kind ?? "");
         const tool = `browser.${kind}`;
-        const ext = pick(args, [
-          "ref",
-          "selector",
-          "x",
-          "y",
-          "text",
-          "key",
-          "value",
-          "dx",
-          "dy",
-          "force",
-          "submit",
-          "clear",
-        ]);
+        const ext = pick(args, ["ref", "selector", "x", "y", "text", "key", "value", "dx", "dy", "force", "submit", "clear"]);
         if (kind === "drag") {
           const from =
             args.ref !== undefined
@@ -452,31 +511,21 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
               : args.selector !== undefined
                 ? { selector: args.selector }
                 : { x: args.x, y: args.y };
-          return call(tool, args, { ...pick(args, ["dx", "dy", "to", "force"]), from });
+          return call(tool, args, { ...pick(args, ["dx", "dy", "to"]), from });
         }
         if (kind === "upload") {
-          if (!Array.isArray(args.paths) || !args.paths.length)
+          // prepare() read the files in the client's own process; never read a path here, in the shared daemon.
+          if (!Array.isArray(args.files) || !args.files.length)
             return text("upload needs paths: absolute paths of local files.", true);
-          try {
-            ext.files = (args.paths as unknown[]).slice(0, 10).map((p) => {
-              const path = String(p);
-              return {
-                name: basename(path),
-                mime: MIME[extname(path).toLowerCase()] ?? "application/octet-stream",
-                data_b64: readFileSync(path).toString("base64"),
-              };
-            });
-          } catch (e) {
-            return text(`Could not read file: ${(e as Error).message}`, true);
-          }
+          ext.files = args.files;
         }
         return call(tool, args, ext);
       },
     },
     {
       name: "chrome_batch",
-      description:
-        "Runs several browser steps in one round trip; use this for multi-step work and set snapshot:true to verify compactly in the same call (interactiveOnly defaults true). Tools are browser.* names (click, type, press, scroll, wait, navigate, snapshot, …). Stops at the first failure unless continueOnError.",
+      title: "Run several steps",
+      description: `Runs several steps in one round trip, stopping at the first failure unless continueOnError; snapshot:true returns a fresh compact snapshot at the end. Steps: ${[...BATCH_STEPS].join(", ")} (args as in chrome_act / chrome_wait / chrome_read).`,
       inputSchema: schema(
         {
           ...withTab,
@@ -484,55 +533,143 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             type: "array",
             items: {
               type: "object",
-              properties: { tool: { type: "string" }, args: { type: "object" } },
+              properties: {
+                tool: { type: "string", enum: [...BATCH_STEPS] },
+                args: { type: "object", additionalProperties: true },
+              },
               required: ["tool"],
+              additionalProperties: false,
             },
           },
           continueOnError: { type: "boolean" },
-          snapshot: { type: "boolean", description: "Return a fresh snapshot after the steps." },
-          interactiveOnly: {
-            type: "boolean",
-            description:
-              "Snapshot defaults to interactive elements for compact output; pass false for full page text.",
-          },
+          snapshot: { type: "boolean", description: "Return a snapshot after the steps." },
+          interactiveOnly: { type: "boolean", description: "For that snapshot (default true)." },
         },
         ["steps"],
       ),
-      run: (args) =>
-        call(
+      annotations: ACT,
+      run: (args) => {
+        const steps = Array.isArray(args.steps) ? (args.steps as Args[]) : [];
+        const names = steps.map((st) => String(st?.tool ?? "").replace(/^browser\./, ""));
+        const bad = names.filter((n) => !BATCH_STEPS.has(n));
+        if (!steps.length) return Promise.resolve(text("steps must be a non-empty array.", true));
+        if (bad.length)
+          return Promise.resolve(
+            text(`Not allowed in a batch: ${[...new Set(bad)].join(", ")}. Use its own chrome_* tool.`, true),
+          );
+        return call(
           "browser.batch",
           args,
           {
-            ...pick(args, ["steps", "continueOnError", "snapshot", "interactiveOnly"]),
+            steps: steps.map((st, i) => ({ tool: `browser.${names[i]}`, args: st.args ?? {} })),
+            ...pick(args, ["continueOnError", "snapshot"]),
             ...(args.snapshot === true ? { interactiveOnly: args.interactiveOnly !== false } : {}),
           },
-          {
-            timeoutMs: toolTimeoutMs("chrome_batch", args),
-          },
+          { timeoutMs: toolTimeoutMs("chrome_batch", args) },
+        );
+      },
+    },
+    {
+      name: "chrome_wait",
+      title: "Wait",
+      description:
+        "Waits until text or a selector appears, a selector is gone, the URL contains a string, or the network is idle; or just waits ms.",
+      inputSchema: schema({
+        ...withTab,
+        text: { type: "string" },
+        selector: { type: "string" },
+        gone: { type: "string", description: "A selector that must disappear." },
+        url_contains: { type: "string" },
+        network_idle: { type: "boolean" },
+        ms: { type: "number" },
+        timeout_ms: { type: "number", description: "Default 10000, max 120000." },
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      run: (args) =>
+        call(
+          "browser.wait",
+          args,
+          pick(args, ["text", "selector", "gone", "url_contains", "network_idle", "ms", "timeout_ms"]),
+          { timeoutMs: toolTimeoutMs("chrome_wait", args) },
         ),
     },
     {
-      name: "chrome_draw",
+      name: "chrome_screenshot",
+      title: "Screenshot",
       description:
-        "Draws with the mouse (canvas, signatures, whiteboards): one path of points or several strokes, in viewport coordinates.",
+        "Takes a JPEG screenshot (about 1280 px wide); highRes:true for a full-resolution PNG. Prefer chrome_snapshot: it costs far fewer tokens.",
       inputSchema: schema({
         ...withTab,
-        points: {
-          type: "array",
-          items: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } } },
-        },
-        strokes: { type: "array", items: { type: "array", items: { type: "object" } } },
-        smooth: { type: "boolean" },
-        durationMs: { type: "number" },
+        fullPage: { type: "boolean" },
+        highRes: { type: "boolean" },
       }),
+      annotations: READ,
       run: (args) =>
-        call("browser.draw", args, pick(args, ["points", "strokes", "smooth", "durationMs"]), {
-          timeoutMs: toolTimeoutMs("chrome_draw", args),
+        call("browser.screenshot", args, {
+          ...(args.fullPage === true ? { full_page: true } : {}),
+          ...(args.highRes === true ? { highRes: true } : {}),
         }),
     },
     {
+      name: "chrome_devtools",
+      title: "Console, network and errors",
+      description:
+        "Reads DevTools data for a tab: console (messages; level, contains), network (requests; url_contains, failed_only, or request_id with body:true for one response), errors (console errors and failed requests together). Secrets in headers and URLs are redacted.",
+      inputSchema: schema(
+        {
+          ...withTab,
+          kind: { type: "string", enum: ["console", "network", "errors"] },
+          level: { type: "string", enum: ["error", "warning", "info", "log", "debug"] },
+          contains: { type: "string", description: "console: only messages containing this." },
+          url_contains: { type: "string", description: "network: only URLs containing this." },
+          failed_only: { type: "boolean", description: "network: only failed requests." },
+          request_id: { type: "string", description: "network: one request's details." },
+          body: { type: "boolean", description: "network with request_id: include the text body." },
+          since: { type: "number", description: "Only entries after this id (from last_id)." },
+          limit: { type: "number" },
+        },
+        ["kind"],
+      ),
+      annotations: READ,
+      run: (args) => {
+        const kind = String(args.kind ?? "");
+        if (!["console", "network", "errors"].includes(kind))
+          return Promise.resolve(text("kind must be console, network or errors.", true));
+        return call(
+          `browser.${kind}`,
+          args,
+          pick(args, ["level", "contains", "url_contains", "failed_only", "request_id", "body", "since", "limit"]),
+        );
+      },
+    },
+    {
+      name: "chrome_evaluate",
+      title: "Run JavaScript",
+      description:
+        "Runs a JavaScript expression in the page and returns its JSON value (await allowed). The user can turn this off in the extension's options.",
+      inputSchema: schema({ ...withTab, expression: { type: "string" } }, ["expression"]),
+      annotations: ACT,
+      run: (args) => call("browser.evaluate", args, pick(args, ["expression"])),
+    },
+    {
+      name: "chrome_dialog",
+      title: "Answer a dialog",
+      description: "Accepts or dismisses an open alert / confirm / prompt (text answers a prompt).",
+      inputSchema: schema(
+        {
+          ...withTab,
+          action: { type: "string", enum: ["accept", "dismiss"] },
+          text: { type: "string" },
+        },
+        ["action"],
+      ),
+      annotations: ACT,
+      run: (args) => call("browser.dialog", args, pick(args, ["action", "text"])),
+    },
+    {
       name: "chrome_mouse",
-      description: "Low-level mouse: move, down or up at viewport x/y.",
+      title: "Low-level mouse",
+      description: "Moves the mouse or presses / releases a button at viewport x/y.",
       inputSchema: schema(
         {
           ...withTab,
@@ -543,72 +680,32 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         },
         ["action", "x", "y"],
       ),
+      annotations: ACT,
       run: (args) => call("browser.mouse", args, pick(args, ["action", "x", "y", "button"])),
     },
     {
-      name: "chrome_screenshot",
+      name: "chrome_draw",
+      title: "Draw",
       description:
-        "Takes a compressed JPEG screenshot (default about 1280 px wide, quality 75). Use highRes:true for full-resolution PNG when pixel accuracy matters; prefer chrome_snapshot or chrome_batch snapshot:true to save vision tokens.",
+        "Drags the mouse along a path (canvas, signatures, whiteboards): points for one stroke or strokes for several, in viewport coordinates.",
       inputSchema: schema({
         ...withTab,
-        fullPage: { type: "boolean" },
-        highRes: {
-          type: "boolean",
-          description: "Full resolution PNG for delicate pixel accuracy.",
-        },
+        points: { type: "array", items: point },
+        strokes: { type: "array", items: { type: "array", items: point } },
+        smooth: { type: "boolean" },
+        durationMs: { type: "number" },
       }),
+      annotations: ACT,
       run: (args) =>
-        call("browser.screenshot", args, {
-          ...(args.fullPage === true ? { full_page: true } : {}),
-          ...(args.highRes === true ? { highRes: true } : {}),
+        call("browser.draw", args, pick(args, ["points", "strokes", "smooth", "durationMs"]), {
+          timeoutMs: toolTimeoutMs("chrome_draw", args),
         }),
     },
     {
-      name: "chrome_evaluate",
-      description:
-        "Runs a JavaScript expression in the page and returns its JSON value (await allowed).",
-      inputSchema: schema({ ...withTab, expression: { type: "string" } }, ["expression"]),
-      run: (args) => call("browser.evaluate", args, pick(args, ["expression"])),
-    },
-    {
-      name: "chrome_wait",
-      description:
-        "Waits until text appears, a selector appears, a selector is gone, or the URL contains a string; or just waits ms.",
-      inputSchema: schema({
-        ...withTab,
-        text: { type: "string" },
-        selector: { type: "string" },
-        gone: { type: "string", description: "A selector that must disappear." },
-        url_contains: { type: "string" },
-        ms: { type: "number" },
-        timeout_ms: { type: "number", description: "Default 10000, max 120000." },
-      }),
-      run: (args) =>
-        call(
-          "browser.wait",
-          args,
-          pick(args, ["text", "selector", "gone", "url_contains", "ms", "timeout_ms"]),
-          { timeoutMs: toolTimeoutMs("chrome_wait", args) },
-        ),
-    },
-    {
-      name: "chrome_dialog",
-      description:
-        "Accepts or dismisses an open alert/confirm/prompt dialog (text answers a prompt).",
-      inputSchema: schema(
-        {
-          ...withTab,
-          action: { type: "string", enum: ["accept", "dismiss"] },
-          text: { type: "string" },
-        },
-        ["action"],
-      ),
-      run: (args) => call("browser.dialog", args, pick(args, ["action", "text"])),
-    },
-    {
       name: "chrome_handoff",
+      title: "Hand the tab to the user",
       description:
-        "Hands the tab to the user (log in, solve a captcha, confirm a payment) with a message, and waits until they click Continue or the timeout.",
+        "Hands the tab to the user for something only they should do (sign in, 2FA, a captcha, a payment) with a message, and waits until they click Continue or the timeout.",
       inputSchema: schema(
         {
           ...withTab,
@@ -617,6 +714,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         },
         ["message"],
       ),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       run: (args) =>
         call(
           "browser.handoff",
@@ -627,3 +725,10 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     },
   ];
 }
+
+const point = {
+  type: "object",
+  properties: { x: { type: "number" }, y: { type: "number" } },
+  required: ["x", "y"],
+  additionalProperties: false,
+};

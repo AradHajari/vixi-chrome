@@ -186,6 +186,55 @@ describe("vixi-chrome MCP bridge", () => {
     });
   });
 
+  it("keeps batches to plain steps, prints their snapshot raw, and annotates every tool", async () => {
+    const res = await pair(await mintCode());
+    const { token } = (await res.json()) as { token: string };
+    const ext = await connectExtension(token, () => ({
+      ok: true,
+      result: { ok: true, tab: "7", snapshot: { tab: "7", snapshot: '- button "Go" [ref=e1]' } },
+      truncated: false,
+    }));
+
+    for (const tool of ["evaluate", "browser.evaluate", "upload", "storage", "close"]) {
+      const r = await callTool("chrome_batch", { steps: [{ tool, args: {} }] });
+      expect(r.isError).toBe(true);
+      expect(r.content[0]!.text).toMatch(/Not allowed in a batch/);
+    }
+    expect(ext.invokes).toHaveLength(0);
+
+    const ok = await callTool("chrome_batch", {
+      steps: [{ tool: "browser.click", args: { ref: "e1" } }],
+      snapshot: true,
+    });
+    expect(ext.invokes[0]!.args.steps).toEqual([{ tool: "browser.click", args: { ref: "e1" } }]);
+    // The outline is printed as text, not as an escaped JSON string.
+    expect(ok.content[0]!.text).toContain('\n\n- button "Go" [ref=e1]');
+
+    const listed = (await srv.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" }))!.result as {
+      tools: Json[];
+    };
+    for (const t of listed.tools) {
+      expect(t.annotations, t.name).toBeDefined();
+      expect(typeof t.annotations.readOnlyHint, t.name).toBe("boolean");
+    }
+    const byName = Object.fromEntries(listed.tools.map((t) => [t.name, t]));
+    expect(byName.chrome_snapshot.annotations.readOnlyHint).toBe(true);
+    expect(byName.chrome_evaluate.annotations.destructiveHint).toBe(true);
+  });
+
+  it("refuses uploads outside the allowed folders before anything is sent", async () => {
+    const res = await pair(await mintCode());
+    const { token } = (await res.json()) as { token: string };
+    const ext = await connectExtension(token, () => ({ ok: true, result: {}, truncated: false }));
+    const r = await callTool("chrome_act", {
+      kind: "upload",
+      ref: "e1",
+      paths: [join(process.env.HOME ?? "/", ".ssh", "id_ed25519")],
+    });
+    expect(r.isError).toBe(true);
+    expect(ext.invokes).toHaveLength(0);
+  });
+
   it("closes a bad token with 4401 and replaces an older connection with 4409", async () => {
     const bad = new WebSocket(`ws://127.0.0.1:${srv.bridge.port}/ws/browser-extension`, [
       "vixi-browser",
@@ -214,6 +263,28 @@ describe("vixi-chrome MCP bridge", () => {
     const code = await mintCode();
     for (let i = 0; i < 10; i++) expect((await pair("AAAA-AAAA")).status).toBe(403);
     expect((await pair(code)).status).toBe(403);
+  });
+
+  it("never picks a tab by text that matches more than one tab", () => {
+    const devices = [
+      {
+        deviceId: "a",
+        label: "Chrome",
+        browser: "chrome",
+        online: true,
+        pairedAt: "",
+        tabs: [
+          { tabId: 1, title: "Inbox - Mail", url: "https://mail.example/", active: true },
+          { tabId: 2, title: "Mail settings", url: "https://mail.example/settings", active: false },
+        ],
+      },
+    ];
+    expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "mail" })).toEqual({ deviceId: "a" });
+    expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "settings" })).toEqual({
+      deviceId: "a",
+      tabId: 2,
+    });
+    expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "2" })).toEqual({ deviceId: "a", tabId: 2 });
   });
 
   it("routes to the explicit, default, or only online browser and follows a tab", () => {

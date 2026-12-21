@@ -10,7 +10,7 @@ import {
   validateOffer,
   wsUrl,
 } from "./config";
-import { Connection, type WsCtor } from "./connection";
+import { Connection, type ServerKey, type WsCtor, isServerKey } from "./connection";
 import { type Activity, Dispatcher, type ToolFn } from "./hnp";
 import type { KV } from "./store";
 import { type PairOffer, type Status, OFFER_KEY, SETTINGS_KEY, STATUS_KEY } from "../shared/types";
@@ -29,6 +29,8 @@ export interface Paired {
   server: string;
   deviceId: string;
   token: string;
+  /** The server's identity, pinned at pairing (standalone vixi-chrome servers send one). */
+  serverKey?: ServerKey;
 }
 
 export type Badge = "online" | "busy" | "paused" | "off" | "reconnecting";
@@ -223,12 +225,21 @@ export class BrowserNode {
         : `Vixi answered HTTP ${r.status}.`;
       return this.pairFailed(server, msg, r.status >= 500 ? "server" : null);
     }
-    const j = (await r.json().catch(() => ({}))) as { deviceId?: unknown; token?: unknown };
+    const j = (await r.json().catch(() => ({}))) as {
+      deviceId?: unknown;
+      token?: unknown;
+      serverKey?: unknown;
+    };
     if (typeof j.deviceId !== "string" || typeof j.token !== "string" || !j.token)
       return this.pairFailed(server, "Vixi sent an unexpected answer.", "server");
     // The old pairing (if any) is only dropped once the new one is in hand: a failed re-pair keeps it.
     if (this.paired) await this.forget();
-    this.paired = { server, deviceId: j.deviceId, token: j.token };
+    this.paired = {
+      server,
+      deviceId: j.deviceId,
+      token: j.token,
+      ...(isServerKey(j.serverKey) ? { serverKey: j.serverKey } : {}),
+    };
     this.replaced = false;
     await this.d.local.set(PAIRED, this.paired);
     await this.clearOffer();
@@ -328,7 +339,7 @@ export class BrowserNode {
     if (this.paired !== paired || this.conn) return this.conn ? undefined : this.connect();
     const conn = new Connection(
       wsUrl(paired.server),
-      paired.token,
+      { token: paired.token, serverKey: paired.serverKey },
       this.dispatcher,
       () => this.registerParams(),
       {
@@ -345,6 +356,11 @@ export class BrowserNode {
           this.d.onRegistered?.();
         },
         onRegisterFailed: () => void this.setStatus({ registered: false }),
+        onServerRejected: () =>
+          void this.setStatus({
+            error: `Something else is answering at ${new URL(paired.server).host} and could not prove it is the server you paired with. Nothing was sent to it.`,
+            reason: "server",
+          }),
       },
       this.d.WebSocket,
       this.d.heartbeatMs,
@@ -370,7 +386,8 @@ export class BrowserNode {
     if (this.conn !== conn) return;
     this.conn = null;
     this.d.onSocketClosed?.();
-    if (CLOSE_REVOKED.has(info.code)) return this.onRevoked();
+    // A server that never proved the pinned identity cannot unpair us by closing with a "revoked" code.
+    if (CLOSE_REVOKED.has(info.code) && conn.verified) return this.onRevoked();
     if (!this.paired) return; // disconnected on purpose
     this.dispatcher.cancelRunning("the connection to Vixi dropped");
     if (info.code === CLOSE_REPLACED) {
@@ -437,9 +454,11 @@ export class BrowserNode {
     this.dispatcher.cancelRunning("this browser was disconnected from Vixi");
   }
 
-  /** Forgets the token locally. Revoking the device on the server is done from the Vixi app. */
+  /** Revokes this browser on the server when it is reachable (the token stops working there too), then forgets it here. */
   async disconnect(): Promise<Status> {
     const server = this.paired?.server ?? this.status.server;
+    if (this.conn?.isOpen)
+      await this.conn.request("node.unpair", {}, 3000).catch(() => undefined);
     await this.forget();
     await this.settings();
     await this.setStatus({

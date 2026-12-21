@@ -9,7 +9,7 @@ import { StreamManager } from "./stream";
 import { isBlockedUrl } from "./tools/policy";
 import { resetEmulation } from "./tools/devtools";
 import { handoffs, heldButtons } from "./tools/extra";
-import { HermesTabs, assertScriptable, getTab } from "./tools/tabs";
+import { HermesTabs, assertScriptable, getTab, useAgentTabs } from "./tools/tabs";
 import { GROUP_TITLE, VixiSession } from "./session";
 import { detectBrowser } from "./config";
 import { setOwnOrigins } from "./tools/policy";
@@ -21,6 +21,7 @@ const local = chromeKV(chrome.storage.local);
 const sessionKV = chromeKV(chrome.storage.session);
 const cdp = new CdpManager(typeof chrome.debugger !== "undefined" ? chrome.debugger : undefined);
 const hermesTabs = new HermesTabs(sessionKV);
+useAgentTabs(hermesTabs);
 // Which tabs Vixi is driving right now: the red "Vixi" tab group, the in-page indicator, Stop / Take over.
 const vixi = new VixiSession(sessionKV, cdp);
 vixi.onRelease = (tabId) => resetEmulation(cdp, tabId);

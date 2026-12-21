@@ -137,17 +137,15 @@ export async function snapshotWithFrames(
   tabId: number,
   top: { snapshot: string; truncated: boolean; iframes?: number },
   maxChars: number,
+  opts: { filter?: string; depth?: number } = {},
 ): Promise<{ snapshot: string; truncated: boolean; frames: number }> {
-  if (
-    !top.iframes ||
-    !IFRAME_LINE.test(top.snapshot.split("\n").find((l) => /- iframe\b/.test(l)) ?? "")
-  ) {
+  if (!top.iframes || !top.snapshot.split("\n").some((l) => IFRAME_LINE.test(l))) {
     return { snapshot: top.snapshot, truncated: top.truncated, frames: 0 };
   }
   const frames = await listFrames(tabId);
   const topInfo = frames.find((f) => f.top) ?? frames.find((f) => f.frameId === 0);
   if (!topInfo) return { snapshot: top.snapshot, truncated: top.truncated, frames: 0 };
-  let budget = Math.max(2000, maxChars - top.snapshot.length);
+  let budget = maxChars - top.snapshot.length;
   let used = 0;
   let truncated = top.truncated;
 
@@ -185,7 +183,11 @@ export async function snapshotWithFrames(
         sub = await agentCall(
           tabId,
           "snapshot",
-          { max_chars: Math.min(budget, 12_000) },
+          {
+            max_chars: Math.min(budget, 12_000),
+            ...(opts.filter ? { filter: opts.filter } : {}),
+            ...(opts.depth != null ? { depth: opts.depth } : {}),
+          },
           link.frame.frameId,
         );
       } catch {

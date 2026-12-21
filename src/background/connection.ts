@@ -1,5 +1,10 @@
-// One WebSocket session to the Vixi server (`/ws/browser-extension`, subprotocols ["vixi-browser", token]). Plain JSON-RPC 2.0
-// frames: node.register on open, a node.ping heartbeat, HNP serving (hnp.ts), rate limit.
+// One WebSocket session to the Vixi server (`/ws/browser-extension`). Plain JSON-RPC 2.0 frames: node.register on open, a
+// node.ping heartbeat, HNP serving (hnp.ts), rate limit.
+//
+// Authentication. With a server key pinned at pairing (the standalone vixi-chrome server), the socket opens with
+// ["vixi-browser-2", "n.<nonce>"]; the server must answer `auth.hello` with a signature over that nonce before the
+// token is sent (`auth.login`) or any request is served, so a process squatting the port learns nothing and controls
+// nothing. Without one (servers that predate keys) the token goes in the subprotocol header, as before.
 import type { Dispatcher } from "./hnp";
 
 export const HEARTBEAT_MS = 20_000;
@@ -19,11 +24,68 @@ export function tooBig(s: string, max = MAX_FRAME_BYTES): boolean {
 export type WsCtor = new (url: string, protocols?: string | string[]) => WebSocket;
 
 export const WS_SUBPROTOCOL = "vixi-browser";
+export const WS_SUBPROTOCOL_V2 = "vixi-browser-2";
+/** Close code we use when the server could not prove it is the one we paired with. */
+export const CLOSE_BAD_SERVER = 4901;
+const AUTH_TIMEOUT_MS = 10_000;
+
+/** The text the server signs (src/mcp/store.ts serverHelloText). */
+const helloText = (nonce: string) => `vixi-chrome server hello ${nonce}`;
+
+export interface ServerKey {
+  kty: string;
+  crv: string;
+  x: string;
+  y: string;
+}
+
+export const isServerKey = (v: unknown): v is ServerKey => {
+  const k = v as ServerKey;
+  return (
+    !!k &&
+    k.kty === "EC" &&
+    k.crv === "P-256" &&
+    typeof k.x === "string" &&
+    typeof k.y === "string"
+  );
+};
+
+const b64url = (bytes: Uint8Array) =>
+  btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+
+const fromB64url = (s: string) =>
+  Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+
+export async function verifyServerHello(key: ServerKey, nonce: string, sig: unknown): Promise<boolean> {
+  if (typeof sig !== "string") return false;
+  try {
+    const pub = await crypto.subtle.importKey(
+      "jwk",
+      { kty: key.kty, crv: key.crv, x: key.x, y: key.y, ext: true },
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"],
+    );
+    return await crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      pub,
+      fromB64url(sig),
+      new TextEncoder().encode(helloText(nonce)),
+    );
+  } catch {
+    return false;
+  }
+}
 
 export interface ConnectionEvents {
   onOpen?(): void;
   onRegistered?(result: unknown): void;
   onRegisterFailed?(code: unknown, message: string): void;
+  /** The server did not prove the pinned identity: nothing was sent to it. */
+  onServerRejected?(): void;
   /** A served request finished after this socket had closed: the owner replays it on the next socket (Contract B). */
   onUndelivered?(request: Record<string, unknown>, response: Record<string, unknown>): void;
 }
@@ -72,9 +134,13 @@ export class Connection {
   private missedPongs = 0;
   private finish!: (info: CloseInfo) => void;
 
+  /** With a pinned key, false until the server has signed our nonce; a close code from an unproven server means nothing. */
+  verified: boolean;
+  private nonce = "";
+
   constructor(
     url: string,
-    token: string,
+    private auth: { token: string; serverKey?: ServerKey | undefined },
     private dispatcher: Dispatcher,
     private registerParams: () => Json,
     private ev: ConnectionEvents = {},
@@ -82,7 +148,11 @@ export class Connection {
     private heartbeatMs = HEARTBEAT_MS,
     private maxPerSec = MAX_MSGS_PER_S,
   ) {
-    this.ws = new Ws(url, [WS_SUBPROTOCOL, token]);
+    this.verified = !auth.serverKey;
+    if (auth.serverKey) {
+      this.nonce = b64url(crypto.getRandomValues(new Uint8Array(24)));
+      this.ws = new Ws(url, [WS_SUBPROTOCOL_V2, `n.${this.nonce}`]);
+    } else this.ws = new Ws(url, [WS_SUBPROTOCOL, auth.token]);
     let openResolve!: () => void;
     let openReject!: (e: Error) => void;
     this.opened = new Promise<void>((res, rej) => {
@@ -102,9 +172,21 @@ export class Connection {
         this.didOpen = true;
         this.openedAt = this.lastInbound = Date.now();
         this.heartbeat = setInterval(() => this.beat(), this.heartbeatMs);
-        this.ev.onOpen?.();
-        void this.register();
-        openResolve();
+        if (this.verified) {
+          this.ev.onOpen?.();
+          void this.register();
+          openResolve();
+        } else {
+          this.authOpen = () => {
+            this.ev.onOpen?.();
+            void this.register();
+            openResolve();
+          };
+          this.authTimer = setTimeout(
+            () => this.rejectServer("no server hello"),
+            AUTH_TIMEOUT_MS,
+          );
+        }
       };
       this.ws.onmessage = (m: MessageEvent) => {
         if (this.isClosed) return;
@@ -116,7 +198,8 @@ export class Connection {
         } catch {
           return;
         }
-        this.onFrame(f as Json);
+        if (!this.verified) void this.onHello(f as Json);
+        else this.onFrame(f as Json);
       };
       this.ws.onerror = () => {
         /* the close event follows */
@@ -127,7 +210,36 @@ export class Connection {
   }
 
   get isOpen(): boolean {
-    return this.didOpen && !this.isClosed;
+    return this.didOpen && this.verified && !this.isClosed;
+  }
+
+  private authOpen: (() => void) | null = null;
+  private authTimer: ReturnType<typeof setTimeout> | null = null;
+  private helloSeen = false;
+
+  /** The first frame of a pinned-key socket: the server's signature over our nonce. Then (only then) the token. */
+  private async onHello(f: Json) {
+    if (this.helloSeen) return;
+    this.helloSeen = true;
+    const params = (f.params ?? {}) as Json;
+    const ok =
+      f.method === "auth.hello" &&
+      (await verifyServerHello(this.auth.serverKey!, this.nonce, params.sig));
+    if (this.isClosed) return;
+    if (!ok) return this.rejectServer("server identity mismatch");
+    if (this.authTimer) clearTimeout(this.authTimer);
+    this.verified = true;
+    try {
+      await this.request("auth.login", { token: this.auth.token });
+    } catch {
+      return; // the server closes the socket when it refuses the token
+    }
+    this.authOpen?.();
+  }
+
+  private rejectServer(reason: string) {
+    this.ev.onServerRejected?.();
+    this.abandon(CLOSE_BAD_SERVER, reason);
   }
 
   close(code = 1000, reason = "bye") {
@@ -140,6 +252,7 @@ export class Connection {
 
   private teardown() {
     this.isClosed = true;
+    if (this.authTimer) clearTimeout(this.authTimer);
     if (this.heartbeat) clearInterval(this.heartbeat);
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.heartbeat = null;
@@ -297,6 +410,7 @@ export class Connection {
   }
 
   private beat() {
+    if (!this.verified) return;
     // Half-open sockets never fire `close`: two beats with nothing inbound means the line is dead.
     this.missedPongs =
       this.lastPingAt && this.lastInbound < this.lastPingAt ? this.missedPongs + 1 : 0;

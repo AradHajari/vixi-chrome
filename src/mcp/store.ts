@@ -1,5 +1,16 @@
 // Paired browsers on disk (~/.vixi/chrome-extension/tokens.json, only token hashes) and the in-memory one-time pairing codes.
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  type KeyObject,
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes,
+  randomInt,
+  randomUUID,
+  sign,
+  timingSafeEqual,
+} from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -60,8 +71,8 @@ export class DeviceStore {
   private write(data: StoreFile) {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     chmodSync(this.dir, 0o700);
-    const tmp = `${this.file}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
+    const tmp = `${this.file}.${randomBytes(6).toString("hex")}.tmp`;
+    writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600, flag: "wx" });
     renameSync(tmp, this.file);
   }
 
@@ -98,12 +109,65 @@ export class DeviceStore {
     this.write(data);
   }
 
+  /** Forgets a paired browser: its token stops working at once. Returns false when no such browser is paired. */
+  remove(deviceId: string): boolean {
+    const data = this.read();
+    const next = data.devices.filter((d) => d.deviceId !== deviceId);
+    if (next.length === data.devices.length) return false;
+    this.write({
+      devices: next,
+      defaultDeviceId: data.defaultDeviceId === deviceId ? null : data.defaultDeviceId,
+    });
+    return true;
+  }
+
+  private identity: KeyObject | null = null;
+
+  /**
+   * This server's identity key (P-256), created on first use. The extension pins the public half at pairing and checks a
+   * signature over its own nonce before it sends its token, so a process that grabs the port cannot collect the token.
+   */
+  private serverKey(): KeyObject {
+    if (this.identity) return this.identity;
+    const file = join(this.dir, "server-key.pem");
+    try {
+      this.identity = createPrivateKey(readFileSync(file, "utf8"));
+    } catch {
+      const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+      mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+      const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+      writeFileSync(tmp, privateKey.export({ type: "pkcs8", format: "pem" }), {
+        mode: 0o600,
+        flag: "wx",
+      });
+      renameSync(tmp, file);
+      this.identity = privateKey;
+    }
+    return this.identity;
+  }
+
+  serverPublicJwk(): JsonWebKey {
+    const { kty, crv, x, y } = createPublicKey(this.serverKey()).export({ format: "jwk" });
+    return { kty, crv, x, y };
+  }
+
+  /** ECDSA P-256 / SHA-256 signature (raw r||s, what WebCrypto verifies) over the extension's nonce. */
+  signServerHello(nonce: string): string {
+    return sign("sha256", Buffer.from(serverHelloText(nonce)), {
+      key: this.serverKey(),
+      dsaEncoding: "ieee-p1363",
+    }).toString("base64url");
+  }
+
   setDefault(deviceId: string | null) {
     const data = this.read();
     data.defaultDeviceId = deviceId;
     this.write(data);
   }
 }
+
+/** What the server signs to prove who it is (src/background/connection.ts verifies the same text). */
+export const serverHelloText = (nonce: string) => `vixi-chrome server hello ${nonce}`;
 
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 export const CODE_TTL_MS = 10 * 60_000;
@@ -125,9 +189,9 @@ export class PairingCodes {
   constructor(private now: () => number = Date.now) {}
 
   mint(setDefault = false): { code: string; expiresAt: number } {
-    const bytes = randomBytes(8);
-    const code = Array.from(bytes, (b) => ALPHABET[b % ALPHABET.length]).join("");
+    const code = Array.from({ length: 8 }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");
     const expiresAt = this.now() + CODE_TTL_MS;
+    this.pending = this.pending.filter((p) => p.expiresAt > this.now());
     this.pending.push({ code, expiresAt, setDefault });
     this.bad = 0;
     return { code: formatCode(code), expiresAt };

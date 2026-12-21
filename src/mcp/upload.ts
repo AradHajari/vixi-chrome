@@ -1,0 +1,88 @@
+// Files chrome_act kind=upload may hand to a web page. A page can ask the model to "upload ~/.ssh/id_ed25519", so reads
+// are confined to a few roots, never pass through a dot-directory or dotfile (.ssh, .aws, .env, .git, ...), and are
+// size-capped before anything is read.
+import { realpathSync, statSync, readFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, delimiter, extname, isAbsolute, join, relative, sep } from "node:path";
+
+export const MAX_FILES = 10;
+/** The extension socket carries the files base64-encoded (4/3 larger) in a 16 MiB frame. */
+export const MAX_TOTAL_BYTES = 10 * 1024 * 1024;
+
+const MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain",
+  ".md": "text/markdown",
+  ".csv": "text/csv",
+  ".json": "application/json",
+  ".zip": "application/zip",
+  ".mp4": "video/mp4",
+  ".mp3": "audio/mpeg",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+};
+
+export interface UploadFile {
+  name: string;
+  mime: string;
+  data_b64: string;
+}
+
+/** VIXI_CHROME_UPLOAD_ROOTS (path-list) when set; otherwise the working directory, the temp dir and ~/Downloads. */
+export function uploadRoots(env: NodeJS.ProcessEnv = process.env, cwd = process.cwd()): string[] {
+  const configured = (env.VIXI_CHROME_UPLOAD_ROOTS ?? "").split(delimiter).filter(Boolean);
+  const roots = configured.length ? configured : [cwd, tmpdir(), join(homedir(), "Downloads")];
+  return roots.flatMap((r) => {
+    try {
+      return [realpathSync(r)];
+    } catch {
+      return [];
+    }
+  });
+}
+
+const within = (root: string, file: string) => {
+  const rel = relative(root, file);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) ? rel : null;
+};
+
+/** Reads the files for an upload, or throws an Error whose message is safe to show the model. */
+export function readUploads(paths: unknown[], roots: string[]): UploadFile[] {
+  if (!paths.length) throw new Error("upload needs paths: absolute paths of local files.");
+  if (paths.length > MAX_FILES) throw new Error(`upload takes at most ${MAX_FILES} files.`);
+  let total = 0;
+  const checked = paths.map((p) => {
+    const given = String(p);
+    if (!isAbsolute(given)) throw new Error(`${given}: pass an absolute path.`);
+    let real: string;
+    try {
+      real = realpathSync(given);
+    } catch {
+      throw new Error(`${given}: no such file.`);
+    }
+    const rel = roots.map((r) => within(r, real)).find((r) => r !== null);
+    if (rel == null)
+      throw new Error(
+        `${given} is outside the folders uploads may come from (${roots.join(", ")}). Ask the user to move the file there or to set VIXI_CHROME_UPLOAD_ROOTS.`,
+      );
+    if (rel.split(sep).some((part) => part.startsWith(".")))
+      throw new Error(`${given}: hidden files and folders (such as .ssh or .env) are never uploaded.`);
+    const st = statSync(real);
+    if (!st.isFile()) throw new Error(`${given} is not a file.`);
+    total += st.size;
+    if (total > MAX_TOTAL_BYTES)
+      throw new Error(`upload is limited to ${MAX_TOTAL_BYTES / 1024 / 1024} MB in total.`);
+    return real;
+  });
+  return checked.map((real) => ({
+    name: basename(real),
+    mime: MIME[extname(real).toLowerCase()] ?? "application/octet-stream",
+    data_b64: readFileSync(real).toString("base64"),
+  }));
+}

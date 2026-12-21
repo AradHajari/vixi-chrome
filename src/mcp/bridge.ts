@@ -10,6 +10,9 @@ export const RPC_PATH = "/mcp-rpc";
 export const PAIR_PATH = "/api/browser-extension/pair";
 export const WS_PATH = "/ws/browser-extension";
 export const SUBPROTOCOL = "vixi-browser";
+/** The extension sends `vixi-browser-2, n.<nonce>`; the server proves its identity before the token is sent. */
+export const SUBPROTOCOL_V2 = "vixi-browser-2";
+const AUTH_TIMEOUT_MS = 10_000;
 export const CLOSE_UNAUTHORIZED = 4401;
 export const CLOSE_REPLACED = 4409;
 export const MAX_TIMEOUT_S = 960;
@@ -80,6 +83,21 @@ const toTab = (v: unknown): Tab | undefined => {
   };
 };
 
+/** `vixi-browser-2, n.<nonce>` → nonce. */
+export const readSubprotocolNonce = (header: string | undefined) => {
+  const parts = (header ?? "").split(",").map((p) => p.trim());
+  const m = parts[0] === SUBPROTOCOL_V2 ? /^n\.([A-Za-z0-9_-]{16,64})$/.exec(parts[1] ?? "") : null;
+  return m ? m[1] : undefined;
+};
+
+/** Hosts this server answers to: only its loopback names, so a DNS-rebinding page (evil.test -> 127.0.0.1) gets nothing. */
+export const allowedHost = (host: string | undefined, port: number) =>
+  host === `127.0.0.1:${port}` || host === `localhost:${port}` || host === `[::1]:${port}`;
+
+/** Browsers send Origin on every cross-origin request; the extension's is chrome-extension://…, a web page's is http(s). */
+export const extensionOrComputer = (origin: string | undefined) =>
+  origin === undefined || /^(chrome|moz|safari-web)-extension:\/\//.test(origin);
+
 /** `vixi-browser, <token>` → token; anything else is unauthenticated. */
 export const readSubprotocolToken = (header: string | undefined) => {
   const parts = (header ?? "").split(",").map((p) => p.trim());
@@ -145,7 +163,8 @@ export class Bridge {
   private wss = new WebSocketServer({
     noServer: true,
     maxPayload: 16 * 1024 * 1024,
-    handleProtocols: (protocols) => (protocols.has(SUBPROTOCOL) ? SUBPROTOCOL : false),
+    handleProtocols: (protocols) =>
+      protocols.has(SUBPROTOCOL_V2) ? SUBPROTOCOL_V2 : protocols.has(SUBPROTOCOL) ? SUBPROTOCOL : false,
   });
   private nextId = 0;
   private rpc: RpcRoute | null = null;
@@ -153,9 +172,15 @@ export class Bridge {
 
   constructor(private o: BridgeOptions) {
     this.server = createServer((req, res) => void this.http(req, res));
+    this.server.requestTimeout = 30_000;
     this.server.on("upgrade", (req, socket, head) => {
       const path = new URL(req.url ?? "/", "http://x").pathname;
-      if (path !== WS_PATH) return socket.destroy();
+      if (
+        path !== WS_PATH ||
+        !allowedHost(req.headers.host, this.port) ||
+        !extensionOrComputer(req.headers.origin)
+      )
+        return socket.destroy();
       this.wss.handleUpgrade(req, socket, head, (ws) => this.attach(ws, req));
     });
   }
@@ -248,22 +273,30 @@ export class Bridge {
   // ------------------------------------------------------------------ HTTP
   private async http(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url ?? "/", "http://x");
+    // No CORS headers: the extension's service worker has host permissions and needs none, and no web page should read
+    // these answers.
     const send = (status: number, type: string, body: string) => {
       res.writeHead(status, {
         "content-type": type,
         "cache-control": "no-store",
-        "access-control-allow-origin": "*",
-        "access-control-allow-methods": "GET, POST, OPTIONS",
-        "access-control-allow-headers": "content-type, accept",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "referrer-policy": "no-referrer",
+        "content-security-policy":
+          "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       });
       res.end(body);
     };
     const json = (status: number, body: unknown) =>
       send(status, "application/json", JSON.stringify(body));
-    if (req.method === "OPTIONS") return send(204, "text/plain", "");
+    if (!allowedHost(req.headers.host, this.port)) return json(421, { message: "Wrong host." });
+    if (req.method === "POST" && !extensionOrComputer(req.headers.origin))
+      return json(403, { message: "Forbidden origin." });
+    if (req.method === "POST" && !/^application\/json\b/i.test(req.headers["content-type"] ?? ""))
+      return json(415, { message: "Send application/json." });
     if (req.method === "POST" && url.pathname === RPC_PATH) return this.serveRpc(req, res);
     if (req.method === "GET" && url.pathname === "/health")
-      return json(200, { ok: true, pid: process.pid, online: this.live.size > 0 });
+      return json(200, { ok: true, online: this.live.size > 0 });
     if (req.method === "POST" && url.pathname === PAIR_PATH) {
       let body: Record<string, unknown>;
       try {
@@ -285,7 +318,7 @@ export class Bridge {
         spent.setDefault,
       );
       this.log(`bridge: paired ${device.label} (${device.deviceId})`);
-      return json(200, { deviceId: device.deviceId, token });
+      return json(200, { deviceId: device.deviceId, token, serverKey: this.o.store.serverPublicJwk() });
     }
     if (req.method === "GET" && (url.pathname === "/pair" || url.pathname === "/")) {
       const raw = url.searchParams.get("code");
@@ -295,9 +328,7 @@ export class Bridge {
         "text/html; charset=utf-8",
         pairPage({
           // The extension only trusts an offer for the page's own origin, so echo the host the user actually opened.
-          origin: /^(127\.0\.0\.1|localhost):\d+$/.test(req.headers.host ?? "")
-            ? `http://${req.headers.host}`
-            : this.origin,
+          origin: `http://${req.headers.host}`,
           code: code ? normalizeCode(code).replace(/^(.{4})/, "$1-") : null,
           distPath: this.o.distPath,
           devices: this.devices(),
@@ -333,12 +364,54 @@ export class Bridge {
 
   // ------------------------------------------------------------------ WebSocket
   private attach(ws: WebSocket, req: IncomingMessage) {
-    const token = readSubprotocolToken(req.headers["sec-websocket-protocol"]);
+    const header = req.headers["sec-websocket-protocol"];
+    const nonce = readSubprotocolNonce(header);
+    if (nonce) return this.handshake(ws, nonce);
+    // Legacy: the token in the header (extensions paired before server keys, and servers that have none).
+    const token = readSubprotocolToken(header);
     const deviceId = token ? this.o.store.authenticate(token) : null;
     if (!deviceId) {
       ws.close(CLOSE_UNAUTHORIZED, "unauthorized");
       return;
     }
+    this.admit(ws, deviceId);
+  }
+
+  /** Signs the extension's nonce, then waits for `auth.login {token}` before anything else is read or sent. */
+  private handshake(ws: WebSocket, nonce: string) {
+    const timer = setTimeout(() => ws.close(CLOSE_UNAUTHORIZED, "auth timeout"), AUTH_TIMEOUT_MS);
+    ws.on("close", () => clearTimeout(timer));
+    ws.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "auth.hello",
+        params: { sig: this.o.store.signServerHello(nonce) },
+      }),
+    );
+    ws.once("message", (data, isBinary) => {
+      clearTimeout(timer);
+      let m: Record<string, unknown> | null = null;
+      try {
+        const parsed = isBinary ? null : (JSON.parse(data.toString()) as unknown);
+        m = isRecord(parsed) ? parsed : null;
+      } catch {
+        m = null;
+      }
+      const p = m && isRecord(m.params) ? m.params : {};
+      const deviceId =
+        m?.method === "auth.login" && typeof p.token === "string"
+          ? this.o.store.authenticate(p.token)
+          : null;
+      if (!deviceId) {
+        ws.close(CLOSE_UNAUTHORIZED, "unauthorized");
+        return;
+      }
+      ws.send(JSON.stringify({ jsonrpc: "2.0", id: m!.id, result: { ok: true } }));
+      this.admit(ws, deviceId);
+    });
+  }
+
+  private admit(ws: WebSocket, deviceId: string) {
     const previous = this.live.get(deviceId);
     const me: Live = { ws, tabs: [], tools: [], extensionVersion: "", pending: new Map() };
     this.live.set(deviceId, me);
@@ -407,6 +480,13 @@ export class Bridge {
         return;
       }
       if (m.method === "node.ping") return reply({ result: { ok: true } });
+      if (m.method === "node.unpair") {
+        // The user disconnected in the extension: the token must stop working here too, not only be forgotten there.
+        this.o.store.remove(deviceId);
+        reply({ result: { ok: true } });
+        l.ws.close(CLOSE_UNAUTHORIZED, "unpaired");
+        return;
+      }
       return reply({ error: { code: -32601, message: `Unknown method ${m.method}` } });
     }
     if (typeof id !== "number") return;

@@ -366,6 +366,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
             throw new ToolError("invalid", `could not open ${url}: ${(e as Error).message}`);
           }
           await hermesTabs.add(created.id!);
+          await hermesTabs.setCurrent(created.id!);
           await session.enter(created.id!, "browser.open", {
             opened: true,
             focus: inCurrentWindow,
@@ -512,7 +513,10 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const exp =
         args.frames === false || frameId !== 0 || scoped
           ? null
-          : await snapshotWithFrames(s.t.id, r, max).catch(() => null);
+          : await snapshotWithFrames(s.t.id, r, max, {
+              filter: args.interactiveOnly === true ? "interactive" : str(args.filter) || undefined,
+              depth: num(args.depth),
+            }).catch(() => null);
       return {
         tab: String(s.t.id),
         url: redactUrl(r.url),

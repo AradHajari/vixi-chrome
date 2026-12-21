@@ -1,8 +1,8 @@
 // Just enough MCP (JSON-RPC 2.0 over newline-delimited stdio) for tools: initialize, tools/list, tools/call, ping.
 import type { Readable, Writable } from "node:stream";
 
-export const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
-export const DEFAULT_PROTOCOL = "2025-06-18";
+export const SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+export const DEFAULT_PROTOCOL = "2025-11-25";
 
 export type Content =
   | { type: "text"; text: string }
@@ -13,10 +13,22 @@ export interface CallResult {
   isError?: boolean;
 }
 
+export interface ToolAnnotations {
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
 export interface ToolDef {
   name: string;
+  title?: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  annotations?: ToolAnnotations;
+  /** Runs in the process the MCP client started, before the call may be forwarded to the shared daemon: work that
+   * depends on this client (its working directory, its files) happens here. Throws an Error to refuse the call. */
+  prepare?: (args: Record<string, unknown>) => Record<string, unknown>;
   run: (args: Record<string, unknown>) => Promise<CallResult>;
 }
 
@@ -63,10 +75,12 @@ export function createMcpHandler(o: {
         return ok({});
       case "tools/list":
         return ok({
-          tools: o.tools.map(({ name, description, inputSchema }) => ({
+          tools: o.tools.map(({ name, title, description, inputSchema, annotations }) => ({
             name,
+            ...(title ? { title } : {}),
             description,
             inputSchema,
+            ...(annotations ? { annotations: { ...(title ? { title } : {}), ...annotations } } : {}),
           })),
         });
       case "tools/call": {

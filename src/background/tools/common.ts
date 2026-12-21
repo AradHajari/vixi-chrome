@@ -302,6 +302,7 @@ export function tabTool(
     if (!(o.closeOwn && (await d.hermesTabs.ids()).has(t.id))) assertAllowedTab(t);
     if (!o.dialogOk && d.cdp.hasLog(t.id) && d.cdp.log(t.id).dialog)
       throw dialogError(d.cdp.log(t.id).dialog!);
+    if (!o.closeOwn) await d.hermesTabs.setCurrent(t.id);
     if (!o.noAdopt) await d.session.enter(t.id, name, { focus: false }); // never in front: the user keeps their screen (browser.activate shows a tab when they ask)
     const link = d.session.link(t.id, ctx.signal);
     // A step that only looks at the page still shows what Vixi is doing (the live preview's pictures, `live`, are not steps).

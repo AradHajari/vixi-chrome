@@ -43,8 +43,23 @@ export function groupList(
   return [...out.values()].filter((g) => g.tabs.length > 0);
 }
 
+let agentTabs: HermesTabs | null = null;
+/** Lets getTab default to the agent's current tab (index.ts wires the session's store in). */
+export function useAgentTabs(tabs: HermesTabs | null) {
+  agentTabs = tabs;
+}
+
+/**
+ * No tab given: the agent's current tab (the one it last opened or named), so leaving `tab` out never lands in an unrelated
+ * tab the user happens to be looking at. Only before the agent has a tab does it fall back to the user's active tab.
+ */
 export async function getTab(arg: unknown): Promise<chrome.tabs.Tab> {
   if (arg == null || arg === "") {
+    const current = await agentTabs?.current();
+    if (current != null) {
+      const t = await chrome.tabs.get(current).catch(() => null);
+      if (t?.id != null) return t;
+    }
     const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (!t?.id) throw new ToolError("no_tab", "no tab given and no active tab");
     return t;
@@ -180,6 +195,8 @@ export async function settle(
 const HERMES_TABS = "hermesTabs";
 
 /** The ids of tabs Vixi opened (kept in session storage; the "Vixi" tab group itself is managed by VixiSession). */
+const CURRENT_TAB = "currentTab";
+
 export class HermesTabs {
   constructor(private session: KV) {}
 
@@ -196,6 +213,16 @@ export class HermesTabs {
   async remove(tabId: number) {
     const s = await this.ids();
     if (s.delete(tabId)) await this.session.set(HERMES_TABS, [...s]);
+    if ((await this.current()) === tabId) await this.session.remove(CURRENT_TAB);
+  }
+
+  /** The tab tools use when none is named (kept in session storage: the worker restarts often). */
+  async current(): Promise<number | undefined> {
+    return this.session.get<number>(CURRENT_TAB);
+  }
+
+  async setCurrent(tabId: number) {
+    if ((await this.current()) !== tabId) await this.session.set(CURRENT_TAB, tabId);
   }
 }
 

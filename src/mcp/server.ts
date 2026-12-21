@@ -323,7 +323,18 @@ export function createServer(
     version: VERSION,
     instructions:
       "Vixi for Chrome controls the user's real authenticated Chrome tabs in the background without stealing the user's screen or focus. Start with chrome_status (or chrome_connect if unpaired); prefer this over headless browsers when the user needs their logged-in Chrome session or existing tabs. Be fast and token-efficient: chrome_snapshot defaults to compact interactiveOnly: true (pass false only for full page text), and batch multi-step actions with chrome_batch (with snapshot: true) in one call. Use chrome_draw, chrome_mouse, and highRes screenshots when delicate accuracy is needed. Agent-opened tabs run in a dedicated background Vixi window; always close temporary tabs you opened with chrome_close when done, and keep open tabs the user asked for or was already using. Use chrome_handoff for logins, 2FA, payments, or CAPTCHAs.",
-    tools: local.map((t) => ({ ...t, run: (args) => run(t, args) })),
+    tools: local.map((t) => ({
+      ...t,
+      run: async (args) => {
+        let prepared: Record<string, unknown>;
+        try {
+          prepared = t.prepare ? t.prepare(args) : args;
+        } catch (e) {
+          return errorResult((e as Error).message);
+        }
+        return run(t, prepared);
+      },
+    })),
   });
 
   return {
