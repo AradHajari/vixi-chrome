@@ -28,6 +28,12 @@ describe("a tool called without a tab", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps every tab when two are opened at once", async () => {
+    const { agent } = setup();
+    await Promise.all([agent.add(20), agent.add(30)]);
+    expect([...(await agent.ids())].sort()).toEqual([20, 30]);
+  });
+
   it("uses the agent's current tab, then its newest open one, never the user's", async () => {
     const { agent, open } = setup();
     await agent.add(20);

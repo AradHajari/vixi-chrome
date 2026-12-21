@@ -92,6 +92,25 @@ describe("CdpManager and the debugging bar", () => {
       expect(detached).toEqual([4]);
     });
 
+    it("after a service worker restart, takes back a debugger it still holds instead of calling it DevTools", async () => {
+      const detached: number[] = [];
+      const api = {
+        ...fakeApi().api,
+        attach: async () => {
+          throw new Error("Another debugger is already attached to the tab with id: 9.");
+        },
+        getTargets: async () => [{ attached: true, tabId: 9 }],
+        detach: async ({ tabId }: { tabId: number }) => void detached.push(tabId),
+      } as unknown as typeof chrome.debugger;
+      const cdp = new CdpManager(api, 30_000, () => 1);
+      cdp.pin(9); // VixiSession.load() restores the tab
+      await cdp.sweep();
+      expect(detached).toEqual([]);
+      expect(await cdp.ensure(9)).toBe(true);
+      expect(cdp.usable(9)).toBe(true);
+      expect(cdp.isAttached(9)).toBe(true);
+    });
+
     it("the user's own tab still detaches 30 s after Vixi lets it go", async () => {
       const { cdp } = setup();
       await cdp.ensure(5);

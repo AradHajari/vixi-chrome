@@ -99,7 +99,7 @@ Found by using Vixi on real work (Word, Jira) in a signed-in browser, each fixed
 | Pages resized during screenshots | `captureBeyondViewport` was on for every element or full-page shot | Only when the picture reaches past the screen (end-to-end test counts resizes) |
 | Every tab jumped when the debugging bar came and went | The debugger let go of Vixi's tabs while the model was thinking | Stays attached until the agent has been quiet for 10 minutes or closes its tabs |
 | A tab group could land in the user's window | A new group was made in the last-focused window, pulling the agent's tabs into view | Made in the agent's tabs' own window |
-| Some steps showed nothing on screen | Console, network, storage, emulation and dialog had no label for 4 s | Every step says what it is doing |
+| Some steps showed nothing on screen | Console, network and dialog had no label for 4 s | Every step says what it is doing |
 
 ## Method notes and limits
 

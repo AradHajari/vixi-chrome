@@ -1,7 +1,7 @@
 // browser.* tools beyond click / type: hover, element source (dom), find, console / errors / network (DevTools logs),
-// storage, dialogs, drag and drop, file upload, emulation, PDF and downloads.
+// dialogs, drag and drop and file upload.
 import { type ToolArgs, ToolError, type ToolFn } from "../hnp";
-import { CdpDialogOpen, type CdpManager } from "./cdp";
+import { CdpDialogOpen } from "./cdp";
 import {
   type Scope,
   type ToolDeps,
@@ -14,69 +14,12 @@ import {
 import { aim } from "./cursor";
 import { toTopCoords } from "./frames";
 import { agentCall, frameOf } from "./page";
+import { redactBody } from "../../shared/redact";
 import { userRegex } from "./logs";
 import { sleep } from "./tabs";
 
 type After = (tabId: number, s: Scope) => Promise<Record<string, unknown>>;
 
-/** Tabs with an active emulation (reset when Vixi lets go of the tab). */
-export const emulatedTabs = new Set<number>();
-
-export async function resetEmulation(cdp: CdpManager, tabId: number): Promise<void> {
-  if (!emulatedTabs.delete(tabId)) return;
-  for (const [m, p] of [
-    ["Emulation.clearDeviceMetricsOverride", {}],
-    ["Emulation.setUserAgentOverride", { userAgent: "" }],
-    ["Emulation.setEmulatedMedia", { media: "", features: [] }],
-    ["Emulation.setTimezoneOverride", { timezoneId: "" }],
-    ["Emulation.setLocaleOverride", { locale: "" }],
-    ["Emulation.clearGeolocationOverride", {}],
-    ["Emulation.setTouchEmulationEnabled", { enabled: false }],
-    [
-      "Network.emulateNetworkConditions",
-      { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
-    ],
-  ] as Array<[string, Record<string, unknown>]>) {
-    await cdp.send(tabId, m, p).catch(() => undefined);
-  }
-}
-
-const PRESETS: Record<
-  string,
-  { width: number; height: number; dpr: number; mobile: boolean; ua?: string }
-> = {
-  "iphone-15": {
-    width: 393,
-    height: 852,
-    dpr: 3,
-    mobile: true,
-    ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
-  },
-  "pixel-8": {
-    width: 412,
-    height: 915,
-    dpr: 2.625,
-    mobile: true,
-    ua: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
-  },
-  ipad: {
-    width: 820,
-    height: 1180,
-    dpr: 2,
-    mobile: true,
-    ua: "Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
-  },
-  laptop: { width: 1366, height: 768, dpr: 1, mobile: false },
-  desktop: { width: 1920, height: 1080, dpr: 1, mobile: false },
-};
-const NETWORK_PRESETS: Record<string, { latency: number; down: number; up: number }> = {
-  "slow-3g": { latency: 400, down: 50_000, up: 50_000 },
-  "fast-3g": { latency: 150, down: 180_000, up: 84_000 },
-  "4g": { latency: 40, down: 1_500_000, up: 750_000 },
-};
-
-const SECRET_JSON =
-  /("(?:[A-Za-z_]*(?:token|secret|password|passwd|authorization|api[_-]?key|session|jwt)[A-Za-z_]*)"\s*:\s*)"[^"]{4,}"/gi;
 const TEXT_MIME =
   /^(text\/|application\/(json|xml|javascript|x-javascript|ld\+json|graphql|x-www-form-urlencoded)|image\/svg)|\+json|\+xml/i;
 
@@ -180,11 +123,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
           },
         );
       });
-      return {
-        hovered: true,
-        ...info,
-        hint: "Take a chrome_snapshot (or screenshot) now to see what appeared; popups lists menus and tooltips that opened.",
-      };
+      return { hovered: true, ...info };
     }),
 
     "browser.dom": tabTool(d, "browser.dom", {}, async (args, s) => {
@@ -255,16 +194,6 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
       );
     }),
 
-    "browser.storage": tabTool(d, "browser.storage", {}, async (args, s) => {
-      const { frameId } = frameOf(args);
-      return agentCall(
-        s.t.id,
-        "storage",
-        { kind: str(args.kind) || "local", keys: args.keys, limit: num(args.limit) },
-        frameId,
-      );
-    }),
-
     "browser.console": tabTool(
       d,
       "browser.console",
@@ -288,7 +217,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
         return {
           tab: String(s.t.id),
           ...q,
-          note: `Entries logged since Vixi attached to this tab (${new Date(log.attachedAt || Date.now()).toISOString()}), plus what Chrome replays from before. Pass since=last_id next time for only newer entries.`,
+          attached_at: new Date(log.attachedAt || Date.now()).toISOString(),
         };
       },
     ),
@@ -308,7 +237,6 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
           console_error_count: c.total,
           failed_requests: n.requests,
           failed_request_count: n.total,
-          summary: `${c.total} console error(s) (including uncaught exceptions and policy violations) and ${n.total} failed request(s) (HTTP 4xx/5xx or network failure) since Vixi attached to this tab.`,
         };
       },
     ),
@@ -350,7 +278,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
                 );
                 if (b.base64Encoded) out.body_note = "binary body not shown";
                 else {
-                  const text = b.body.replace(SECRET_JSON, '$1"[redacted]"');
+                  const text = redactBody(b.body);
                   out.body = text.length > 64 * 1024 ? text.slice(0, 64 * 1024) : text;
                   if (text.length > 64 * 1024) out.body_truncated = true;
                 }
@@ -371,11 +299,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
           since: num(args.since),
           limit: num(args.limit),
         });
-        return {
-          tab: String(s.t.id),
-          ...q,
-          note: "Requests of the current page load (Authorization, Cookie and token-like values are redacted). Pass request_id for headers and (body=true) a text response body.",
-        };
+        return { tab: String(s.t.id), ...q };
       },
     ),
 
@@ -385,8 +309,10 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
       { noActivity: true, dialogOk: true },
       async (args, s) => {
         const id = s.t.id;
-        const log = cdp.log(id);
+        // After a service-worker restart the debugger is detached and the open dialog was never logged.
         const action = str(args.action) || "status";
+        const attached = action === "status" ? cdp.isAttached(id) : await cdp.ensure(id);
+        const log = cdp.log(id);
         if (action === "status")
           return {
             open: !!log.dialog,
@@ -400,17 +326,23 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
           };
         if (action !== "accept" && action !== "dismiss")
           throw new ToolError("invalid", "action must be accept, dismiss or status");
-        if (!log.dialog) return { handled: false, note: "no dialog is open on this tab" };
+        const none = { handled: false, note: "no dialog is open on this tab" };
+        if (!log.dialog && !attached) return none;
         const dlg = log.dialog;
-        await cdp.send(id, "Page.handleJavaScriptDialog", {
-          accept: action === "accept",
-          ...(args.text != null ? { promptText: str(args.text) } : {}),
-        });
+        try {
+          await cdp.send(id, "Page.handleJavaScriptDialog", {
+            accept: action === "accept",
+            ...(args.text != null ? { promptText: str(args.text) } : {}),
+          });
+        } catch (e) {
+          if (/no dialog is showing/i.test((e as Error).message)) return none;
+          throw e;
+        }
         await sleep(250, s.signal);
         return {
           handled: true,
           action,
-          dialog: { type: dlg.type, message: dlg.message },
+          ...(dlg ? { dialog: { type: dlg.type, message: dlg.message } } : {}),
           ...(await afterAction(id, s)),
         };
       },
@@ -552,178 +484,6 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
         frameId,
       );
     }),
-
-    "browser.emulate": tabTool(d, "browser.emulate", {}, async (args, s) => {
-      const id = s.t.id;
-      if (args.reset === true) {
-        await resetEmulation(cdp, id);
-        d.session.setNote(id, undefined);
-        return { reset: true };
-      }
-      const preset = str(args.device).toLowerCase();
-      const p = preset ? PRESETS[preset] : undefined;
-      if (preset && !p)
-        throw new ToolError(
-          "invalid",
-          `unknown device ${JSON.stringify(preset)} (try ${Object.keys(PRESETS).join(", ")})`,
-        );
-      const width = num(args.width) ?? p?.width;
-      const height = num(args.height) ?? p?.height;
-      const done: string[] = [];
-      await withCdp(
-        cdp,
-        id,
-        async () => {
-          if (width && height) {
-            const mobile = args.mobile === true || (args.mobile == null && !!p?.mobile);
-            await cdp.send(id, "Emulation.setDeviceMetricsOverride", {
-              width: Math.round(width),
-              height: Math.round(height),
-              deviceScaleFactor: num(args.dpr) ?? p?.dpr ?? 1,
-              mobile,
-            });
-            if (mobile)
-              await cdp.send(id, "Emulation.setTouchEmulationEnabled", {
-                enabled: true,
-                maxTouchPoints: 5,
-              });
-            done.push(`${Math.round(width)}x${Math.round(height)}${mobile ? " mobile" : ""}`);
-          }
-          const ua = str(args.user_agent) || p?.ua;
-          if (ua) {
-            await cdp.send(id, "Emulation.setUserAgentOverride", { userAgent: ua });
-            done.push("user agent");
-          }
-          const scheme = str(args.color_scheme);
-          if (scheme) {
-            await cdp.send(id, "Emulation.setEmulatedMedia", {
-              features: [
-                { name: "prefers-color-scheme", value: scheme === "dark" ? "dark" : "light" },
-              ],
-            });
-            done.push(`${scheme} mode`);
-          }
-          if (str(args.locale)) {
-            await cdp.send(id, "Emulation.setLocaleOverride", { locale: str(args.locale) });
-            done.push(`locale ${str(args.locale)}`);
-          }
-          if (str(args.timezone)) {
-            await cdp.send(id, "Emulation.setTimezoneOverride", { timezoneId: str(args.timezone) });
-            done.push(`timezone ${str(args.timezone)}`);
-          }
-          const g = args.geolocation as Record<string, unknown> | undefined;
-          if (g && typeof g.latitude === "number" && typeof g.longitude === "number") {
-            await cdp.send(id, "Emulation.setGeolocationOverride", {
-              latitude: g.latitude,
-              longitude: g.longitude,
-              accuracy: num(g.accuracy) ?? 50,
-            });
-            done.push("location");
-          }
-          const net = str(args.network);
-          if (net === "offline") {
-            await cdp.send(id, "Network.emulateNetworkConditions", {
-              offline: true,
-              latency: 0,
-              downloadThroughput: 0,
-              uploadThroughput: 0,
-            });
-            done.push("offline");
-          } else if (net && NETWORK_PRESETS[net]) {
-            const n = NETWORK_PRESETS[net]!;
-            await cdp.send(id, "Network.emulateNetworkConditions", {
-              offline: false,
-              latency: n.latency,
-              downloadThroughput: n.down,
-              uploadThroughput: n.up,
-            });
-            done.push(net);
-          } else if (net)
-            throw new ToolError("invalid", "network must be offline, slow-3g, fast-3g or 4g");
-        },
-        async () => {
-          throw new ToolError(
-            "not_allowed",
-            "emulation needs Chrome's debugger on this tab (it is not available right now)",
-          );
-        },
-      );
-      if (!done.length)
-        throw new ToolError(
-          "invalid",
-          "nothing to emulate: pass device, width + height, user_agent, color_scheme, locale, timezone, geolocation, network, or reset=true",
-        );
-      emulatedTabs.add(id);
-      d.session.setNote(id, { key: "emulating", arg: preset || done.join(", ") });
-      return {
-        emulating: done,
-        note: "Emulation lasts until you run the emulate step with reset=true or Vixi lets go of the tab.",
-      };
-    }),
-
-    "browser.pdf": tabTool(d, "browser.pdf", {}, async (args, s) => {
-      const id = s.t.id;
-      await d.session.hide(id, true);
-      try {
-        const r = await withCdp(
-          cdp,
-          id,
-          () =>
-            cdp.send<{ data: string }>(id, "Page.printToPDF", {
-              printBackground: args.background_graphics !== false,
-              landscape: args.landscape === true,
-              preferCSSPageSize: true,
-            }),
-          async () => {
-            throw new ToolError(
-              "not_allowed",
-              "printing to PDF needs Chrome's debugger on this tab",
-            );
-          },
-        );
-        if (r.data.length > 8_000_000)
-          throw new ToolError(
-            "invalid",
-            "the PDF is larger than 6 MB; try a smaller page or an element screenshot",
-          );
-        return {
-          mime: "application/pdf",
-          data: r.data,
-          bytes: Math.floor((r.data.length * 3) / 4),
-        };
-      } finally {
-        await d.session.hide(id, false);
-      }
-    }),
-
-    "browser.downloads": tabTool(
-      d,
-      "browser.downloads",
-      { noActivity: true, dialogOk: true },
-      async (args, s) => {
-        const log = await needLogs(s.t.id);
-        const waitMs = Math.min(num(args.wait_ms) ?? 0, 30_000);
-        const started = Date.now();
-        while (
-          waitMs &&
-          Date.now() - started < waitMs &&
-          ![...log.downloads.values()].some((x) => x.state === "completed")
-        )
-          await sleep(300, s.signal);
-        const list = [...log.downloads.values()].map((x) => ({
-          name: x.filename,
-          url: x.url,
-          state: x.state,
-          bytes: x.totalBytes || x.receivedBytes,
-          seconds_ago: Math.round((Date.now() - x.at) / 1000),
-        }));
-        return {
-          downloads: list,
-          count: list.length,
-          note: "Downloads that started in this tab while Vixi was attached. The files are saved to the user's Downloads folder, not to your workspace.",
-        };
-      },
-    ),
   };
   return tools;
 }

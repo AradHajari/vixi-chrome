@@ -51,15 +51,12 @@
         color: var(--muted);
         text-wrap: pretty;
       }
-      /* Narrow windows: the connection row's button or badge drops under the words instead of cutting them short. */
+      /* Narrow windows: the connection row's badge drops under the words instead of cutting them short. */
       #status .group-row {
         flex-wrap: wrap;
       }
       #status .group-text {
         flex: 1 1 160px;
-      }
-      #status .group-row > .btn {
-        margin-inline-start: auto;
       }
       .field-row {
         flex-wrap: wrap;
@@ -70,49 +67,6 @@
       }
       .field-row .group-title {
         flex: 0 0 auto;
-      }
-      .custom-row {
-        padding-top: 0;
-        min-height: 0;
-        padding-bottom: 14px;
-      }
-      .custom-row::before {
-        display: none;
-      }
-      /* Trusting a self-hosted server: its own paper block under the list, the answer on the right. */
-      #server-confirm {
-        margin-top: 12px;
-        padding: 16px 18px;
-        border-radius: var(--r-lg);
-        background: var(--surface);
-        box-shadow: var(--e-1);
-      }
-      #server-confirm[hidden] {
-        display: none;
-      }
-      #server-confirm .field-help {
-        margin-top: 0;
-        padding-inline: 0;
-      }
-      #server-confirm .btn {
-        align-self: flex-end;
-      }
-      #server-others {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        font-size: 13px;
-        line-height: 18px;
-      }
-      #server-others[hidden] {
-        display: none;
-      }
-      #server-others input {
-        flex: none;
-        width: 16px;
-        height: 16px;
-        margin: 0;
-        accent-color: var(--accent);
       }
       /* Save feedback floats over the page so nothing moves when it comes and goes: a glass capsule (app.css .app-toast). */
       .toast {
@@ -140,9 +94,6 @@
       .toast > p:empty {
         display: none;
       }
-      .toast > p[data-kind="error"] {
-        color: var(--danger-text);
-      }
     </style>
   </head>
   <body>
@@ -153,7 +104,7 @@
         width="63.46"
         height="20"
         role="img"
-        aria-label="Vixi AI"
+        aria-label="Vixi for Chrome"
         focusable="false"
       >
         <path

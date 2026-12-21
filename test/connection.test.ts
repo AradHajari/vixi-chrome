@@ -152,6 +152,24 @@ describe("Connection", () => {
     expect(ws().closedWith?.code).toBe(CLOSE_NO_PONG);
   });
 
+  it("a wake probe needs its own ping answered, not just any frame from the same moment", async () => {
+    vi.useFakeTimers();
+    const { conn, ws } = setup(60_000);
+    await vi.advanceTimersByTimeAsync(0);
+    await conn.opened;
+    ws().receive({ jsonrpc: "2.0", method: "tool.cancel", params: { call_id: "x" } });
+    const answered = conn.probe(1000);
+    const ping = ws().rpcs().at(-1)!;
+    expect(ping.method).toBe("node.ping");
+    ws().receive({ jsonrpc: "2.0", id: ping.id, result: { ok: true } });
+    expect(await answered).toBe(true);
+    ws().receive({ jsonrpc: "2.0", method: "tool.cancel", params: { call_id: "y" } });
+    const silent = conn.probe(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await silent).toBe(false);
+    expect(ws().closedWith?.code).toBe(CLOSE_NO_PONG);
+  });
+
   it("measures frames in UTF-8 bytes, not UTF-16 units", () => {
     expect(tooBig("a".repeat(MAX_FRAME_BYTES))).toBe(false);
     expect(tooBig("é".repeat(MAX_FRAME_BYTES / 2 + 1))).toBe(true); // 2 bytes each, half the units

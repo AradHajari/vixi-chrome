@@ -373,32 +373,19 @@ export class Connection {
   }
 
   /**
-   * After a wake or a network change: is the line alive? Ping now; if nothing at all arrives within `ms`, drop the socket so the
-   * owner reconnects at once instead of after two missed heartbeats (up to 40 s).
+   * After a wake or a network change: is the line alive? Ping now; if the ping is not answered within `ms`, drop the socket so
+   * the owner reconnects at once instead of after two missed heartbeats (up to 40 s).
    */
-  probe(ms = 4000): Promise<boolean> {
-    if (!this.isOpen) return Promise.resolve(false);
-    const since = Date.now();
-    this.ping();
-    return new Promise((resolve) => {
-      const t0 = Date.now();
-      const tick = setInterval(
-        () => {
-          if (this.isClosed) {
-            clearInterval(tick);
-            resolve(false);
-          } else if (this.lastInbound >= since) {
-            clearInterval(tick);
-            resolve(true);
-          } else if (Date.now() - t0 >= ms) {
-            clearInterval(tick);
-            this.abandon(CLOSE_NO_PONG, "no pong after wake");
-            resolve(false);
-          }
-        },
-        Math.min(100, ms),
-      );
-    });
+  async probe(ms = 4000): Promise<boolean> {
+    if (!this.isOpen) return false;
+    try {
+      await this.request("node.ping", {}, ms);
+      return true;
+    } catch (e) {
+      if (e instanceof HnpRemoteError) return true; // any answer is a pong
+      if (!this.isClosed) this.abandon(CLOSE_NO_PONG, "no pong after wake");
+      return false;
+    }
   }
 
   private beat() {

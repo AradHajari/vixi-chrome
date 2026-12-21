@@ -4,14 +4,10 @@ import { redactUrl } from "../shared/redact";
 import { type Badge, BrowserNode } from "./node";
 import { chromeKV } from "./store";
 import { CdpManager } from "./tools/cdp";
-import { cdpScreenshot, createChromeTools } from "./tools";
-import { StreamManager } from "./stream";
-import { isBlockedUrl } from "./tools/policy";
-import { resetEmulation } from "./tools/devtools";
+import { createChromeTools } from "./tools";
 import { handoffs, heldButtons } from "./tools/extra";
-import { recorder } from "./tools/record";
-import { AgentTabs, assertScriptable, getTab, useAgentTabs } from "./tools/tabs";
-import { GROUP_TITLE, VixiSession } from "./session";
+import { AgentTabs, getTab, useAgentTabs } from "./tools/tabs";
+import { VixiSession } from "./session";
 import { detectBrowser } from "./config";
 import { setOwnOrigins } from "./tools/policy";
 import { createOfferSurface } from "./offer-surface";
@@ -25,7 +21,6 @@ const agentTabs = new AgentTabs(sessionKV);
 useAgentTabs(agentTabs);
 // Which tabs Vixi is driving right now: the red "Vixi" tab group, the in-page indicator, Stop / Take over.
 const vixi = new VixiSession(sessionKV, cdp);
-vixi.onRelease = (tabId) => resetEmulation(cdp, tabId);
 cdp.onUserCancel = (tabId) => void vixi.stop(tabId, "debugging bar cancelled");
 const ua = navigator.userAgent;
 const browserName = detectBrowser(ua, navigator as { brave?: unknown });
@@ -47,14 +42,14 @@ function setBadge(b: Badge) {
     .setTitle({
       title:
         b === "online"
-          ? "Vixi AI: connected"
+          ? "Vixi for Chrome: connected"
           : b === "busy"
             ? "Vixi is using this browser"
             : b === "paused"
-              ? "Vixi AI: paused"
+              ? "Vixi for Chrome: paused"
               : b === "reconnecting"
-                ? "Vixi AI: reconnecting"
-                : "Vixi AI: not connected",
+                ? "Vixi for Chrome: reconnecting"
+                : "Vixi for Chrome: not connected",
     })
     .catch(() => undefined);
 }
@@ -96,32 +91,10 @@ const tools = createChromeTools({
   allowEvaluate: async () => (await node.settings()).allowEvaluate,
 });
 
-// Live tab streaming (stream.*): independent of tool calls, so "Take over" pauses the agent but not the view.
-const streams = new StreamManager({
-  cdp,
-  notify: (method, params) => node.notify(method, params),
-  resolveTab: async (tab) => {
-    const t = await getTab(tab);
-    assertScriptable(t);
-    return t.id!;
-  },
-  screenshot: (tabId, maxWidth, quality) =>
-    cdpScreenshot(
-      cdp,
-      tabId,
-      { fullPage: false, maxWidth, quality, maxB64: 700_000 },
-      new AbortController().signal,
-    ),
-  cursorOf: (tabId) => vixi.lastCursor.get(tabId),
-  isPaused: () => node.status.paused,
-});
 // A dialog that opened during a click left the pill locked (the page was blocked, so it could not be told): unlock once
 // the dialog is gone, whoever closed it.
 cdp.listen((tabId, method) => {
   if (method === "Page.javascriptDialogClosed") void vixi.lock(tabId, false);
-});
-chrome.debugger?.onDetach.addListener((source) => {
-  if (source.tabId != null) streams.onTabGone(source.tabId, "detached");
 });
 
 node = new BrowserNode({
@@ -140,21 +113,21 @@ node = new BrowserNode({
     chrome.runtime.sendMessage({ type: "statusChanged", status }).catch(() => undefined);
   },
   tabTitle: async (tab) => (await getTab(tab)).title ?? null,
-  onRegistered: () => void sendTabs(),
-  methods: streams.methods(),
-  onSocketClosed: () => void streams.stopAll("socket_closed"),
-  onPaused: () => void streams.stopAll("stopped"),
+  onRegistered: () => void sendTabs(true),
   version: chrome.runtime.getManifest().version,
   userAgent: ua,
   browser: browserName,
 });
 
-// `tabs.update` {tabs} notifications: the server's picture of this browser's tabs (debounced).
-async function sendTabs(): Promise<void> {
-  const tabs = await chrome.tabs.query({}).catch(() => [] as chrome.tabs.Tab[]);
-  const groups = (await chrome.tabGroups?.query({ title: GROUP_TITLE }).catch(() => [])) ?? [];
-  const agentGroups = new Set(groups.map((g) => g.id));
-  node.notify("tabs.update", {
+// `tabs.update` {tabs} notifications: the server's picture of this browser's tabs (debounced, and only when it changed).
+let sentTabs = "";
+async function sendTabs(force = false): Promise<void> {
+  if (!node.conn?.isOpen) return;
+  const [tabs, mine] = await Promise.all([
+    chrome.tabs.query({}).catch(() => [] as chrome.tabs.Tab[]),
+    agentTabs.ids(),
+  ]);
+  const params = {
     tabs: tabs
       .filter((t) => t.id != null)
       .map((t) => ({
@@ -162,9 +135,13 @@ async function sendTabs(): Promise<void> {
         title: t.title ?? "",
         url: redactUrl(t.url ?? t.pendingUrl ?? ""),
         active: !!t.active,
-        ...(agentGroups.has(t.groupId) ? { agent: true } : {}),
+        ...(mine.has(t.id!) ? { agent: true } : {}),
       })),
-  });
+  };
+  const json = JSON.stringify(params);
+  if (!force && json === sentTabs) return;
+  sentTabs = json;
+  node.notify("tabs.update", params);
 }
 let tabsTimer: ReturnType<typeof setTimeout> | undefined;
 const tabsChanged = () => {
@@ -226,18 +203,13 @@ chrome.runtime.onInstalled.addListener((d) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  streams.onTabGone(tabId, "tab_closed");
   heldButtons.delete(tabId);
-  recorder.clear(tabId);
   cdp.forget(tabId);
   void agentTabs.remove(tabId);
   void vixi.onTabRemoved(tabId);
 });
 
-chrome.tabs.onUpdated.addListener((tabId, info) => {
-  if (info.url && isBlockedUrl(info.url)) streams.onTabGone(tabId, "stopped"); // never stream Vixi's own pages
-  void vixi.onTabUpdated(tabId, info);
-});
+chrome.tabs.onUpdated.addListener((tabId, info) => void vixi.onTabUpdated(tabId, info));
 
 /** Messages from the in-page indicator (page/overlay.ts), sent from the tab itself. */
 function onOverlayMessage(
@@ -254,7 +226,6 @@ function onOverlayMessage(
   const act = async () => {
     switch (msg.action) {
       case "stop":
-        streams.onTabGone(tabId, "stopped"); // Stop also ends any live view of the tab
         return vixi.stop(tabId);
       case "takeover":
         return vixi.takeover(tabId);

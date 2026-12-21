@@ -98,6 +98,44 @@ describe("pair offer popup", () => {
     window.happyDOM.abort();
     vi.unstubAllGlobals();
   });
+
+  it("Disconnect asks for a second click, and tool activity does not rebuild it in between", async () => {
+    const window = new Window();
+    vi.stubGlobal("window", window);
+    vi.stubGlobal("document", window.document);
+    vi.stubGlobal("navigator", window.navigator);
+    const sendMessage = vi.fn(async (_m: unknown) => ({}));
+    vi.stubGlobal("chrome", { runtime: { sendMessage } });
+    const root = window.document.createElement("section") as unknown as HTMLElement;
+    const status: Status = {
+      phase: "online",
+      paused: false,
+      deviceId: "d",
+      deviceName: "Chrome",
+      server: "http://127.0.0.1:19989",
+      registered: true,
+      offer: null,
+      activity: null,
+      error: null,
+      connectedSince: 1,
+      reason: null,
+      lastTest: null,
+    };
+    const { renderStatus } = await import("../src/shared/ui");
+    renderStatus(root, status);
+    const disc = root.querySelector<HTMLButtonElement>("#disconnect")!;
+    disc.click();
+    await Promise.resolve();
+    expect(sendMessage).not.toHaveBeenCalled();
+    renderStatus(root, { ...status, activity: { tool: "browser.click", tabTitle: "Inbox" } });
+    expect(root.querySelector("#activity")?.textContent).toContain("Inbox");
+    expect(root.querySelector("#disconnect")).toBe(disc);
+    disc.click();
+    await Promise.resolve();
+    expect(sendMessage).toHaveBeenCalledWith({ type: "disconnect" });
+    window.happyDOM.abort();
+    vi.unstubAllGlobals();
+  });
 });
 
 describe("offer surface", () => {

@@ -7,7 +7,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
-import { createServer } from "../src/mcp/server";
+import { PassThrough } from "node:stream";
+import { serveStdio } from "../src/mcp/mcp";
+import { UNPAIR, createServer } from "../src/mcp/server";
+import { DeviceStore } from "../src/mcp/store";
 import { resolveTarget } from "../src/mcp/tools";
 
 type Json = Record<string, any>;
@@ -198,7 +201,11 @@ describe("vixi-chrome MCP bridge", () => {
     const { token } = (await res.json()) as { token: string };
     const ext = await connectExtension(token, () => ({
       ok: true,
-      result: { ok: true, tab: "7", snapshot: { tab: "7", snapshot: '- button "Go" [ref=e1]' } },
+      result: {
+        ok: true,
+        tab: "7",
+        snapshot: { tab: "7", url: "https://docs.example/", snapshot: '- button "Go" [ref=e1]', truncated: true },
+      },
       truncated: false,
     }));
 
@@ -214,15 +221,40 @@ describe("vixi-chrome MCP bridge", () => {
       snapshot: true,
     });
     expect(ext.invokes[0]!.args.steps).toEqual([{ tool: "browser.click", args: { ref: "e1" } }]);
-    // The outline is printed as text, not as an escaped JSON string.
+    // The outline is printed as text, not as an escaped JSON string, and its truncation is still reported.
     expect(ok.content[0]!.text).toContain('\n\n- button "Go" [ref=e1]');
+    expect(ok.content[0]!.text).toContain('"truncated":true');
+
+    // Step args mean what they mean in chrome_act / chrome_snapshot / chrome_read.
+    await callTool("chrome_batch", {
+      steps: [
+        { tool: "drag", args: { ref: "e1", to: { ref: "e2" } } },
+        { tool: "snapshot", args: {} },
+        { tool: "find", args: { query: "Sign in" } },
+      ],
+    });
+    expect(ext.invokes[1]!.args.steps).toEqual([
+      { tool: "browser.drag", args: { from: { ref: "e1" }, to: { ref: "e2" } } },
+      { tool: "browser.snapshot", args: { interactiveOnly: true } },
+      { tool: "browser.find", args: { text: "Sign in" } },
+    ]);
 
     const listed = (await srv.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" }))!.result as {
       tools: Json[];
     };
+    // Strict clients (Gemini, OpenAI-compatible adapters) reject a property without a type and an object without properties.
+    const typed = (s: Json, at: string): void => {
+      expect(typeof s.type, at).toBe("string");
+      if (s.type === "object") {
+        expect(Object.keys(s.properties ?? {}).length, at).toBeGreaterThan(0);
+        for (const [k, v] of Object.entries(s.properties as Json)) typed(v as Json, `${at}.${k}`);
+      }
+      if (s.type === "array") typed(s.items, `${at}[]`);
+    };
     for (const t of listed.tools) {
       expect(t.annotations, t.name).toBeDefined();
       expect(typeof t.annotations.readOnlyHint, t.name).toBe("boolean");
+      for (const [k, v] of Object.entries(t.inputSchema.properties as Json)) typed(v as Json, `${t.name}.${k}`);
     }
     const byName = Object.fromEntries(listed.tools.map((t) => [t.name, t]));
     expect(byName.chrome_snapshot.annotations.readOnlyHint).toBe(true);
@@ -353,6 +385,21 @@ describe("vixi-chrome MCP bridge", () => {
     expect(await firstClose).toBe(4409);
   });
 
+  it("unpairs through the daemon, closing the browser's socket as revoked", async () => {
+    const res = await pair(await mintCode());
+    const { deviceId, token } = (await res.json()) as { deviceId: string; token: string };
+    const ext = await connectExtension(token, () => ({ ok: true, result: null, truncated: false }));
+    const { token: secret } = JSON.parse(readFileSync(join(home, "bridge.json"), "utf8"));
+    const r = await fetch(`${srv.bridge.origin}/mcp-rpc`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
+      body: JSON.stringify({ name: UNPAIR, arguments: { deviceIds: [deviceId] } }),
+    });
+    expect(await r.json()).toMatchObject({ ok: true });
+    expect(await ext.closed).toBe(4401);
+    expect(srv.store.read().devices).toHaveLength(0);
+  });
+
   it("asks for chrome_connect when nothing is paired and locks codes after 10 bad tries", async () => {
     const r = await callTool("chrome_tabs");
     expect(r.isError).toBe(true);
@@ -404,6 +451,8 @@ describe("vixi-chrome MCP bridge", () => {
       deviceId: "b",
       tabId: 2,
     });
+    // Tab ids are per browser: an id the default lacks is not another browser's tab with the same number.
+    expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "2" })).toEqual({ deviceId: "a" });
     expect(resolveTarget({ devices, defaultDeviceId: "c" })).toHaveProperty("error");
     expect(resolveTarget({ devices, defaultDeviceId: null, deviceId: "c" })).toHaveProperty(
       "error",
@@ -551,6 +600,62 @@ describe("detached daemon", () => {
     } finally {
       await first.close();
       await second.close();
+      for (const d of daemons) await d.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("serveStdio", () => {
+  it("answers a last request without a newline before ending, and stops when the client is gone", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const handle = async (m: unknown) => {
+      await new Promise((r) => setTimeout(r, 20));
+      return { jsonrpc: "2.0", id: (m as Json).id, result: {} };
+    };
+    const done = serveStdio(handle, input, output);
+    input.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }));
+    await done;
+    expect(JSON.parse(output.read().toString())).toMatchObject({ id: 1, result: {} });
+
+    const broken = new PassThrough();
+    const gone = serveStdio(handle, new PassThrough(), broken);
+    broken.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    await gone;
+  });
+});
+
+describe("fresh daemon", () => {
+  it("lets a browser call wait for the extension to reconnect", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vixi-mcp-fresh-"));
+    const port = await freePort();
+    const opts = { env: { VIXI_CHROME_HOME: dir }, port, distPath: "/x/dist" };
+    const daemons: ReturnType<typeof createServer>[] = [];
+    const client = createServer({
+      ...opts,
+      spawnDaemon: () => {
+        const d = createServer(opts);
+        daemons.push(d);
+        void d.start();
+      },
+    });
+    try {
+      // Paired earlier; the extension is still in its reconnect backoff when the first call starts the daemon.
+      const { token } = new DeviceStore(dir).add({ label: "Chrome", browser: "chrome" }, true);
+      const pending = client.handle({
+        jsonrpc: "2.0",
+        id: ++ids,
+        method: "tools/call",
+        params: { name: "chrome_tabs", arguments: {} },
+      });
+      while (!daemons.some((d) => d.role === "owner")) await new Promise((r) => setTimeout(r, 10));
+      await new Promise((r) => setTimeout(r, 200));
+      await connectExtension(token, () => ({ ok: true, result: { tabs: [] }, truncated: false }), port);
+      const r = (await pending)!.result as { content: Json[]; isError?: boolean };
+      expect(r.isError).toBeUndefined();
+    } finally {
+      await client.close();
       for (const d of daemons) await d.close();
       rmSync(dir, { recursive: true, force: true });
     }

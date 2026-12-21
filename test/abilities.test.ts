@@ -6,10 +6,9 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cdpClick, isIllegalReturn, keySequence, scriptPlan } from "../src/background/tools/common";
 import { modMask } from "../src/background/tools/keymap";
-import { joinGroup, moreTabs } from "../src/background/tools/manage";
+import { joinGroup } from "../src/background/tools/manage";
 import { groupList } from "../src/background/tools/tabs";
 import { type ConsoleEntry, TabLog, userRegex } from "../src/background/tools/logs";
-import { recorder } from "../src/background/tools/record";
 
 const SRC = readFileSync(join(__dirname, "../src/page/agent.js"), "utf8");
 type Agent = Record<string, (a?: unknown) => string> & { version: string };
@@ -64,9 +63,9 @@ describe("page agent v4", () => {
     expect(/[\uFFFE\uFFFF]/.test(SRC)).toBe(false);
   });
 
-  it("is version 6", () => {
-    expect(install("<p>x</p>")).toBe("7");
-    expect(agent().version).toBe("7");
+  it("is version 8", () => {
+    expect(install("<p>x</p>")).toBe("8");
+    expect(agent().version).toBe("8");
   });
 
   it("snapshot filter=interactive keeps only lines with a ref; depth drops what is nested deeper", () => {
@@ -279,7 +278,7 @@ describe("page agent v4", () => {
     );
   });
 
-  it("groupList and moreTabs: the one shape every backend answers with", () => {
+  it("groupList: the one shape every backend answers with", () => {
     expect(
       groupList(
         [
@@ -298,8 +297,6 @@ describe("page agent v4", () => {
       { name: "Vixi", color: "red", tabs: ["1", "2"] },
       { name: "Shop", color: "blue", tabs: ["4"] },
     ]);
-    expect(moreTabs(["4", 5, "x", 3, "3"], 3)).toEqual([4, 5]);
-    expect(moreTabs(undefined, 3)).toEqual([]);
   });
 
   it("find query ranks elements by name, role, placeholder and id; all words must match first", () => {
@@ -465,31 +462,6 @@ describe("helpers behind the new tool arguments", () => {
     expect(
       log.consoleQuery({ pattern: /fail|deprecat/i, level: "error" }).entries.map((e) => e.id),
     ).toEqual([2]);
-  });
-
-  it("the recorder keeps the first and last frames, marks clicks, and reports status", async () => {
-    let n = 0;
-    recorder.capture = async () => ({
-      data: `jpeg${n++}`,
-      width: 640,
-      height: 400,
-      vw: 1280,
-      vh: 800,
-    });
-    await recorder.start(7, { max: 3 });
-    recorder.noteClick(7, 100.4, 50.6);
-    await recorder.snap(7, "browser.click");
-    await recorder.snap(7, "browser.type");
-    await recorder.snap(7, "browser.scroll");
-    expect(recorder.status(7)).toMatchObject({ recording: true, frames: 3, max: 3 });
-    expect(recorder.frame(7, 0).tool).toBe("start");
-    expect(recorder.frame(7, 2).tool).toBe("scroll");
-    expect(recorder.frame(7, 1).click).toBeUndefined(); // the click frame (index 1) was the middle one dropped when full
-    expect(recorder.stop(7)).toBe(3);
-    expect(recorder.active(7)).toBe(false);
-    expect(() => recorder.frame(7, 9)).toThrow(/no frame/);
-    recorder.clear(7);
-    expect(recorder.status(7)).toEqual({ recording: false, frames: 0 });
   });
 });
 

@@ -42,7 +42,7 @@ describe("a real browser", () => {
     await ok("chrome_act", { kind: "type", ref: ref("textbox \"Name\""), text: "Ada" });
     await ok("chrome_act", { kind: "click", ref: ref("button \"Greet\"") });
     await ok("chrome_wait", { text: "Hello, Ada" });
-    expect(textOf(await ok("chrome_wait", { network_idle: true, timeout_ms: 5000 }))).toMatch(/"found": true/);
+    expect(textOf(await ok("chrome_wait", { network_idle: true, timeout_ms: 5000 }))).toMatch(/"found":true/);
     // It opened in the user's window, and acting on it never selected it on their screen.
     const placed = await vixi.worker.evaluate(async (id) => {
       const t = await chrome.tabs.get(Number(id));
@@ -115,9 +115,11 @@ describe("a real browser", () => {
     await until(async () => sizes.size > 0);
     for (const shot of [{}, { highRes: true }, {}]) {
       const res = await ok("chrome_screenshot", { tab, ...shot });
-      // In CSS pixels, so a point read off the picture is a point to click.
+      // Pixels divided by scale are CSS pixels, so a point read off the picture is a point to click.
       const meta = JSON.parse((res.content as Array<{ type: string; text?: string }>).find((c) => c.type === "text")!.text!);
-      expect({ w: meta.width, h: meta.height }).toEqual(meta.viewport);
+      const k = meta.scale ?? 1;
+      expect(k).toBe("highRes" in shot ? 2 : 1);
+      expect({ w: meta.width / k, h: meta.height / k }).toEqual(meta.viewport);
     }
     await new Promise((r) => setTimeout(r, 300));
     await watcher.send("Page.stopScreencast");

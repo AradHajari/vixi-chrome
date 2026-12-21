@@ -146,6 +146,7 @@ export async function snapshotWithFrames(
   const frames = await listFrames(tabId);
   const topInfo = frames.find((f) => f.top) ?? frames.find((f) => f.frameId === 0);
   if (!topInfo) return { snapshot: top.snapshot, truncated: top.truncated, frames: 0 };
+  const linked = [...links(frames).values()];
   let budget = maxChars - top.snapshot.length;
   let used = 0;
   let truncated = top.truncated;
@@ -160,7 +161,7 @@ export async function snapshotWithFrames(
       }
       const child = owner.children.find((c) => c.ref === m[2]);
       const link = child
-        ? [...links(frames).values()].find(
+        ? linked.find(
             (l) => l.parent.frameId === owner.frameId && l.child.ref === child.ref,
           )
         : undefined;
@@ -228,8 +229,9 @@ export async function textWithFrames(
   const parts: string[] = [];
   let used = 0;
   const share = Math.max(1500, Math.min(12_000, Math.floor(maxChars * 0.3)));
+  const linked = links(frames);
   for (const f of subs) {
-    const link = links(frames).get(f.frameId);
+    const link = linked.get(f.frameId);
     if (!link || link.child.hidden || link.child.width * link.child.height < 400) continue;
     if (used >= share) break;
     try {

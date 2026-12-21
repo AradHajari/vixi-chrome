@@ -59,16 +59,23 @@ export function host(url: string | null | undefined): string {
   }
 }
 
-/** Calls `render` with the current status and again whenever it changes. */
+/** Calls `render` with the current status and again whenever it changes (each change arrives by message and by storage). */
 export function watchStatus(render: (s: Status) => void) {
+  let last = "";
+  const changed = (s: Status) => {
+    const key = JSON.stringify(s);
+    if (key === last) return;
+    last = key;
+    render(s);
+  };
   chrome.runtime.onMessage.addListener((m: { type?: string; status?: Status }) => {
-    if (m?.type === "statusChanged" && m.status) render(m.status);
+    if (m?.type === "statusChanged" && m.status) changed(m.status);
   });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "session" && changes[STATUS_KEY]?.newValue)
-      render(changes[STATUS_KEY].newValue as Status);
+      changed(changes[STATUS_KEY].newValue as Status);
   });
-  void send({ type: "status" }).then(render, () => undefined);
+  void send({ type: "status" }).then(changed, () => undefined);
 }
 
 const dot = (tone: Tone) =>
@@ -145,7 +152,19 @@ export function renderHeader(root: HTMLElement, s: Status) {
  * `compact` is the options page: no mascot, and the state badge sits in the row (the popup shows it in its header).
  */
 export function renderStatus(root: HTMLElement, s: Status, opts: { compact?: boolean } = {}) {
+  const prev = latestRendered?.root === root ? latestRendered.status : null;
   latestRendered = { root, status: s, compact: !!opts.compact };
+  // Rebuilding the panel would take the user's focus and half-pressed buttons with it: change only what changed.
+  const typing = root.querySelector("#pair-form")?.contains(document.activeElement);
+  if (prev && typing && sameForm(prev, s)) return;
+  if (prev && root.hasChildNodes() && onlyActivityChanged(prev, s)) {
+    const next = activityRow(s);
+    const cur = root.querySelector("#activity");
+    if (cur && next) cur.replaceWith(next);
+    else if (cur) cur.remove();
+    else if (next) root.querySelector(".group > .group-row")?.after(next);
+    return;
+  }
   const busy = (btn: HTMLButtonElement, fn: () => Promise<unknown>) => async () => {
     btn.disabled = true;
     try {
@@ -245,18 +264,7 @@ export function renderStatus(root: HTMLElement, s: Status, opts: { compact?: boo
               )
             : null,
         ),
-        s.activity
-          ? row(
-              "cursor",
-              [
-                "Vixi is using ",
-                h("strong", {}, s.activity.tabTitle || s.activity.tool.replace(/^browser\./, "")),
-              ],
-              null,
-              h("span", { class: "spinner", role: "img", "aria-label": "Working" }),
-              { id: "activity" },
-            )
-          : null,
+        activityRow(s),
         h(
           "div",
           { class: "group-row" },
@@ -281,22 +289,30 @@ export function renderStatus(root: HTMLElement, s: Status, opts: { compact?: boo
       nodes.push(
         h("p", { class: v.state === "offline" ? "notice" : "caption", id: "next-step" }, v.next),
       );
-    // The popup: the one primary action takes its own line, the rest are small capsules under it (Disconnect apart, at the end).
+    // Small capsules in one row, Disconnect apart at the end.
     const sm = opts.compact ? "" : " btn-sm";
     const disc = h(
       "button",
       { class: `btn btn-danger-outline${sm}`, id: "disconnect", type: "button" },
       "Disconnect",
     );
+    // Two clicks instead of confirm(), which can close a toolbar popup.
+    let armed: ReturnType<typeof setTimeout> | undefined;
     disc.addEventListener(
       "click",
       busy(disc, async () => {
-        if (
-          confirm(
-            "Disconnect this browser from Vixi? You need a new pairing code to connect it again.",
-          )
-        )
+        if (armed) {
+          clearTimeout(armed);
           await send({ type: "disconnect" });
+          return;
+        }
+        disc.textContent = "Click again to disconnect";
+        disc.title = "You need a new pairing code to connect this browser again.";
+        armed = setTimeout(() => {
+          armed = undefined;
+          disc.textContent = "Disconnect";
+          disc.removeAttribute("title");
+        }, 4000);
       }),
     );
     // Offline: retries run by themselves with a growing pause; "Reconnect" tries right now.
@@ -312,16 +328,6 @@ export function renderStatus(root: HTMLElement, s: Status, opts: { compact?: boo
       "click",
       busy(again, () => send({ type: "reconnect" })),
     );
-    const appUrl = s.server;
-    const open =
-      appUrl && !opts.compact
-        ? h(
-            "button",
-            { class: "btn btn-primary grow", id: "open-app", type: "button" },
-            "Open Vixi",
-          )
-        : null;
-    open?.addEventListener("click", () => void chrome.tabs.create({ url: appUrl! }));
     // "Test connection": is the line to Vixi alive right now? (it reconnects first when it is not)
     const test =
       !opts.compact && !s.paused
@@ -338,10 +344,34 @@ export function renderStatus(root: HTMLElement, s: Status, opts: { compact?: boo
       "click",
       busy(test, () => send({ type: "testConnection" })),
     );
-    nodes.push(h("div", { class: "row actions" }, open ?? null, again, test, disc));
+    nodes.push(h("div", { class: "row actions" }, again, test, disc));
   }
   root.replaceChildren(...nodes);
 }
+
+/** "Vixi is using <tab>": the one row that changes on every tool call. */
+function activityRow(s: Status): HTMLElement | null {
+  if (!s.activity) return null;
+  return row(
+    "cursor",
+    [
+      "Vixi is using ",
+      h("strong", {}, s.activity.tabTitle || s.activity.tool.replace(/^browser\./, "")),
+    ],
+    null,
+    h("span", { class: "spinner", role: "img", "aria-label": "Working" }),
+    { id: "activity" },
+  );
+}
+
+const onlyActivityChanged = (a: Status, b: Status) =>
+  a.phase === "online" &&
+  b.phase === "online" &&
+  JSON.stringify({ ...a, activity: null }) === JSON.stringify({ ...b, activity: null });
+
+/** The same pairing form would be drawn again: nothing the user could act on changed. */
+const sameForm = (a: Status, b: Status) =>
+  a.phase === b.phase && a.error === b.error && a.offer?.code === b.offer?.code;
 
 type Busy = (btn: HTMLButtonElement, fn: () => Promise<unknown>) => () => Promise<void>;
 

@@ -58,10 +58,10 @@ describe("page agent", () => {
   });
 
   it("installs once and is idempotent (keeps refs)", () => {
-    expect(install("<button>One</button>")).toBe("7");
+    expect(install("<button>One</button>")).toBe("8");
     const a = agent();
     const s1 = call("snapshot").snapshot as string;
-    expect((0, eval)(SRC)).toBe("7");
+    expect((0, eval)(SRC)).toBe("8");
     expect(agent()).toBe(a);
     expect(call("snapshot").snapshot).toBe(s1);
   });
@@ -534,6 +534,60 @@ describe("page agent", () => {
       call("upload", { selector: "#drop", files: [{ name: "z.txt", data_b64: b64("z") }] }),
     ).toMatchObject({ via: "drop" });
     expect(dropped).toBe(1);
+  });
+
+  it("hides secrets in outer_html: labelled fields, cc- sections, data-token attributes and csrf meta", () => {
+    install(`
+      <form id="f">
+        <label for="c">Card number</label><input id="c" value="4111111111111111">
+        <input aria-label="One-time code" value="654321">
+        <input placeholder="API key" value="sk-abc">
+        <input autocomplete="section-pay cc-number" value="5555444433332222">
+        <input aria-label="Author" placeholder="Passport holder" value="Ada">
+        <div data-token="tok-SECRET" data-api-key="key-SECRET" data-step="2"></div>
+      </form>`);
+    const meta = document.createElement("meta");
+    meta.name = "csrf-token";
+    meta.content = "csrf-SECRET";
+    document.head.appendChild(meta);
+    const html = call("dom", { selector: "#f", mode: "outer_html" }).html as string;
+    for (const secret of ["4111111111111111", "654321", "sk-abc", "5555444433332222", "SECRET"])
+      expect(html).not.toContain(secret);
+    expect(html).toContain('value="Ada"');
+    expect(html).toContain('data-step="2"');
+    expect(call("snapshot").snapshot).not.toMatch(/4111|654321|sk-abc/);
+    expect(JSON.stringify(call("dom", { mode: "source", max_chars: 200000 }))).not.toContain("csrf-SECRET");
+    meta.remove();
+  });
+
+  it("clips a long link at a parameter boundary, never inside a token, and counts iframes it shows", () => {
+    install(
+      `<a href="/dl?file=a.pdf&blob=${"x".repeat(300)}">Download</a><iframe src="https://child.example/x"></iframe>`,
+    );
+    const r = call("snapshot");
+    expect(r.snapshot).toContain("-> /dl?file=a.pdf…");
+    expect(r.snapshot).not.toContain("xxx");
+    expect(r.iframes).toBe(1);
+  });
+
+  it("frames answers a key only to its own parent window", () => {
+    install("<p>x</p>");
+    const got: unknown[] = [];
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { __vixi: 1, t: "ping", nonce: "n" },
+        source: { postMessage: (m: unknown) => got.push(m) } as unknown as Window,
+      }),
+    );
+    expect(got).toEqual([]);
+  });
+
+  it("frees an uploaded file's chunks when the upload fails", () => {
+    install('<input id="f" type="file">');
+    const b64 = Buffer.from("abc").toString("base64");
+    call("put_file", { id: "u9", name: "a.bin", index: 0, total: 1, data_b64: b64 });
+    expect(call("upload", { selector: "#missing", files: [{ id: "u9" }] }).error.code).toBe("no_element");
+    expect(call("upload", { selector: "#f", files: [{ id: "u9" }] }).error.code).toBe("invalid");
   });
 
   it("activity reports trusted user input outside busy windows only", () => {

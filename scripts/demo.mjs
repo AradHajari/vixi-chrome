@@ -1,0 +1,188 @@
+#!/usr/bin/env node
+// Records a demo of Vixi for Chrome: a clean, headless Chromium with the extension, paired to a running vixi-chrome
+// server as its own browser ("Vixi Demo"), so an agent can drive it without touching anyone's real browser. Every tab is
+// recorded from what Chrome draws (DevTools screencast, so the agent cursor and indicator are in the picture) and
+// written when the script stops (Ctrl+C, or `touch <out>/stop`): one MP4 per tab, and a timelapse that follows the
+// agent from tab to tab (whichever tab last changed), with waits (the model thinking) cut short and the rest sped up.
+//
+//   node scripts/demo.mjs --server http://127.0.0.1:19989 --code ABCD-1234 [--out demo-out] [--label "Vixi Demo"]
+//                         [--speed 3] [--max-gap 0.4] [--gif] [--title "What the agent was asked"]
+//
+// The code comes from chrome_connect on that server. Needs ffmpeg on PATH. Agents target the demo browser with
+// deviceId: "<label>" on every call (or make it the default with chrome_set_default while recording).
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { chromium } from "playwright";
+
+const { values: opt } = parseArgs({
+  options: {
+    server: { type: "string" },
+    code: { type: "string" },
+    out: { type: "string", default: "demo-out" },
+    label: { type: "string", default: "Vixi Demo" },
+    width: { type: "string", default: "1440" },
+    height: { type: "string", default: "900" },
+    fps: { type: "string", default: "30" },
+    speed: { type: "string", default: "3" },
+    "max-gap": { type: "string", default: "0.4" },
+    gif: { type: "boolean", default: false },
+    title: { type: "string" },
+  },
+});
+if (!opt.server || !opt.code) {
+  console.error("usage: node scripts/demo.mjs --server <url> --code <pairing code> [--out dir] [--label name]");
+  process.exit(2);
+}
+const root = fileURLToPath(new URL("..", import.meta.url));
+const out = resolve(opt.out);
+const viewport = { width: Number(opt.width), height: Number(opt.height) };
+const fps = Number(opt.fps);
+const speed = Number(opt.speed);
+const maxGap = Number(opt["max-gap"]);
+mkdirSync(out, { recursive: true });
+rmSync(join(out, "stop"), { force: true });
+
+const work = mkdtempSync(join(tmpdir(), "vixi-demo-"));
+const dist = join(work, "dist");
+execFileSync(process.execPath, [join(root, "scripts/build.mjs"), `--outdir=${dist}`], { stdio: "ignore" });
+const ctx = await chromium.launchPersistentContext(join(work, "profile"), {
+  channel: "chromium",
+  headless: true,
+  viewport,
+  deviceScaleFactor: 1,
+  args: [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`],
+});
+const worker = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent("serviceworker"));
+const extOrigin = `chrome-extension://${new URL(worker.url()).host}`;
+
+// ------------------------------------------------------------------ recording: every tab, from what Chrome draws
+const recordings = [];
+async function record(page) {
+  const frames = join(work, `tab-${recordings.length}`);
+  mkdirSync(frames);
+  const rec = { page, frames, shots: [], url: "" };
+  recordings.push(rec);
+  const cdp = await ctx.newCDPSession(page).catch(() => null);
+  if (!cdp) return;
+  cdp.on("Page.screencastFrame", (f) => {
+    const file = join(frames, `${String(rec.shots.length).padStart(6, "0")}.jpg`);
+    writeFileSync(file, Buffer.from(f.data, "base64"));
+    rec.shots.push({ file, t: f.metadata.timestamp ?? Date.now() / 1000 });
+    rec.url = page.url();
+    void cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => undefined);
+  });
+  await cdp
+    .send("Page.startScreencast", { format: "jpeg", quality: 90, maxWidth: viewport.width, maxHeight: viewport.height })
+    .catch(() => undefined);
+}
+ctx.on("page", (p) => void record(p));
+for (const p of ctx.pages()) void record(p);
+
+// ------------------------------------------------------------------ pairing, under its own name
+const setup = await ctx.newPage();
+await setup.goto(`${extOrigin}/popup.html`);
+await setup.evaluate(async (label) => {
+  await chrome.storage.local.set({ settings: { deviceName: label } });
+  await chrome.runtime.sendMessage({ type: "settingsChanged" });
+}, opt.label);
+const status = await setup.evaluate(
+  ([server, code]) => chrome.runtime.sendMessage({ type: "pair", server, code }),
+  [opt.server, opt.code],
+);
+await setup.close();
+if (status?.error) {
+  console.error(`pairing failed: ${status.error}`);
+  await ctx.close();
+  process.exit(1);
+}
+console.log(`paired as "${opt.label}"; recording to ${out} (Ctrl+C or touch ${join(out, "stop")} to finish)`);
+
+// ------------------------------------------------------------------ stop and encode
+let stopping = false;
+async function stop() {
+  if (stopping) return;
+  stopping = true;
+  await new Promise((r) => setTimeout(r, 500)); // the last frames
+  const card = opt.title ? await titleCard(opt.title).catch(() => null) : null;
+  await ctx.close().catch(() => undefined);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const shown = recordings.filter((rec) => rec.shots.length >= 2 && !/^chrome-extension:|^about:blank/.test(rec.url));
+  for (const rec of shown) {
+    // Frames come when the page changes: each one lasts until the next (the last one, a second).
+    const clip = rec.shots.map((s, k) => ({ file: s.file, d: (rec.shots[k + 1]?.t ?? s.t + 1) - s.t }));
+    encode(clip, join(out, `${stamp}-${recordings.indexOf(rec)}-${hostOf(rec.url)}.mp4`));
+  }
+  // The timelapse: every tab's frames in time order, so the picture follows whichever tab the agent is working in.
+  const all = shown.flatMap((rec) => rec.shots).sort((a, b) => a.t - b.t);
+  if (all.length >= 2) {
+    const clip = all.map((s, k) => ({ file: s.file, d: Math.min(maxGap, (all[k + 1]?.t ?? s.t + 2) - s.t) / speed }));
+    if (card) clip.unshift({ file: card, d: 3 });
+    const file = join(out, `${stamp}-timelapse.mp4`);
+    if (encode(clip, file) && opt.gif) {
+      const gif = file.replace(/\.mp4$/, ".gif");
+      const r = spawnSync(
+        "ffmpeg",
+        [
+          "-loglevel", "error", "-y", "-i", file, "-filter_complex",
+          "fps=12,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4",
+          gif,
+        ],
+        { stdio: "inherit" },
+      );
+      if (r.status === 0) console.log(`wrote ${gif}`);
+    }
+  }
+  rmSync(work, { recursive: true, force: true });
+  process.exit(0);
+}
+// An opening card for the timelapse: what the agent was asked, drawn at the recording's size.
+async function titleCard(text) {
+  const page = await ctx.newPage();
+  const esc = (t) => t.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+  await page.setContent(`<body style="margin:0;height:100vh;display:grid;place-items:center;background:#0f1115;
+    color:#f4f4f5;font:500 20px/1.5 -apple-system,system-ui,sans-serif"><div style="max-width:880px;padding:0 48px">
+    <div style="display:flex;align-items:center;gap:10px;color:#f87171;font-weight:600;letter-spacing:.02em">
+    <span style="width:12px;height:12px;border-radius:50%;background:#ef4444"></span>Vixi for Chrome</div>
+    <div style="margin-top:18px;font-size:34px;line-height:1.3;font-weight:600">${esc(text)}</div>
+    <div style="margin-top:22px;color:#a1a1aa">Recorded in background tabs · ${speed}× timelapse</div></div></body>`);
+  const file = join(work, "title.jpg");
+  await page.screenshot({ path: file, type: "jpeg", quality: 95 });
+  await page.close();
+  return file;
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).hostname.replace(/[^a-z0-9.-]/gi, "") || "tab";
+  } catch {
+    return "tab";
+  }
+}
+
+function encode(clip, file) {
+  const listFile = `${file}.txt`;
+  const lines = clip.map((c) => `file '${c.file}'\nduration ${Math.max(0.001, c.d).toFixed(4)}`);
+  writeFileSync(listFile, `${lines.join("\n")}\nfile '${clip.at(-1).file}'\n`);
+  const r = spawnSync(
+    "ffmpeg",
+    [
+      "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", listFile,
+      "-vf", `fps=${fps},scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p`,
+      "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-movflags", "+faststart", file,
+    ],
+    { stdio: "inherit" },
+  );
+  rmSync(listFile, { force: true });
+  if (r.status === 0) console.log(`wrote ${file}`);
+  return r.status === 0;
+}
+
+process.on("SIGINT", () => void stop());
+process.on("SIGTERM", () => void stop());
+setInterval(() => {
+  if (existsSync(join(out, "stop"))) void stop();
+}, 500);

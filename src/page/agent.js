@@ -61,7 +61,7 @@
  */
 (function () {
   "use strict";
-  var VERSION = "7";
+  var VERSION = "8";
   var root = typeof window !== "undefined" ? window : globalThis;
   if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
@@ -146,6 +146,15 @@
   function clip(s, n) {
     s = squash(s);
     return s.length > n ? s.slice(0, n - 1) + "…" : s;
+  }
+
+  /** A URL clipped at a parameter boundary: a cut never leaves part of a token for the redactor to miss. */
+  function clipUrl(s, n) {
+    s = squash(s);
+    if (s.length <= n) return s;
+    var head = s.slice(0, n - 1);
+    var cut = Math.max(head.lastIndexOf("&"), head.lastIndexOf("?"), head.lastIndexOf("#"));
+    return (/[?#]/.test(head) && cut > 0 ? head.slice(0, cut) : head) + "…";
   }
 
   function q(s) {
@@ -552,7 +561,7 @@
     if (role === "link") {
       name = contentName(el);
       var href = el.getAttribute("href") || "";
-      if (href && !/^javascript:/i.test(href)) bits.push("-> " + clip(href, 200));
+      if (href && !/^javascript:/i.test(href)) bits.push("-> " + clipUrl(href, 200));
     } else if (t === "input" || t === "textarea" || t === "select") {
       name = controlLabel(el);
       var ty = t === "input" ? (el.getAttribute("type") || "text").toLowerCase() : t;
@@ -618,6 +627,7 @@
   // ------------------------------------------------------------------ snapshot
   function Snap(maxChars) {
     this.lines = [];
+    this.iframes = 0;
     this.len = 0;
     this.max = maxChars;
     this.full = false;
@@ -826,12 +836,13 @@
         var alt = n.getAttribute("aria-label") || n.getAttribute("alt") || "";
         if (squash(alt)) snap.push(depth, "- img " + q(clip(alt, 120)));
       } else if (c.kind === "frame") {
+        snap.iframes++;
         var src = n.getAttribute("src") || "";
         snap.push(
           depth,
           "- iframe" +
             (n.getAttribute("title") ? " " + q(clip(n.getAttribute("title"), 80)) : "") +
-            (src ? " src=" + clip(src, 160) : "") +
+            (src ? " src=" + clipUrl(src, 160) : "") +
             " [ref=" +
             refOf(n) +
             "] (contents not included)",
@@ -932,11 +943,18 @@
       title: document.title,
       snapshot: s,
       truncated: snap.full,
-      iframes: deepAll("iframe,frame").length,
+      iframes: snap.iframes,
     };
   }
 
   // ------------------------------------------------------------------ text
+  /** Whether to read iframes too: the light DOM answers without scanning every node for shadow roots. */
+  function frameCount() {
+    var n =
+      document.getElementsByTagName("iframe").length + document.getElementsByTagName("frame").length;
+    return n || deepAll("iframe,frame").length;
+  }
+
   function pageText() {
     var b = document.body;
     if (!b) return document.documentElement ? document.documentElement.textContent || "" : "";
@@ -1021,7 +1039,7 @@
       text: truncated ? t.slice(0, max) : t,
       truncated: truncated,
       total_chars: total,
-      iframes: deepAll("iframe,frame").length,
+      iframes: frameCount(),
     };
     if (truncated) r.next_offset = off + max;
     if (a.main) r.main = mainTag || "page";
@@ -1146,6 +1164,9 @@
     if (ty === "password" || /current-password|new-password/.test(ac)) return "password";
     var nm = (el.getAttribute("name") || "") + " " + (el.getAttribute("id") || "");
     if (ty === "hidden" || /(^|\s)cc-|one-time-code/.test(ac) || SECRET_KEY.test(nm)) return "hidden";
+    // React, Stripe and 2FA fields often have only a label, an aria-label or a placeholder.
+    if (SECRET_LABEL.test(controlLabel(el) + " " + (el.getAttribute("placeholder") || "")))
+      return "hidden";
     return "";
   }
 
@@ -1750,30 +1771,35 @@
 
   var SECRET_KEY =
     /pass(word|wd|code)?|secret|token|auth|session|jwt|credential|api[-_]?key|private|otp|cvv|cvc|card|ssn|bearer|csrf|xsrf|signature|cookie/i;
+  /** SECRET_KEY for visible prose (labels, placeholders): whole words, so "Author" or "Passport" stay readable. */
+  var SECRET_LABEL =
+    /\b(password|passcode|cvv|cvc|security code|card number|credit card|one[- ]time|verification code|2fa|otp|(api|access|auth|secret|private)[ _-]?(key|token)|ssn|social security)\b/i;
+  // Attributes such as data-token="…" or data-api-key="…", as serialised (always double-quoted).
+  var SECRET_ATTR =
+    /(\s[\w:.-]*(?:secret|token|passw(?:or)?d|session|jwt|credential|api[-_]?key|csrf|xsrf|signature)[\w:.-]*=")[^"]*"/gi;
 
   /** Serialises an element for the model with secret-bearing values hidden. */
   function safeHtml(el, inner) {
     var clone = el.cloneNode(true);
-    var nodes = clone.querySelectorAll ? clone.querySelectorAll("input,textarea") : [];
-    var all = [clone].concat(Array.prototype.slice.call(nodes));
-    all.forEach(function (n) {
-      if (!n.getAttribute) return;
+    var srcs = el.querySelectorAll ? el.querySelectorAll("input,textarea,meta") : [];
+    var nodes = clone.querySelectorAll ? clone.querySelectorAll("input,textarea,meta") : [];
+    for (var i = -1; i < nodes.length; i++) {
+      // The original element answers secretKind (its labels live in the page, not in the detached clone).
+      var src = i < 0 ? el : srcs[i];
+      var n = i < 0 ? clone : nodes[i];
+      if (!n.getAttribute) continue;
       var t = tagOf(n);
-      if (t !== "input" && t !== "textarea") return;
-      var ty = (n.getAttribute("type") || "text").toLowerCase();
-      var ac = (n.getAttribute("autocomplete") || "").toLowerCase();
-      var nm = (n.getAttribute("name") || "") + " " + (n.getAttribute("id") || "");
-      if (
-        ty === "password" ||
-        ty === "hidden" ||
-        /^cc-|one-time-code|current-password|new-password/.test(ac) ||
-        SECRET_KEY.test(nm)
-      ) {
+      if (t === "meta") {
+        // <meta name="csrf-token" content="…">
+        var mn = n.getAttribute("name") || "";
+        if (/csrf|xsrf|token|secret|api[-_]?key/i.test(mn) && n.hasAttribute("content"))
+          n.setAttribute("content", "[hidden]");
+      } else if (secretKind(src)) {
         if (n.hasAttribute("value")) n.setAttribute("value", "[hidden]");
         if (t === "textarea") n.textContent = "[hidden]";
       }
-    });
-    return inner ? clone.innerHTML : clone.outerHTML;
+    }
+    return (inner ? clone.innerHTML : clone.outerHTML).replace(SECRET_ATTR, '$1[hidden]"');
   }
 
   // ------------------------------------------------------------------ v2: dom
@@ -3058,6 +3084,17 @@
   }
 
   function upload(a) {
+    try {
+      return uploadFiles(a);
+    } finally {
+      // Chunks of a failed upload would otherwise stay in memory for the life of the page.
+      (Array.isArray(a.files) ? a.files : []).forEach(function (f) {
+        if (f && f.id) delete uploads[f.id];
+      });
+    }
+  }
+
+  function uploadFiles(a) {
     var el;
     if (a.ref == null && !a.selector && typeof a.x === "number" && typeof a.y === "number") {
       el = deepElementFromPoint(a.x, a.y); // v4: a drop target by coordinates
@@ -3114,7 +3151,8 @@
   function onMessage(ev) {
     var d = ev && ev.data;
     if (!d || typeof d !== "object" || d.__vixi !== 1) return;
-    if (d.t === "ping" && ev.source && ev.source !== root) {
+    // Only the embedding page's agent asks: any other window (a sibling or nested frame) gets no key to replay.
+    if (d.t === "ping" && ev.source && ev.source === root.parent && root.parent !== root) {
       try {
         ev.source.postMessage({ __vixi: 1, t: "pong", nonce: d.nonce, key: FRAME_KEY }, "*");
       } catch (e) {

@@ -200,22 +200,35 @@ const AGENT_TABS = "agentTabs";
 const CURRENT_TAB = "currentTab";
 
 export class AgentTabs {
+  private writes: Promise<unknown> = Promise.resolve();
+
   constructor(private session: KV) {}
 
   async ids(): Promise<Set<number>> {
     return new Set((await this.session.get<number[]>(AGENT_TABS)) ?? []);
   }
 
-  async add(tabId: number) {
-    const s = await this.ids();
-    s.add(tabId);
-    await this.session.set(AGENT_TABS, [...s]);
+  /** Read-modify-writes one after another: two tabs opened at once must both be kept. */
+  private serial(fn: () => Promise<void>): Promise<void> {
+    const p = this.writes.then(fn);
+    this.writes = p.catch(() => undefined);
+    return p;
   }
 
-  async remove(tabId: number) {
-    const s = await this.ids();
-    if (s.delete(tabId)) await this.session.set(AGENT_TABS, [...s]);
-    if ((await this.current()) === tabId) await this.session.remove(CURRENT_TAB);
+  add(tabId: number) {
+    return this.serial(async () => {
+      const s = await this.ids();
+      s.add(tabId);
+      await this.session.set(AGENT_TABS, [...s]);
+    });
+  }
+
+  remove(tabId: number) {
+    return this.serial(async () => {
+      const s = await this.ids();
+      if (s.delete(tabId)) await this.session.set(AGENT_TABS, [...s]);
+      if ((await this.current()) === tabId) await this.session.remove(CURRENT_TAB);
+    });
   }
 
   /** The tab tools use when none is named (kept in session storage: the worker restarts often). */

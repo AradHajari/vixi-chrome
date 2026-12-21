@@ -47,8 +47,6 @@ export interface DispatcherOptions {
   defaultTimeoutS?: number;
   maxTimeoutS?: number;
   policy?: () => Record<string, unknown>;
-  /** Extra JSON-RPC methods (stream.*); a ToolError becomes a -32000 error with its code in the message. */
-  methods?: Record<string, (params: Json) => unknown>;
 }
 
 const INVALID_REQUEST = -32600;
@@ -137,16 +135,8 @@ export class Dispatcher {
         return this.o.registerParams();
       case "node.ping":
         return { ok: true };
-      default: {
-        const extra = this.o.methods?.[method];
-        if (!extra) throw new RpcError(METHOD_NOT_FOUND, `method not found: ${method}`);
-        try {
-          return await extra(p);
-        } catch (e) {
-          if (e instanceof ToolError) throw new RpcError(-32000, `${e.code}: ${e.message}`);
-          throw e;
-        }
-      }
+      default:
+        throw new RpcError(METHOD_NOT_FOUND, `method not found: ${method}`);
     }
   }
 

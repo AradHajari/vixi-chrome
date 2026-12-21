@@ -46,11 +46,6 @@ export interface NodeDeps {
   tabTitle?: (tab: unknown) => Promise<string | null>;
   /** Sends the current tab list (`tabs.update`); called on every (re)registration. */
   onRegistered?: () => void;
-  /** Extra JSON-RPC methods served over the socket (stream.*). */
-  methods?: Record<string, (params: Record<string, unknown>) => unknown>;
-  /** The socket closed or was dropped on purpose (live streams end), or the user paused Vixi. */
-  onSocketClosed?: () => void;
-  onPaused?: () => void;
   version: string;
   userAgent: string;
   browser: string;
@@ -102,7 +97,6 @@ export class BrowserNode {
       isPaused: () => this.settingsCache.paused,
       onActivity: (a) => void this.onActivity(a),
       maxTimeoutS: 960, // browser.handoff waits up to 15 minutes for the user
-      methods: d.methods,
     });
   }
 
@@ -137,17 +131,19 @@ export class BrowserNode {
       deviceName: this.settingsCache.deviceName,
     };
     const s = this.status;
-    this.d.setBadge(
-      s.phase !== "online"
-        ? s.phase === "connecting" || s.phase === "offline"
-          ? "reconnecting"
-          : "off"
-        : s.paused
-          ? "paused"
-          : s.activity
-            ? "busy"
-            : "online",
-    );
+    // Pairing keeps the badge it had: a re-pair from a working connection must not release the agent's tabs.
+    if (s.phase !== "pairing")
+      this.d.setBadge(
+        s.phase !== "online"
+          ? s.phase === "connecting" || s.phase === "offline"
+            ? "reconnecting"
+            : "off"
+          : s.paused
+            ? "paused"
+            : s.activity
+              ? "busy"
+              : "online",
+      );
     await this.d.session.set(STATUS_KEY, s).catch(() => undefined);
     this.d.broadcast?.(s);
   }
@@ -272,7 +268,15 @@ export class BrowserNode {
     error: string,
     reason: Status["reason"] = null,
   ): Promise<Status> {
-    await this.setStatus({ phase: "unpaired", server, error, reason });
+    // A failed re-pair leaves the pairing that still works (and its connection) as it was.
+    const phase = !this.paired
+      ? "unpaired"
+      : this.conn?.isOpen
+        ? "online"
+        : this.conn
+          ? "connecting"
+          : "offline";
+    await this.setStatus({ phase, server: this.paired?.server ?? server, error, reason });
     return this.status;
   }
 
@@ -398,7 +402,6 @@ export class BrowserNode {
   ) {
     if (this.conn !== conn) return;
     this.conn = null;
-    this.d.onSocketClosed?.();
     // A server that never proved the pinned identity cannot unpair us by closing with a "revoked" code.
     if (CLOSE_REVOKED.has(info.code) && conn.verified) return this.onRevoked();
     if (!this.paired) return; // disconnected on purpose
@@ -465,7 +468,6 @@ export class BrowserNode {
     const c = this.conn;
     this.conn = null;
     c?.close(1000, "forget");
-    if (c) this.d.onSocketClosed?.();
     this.dispatcher.cancelRunning("this browser was disconnected from Vixi");
   }
 
@@ -492,7 +494,6 @@ export class BrowserNode {
     const raw = (await this.d.local.get<Partial<Settings>>(SETTINGS_KEY)) ?? {};
     await this.d.local.set(SETTINGS_KEY, { ...raw, paused });
     await this.settings();
-    if (paused) this.d.onPaused?.();
     await this.setStatus({});
     return this.status;
   }

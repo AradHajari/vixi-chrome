@@ -1,9 +1,9 @@
 // Per-tab DevTools logs fed by chrome.debugger events: console, uncaught errors, browser log entries, network
-// requests, JavaScript dialogs and downloads. Pure (no chrome.* calls) so it is unit-tested without a browser.
+// requests and JavaScript dialogs. Pure (no chrome.* calls) so it is unit-tested without a browser.
 // While a tab is in Vixi's session the debugger stays attached, so these fill as the page runs; Runtime.enable also
 // replays the console messages the page logged before we attached.
 
-import { redactUrl } from "../../shared/redact";
+import { redactTokens, redactUrl, redactUrlsInText } from "../../shared/redact";
 import { ToolError } from "../hnp";
 import { isBlockedUrl } from "./policy";
 
@@ -57,19 +57,11 @@ export interface DialogInfo {
   at: number;
 }
 
-export interface DownloadRecord {
-  guid: string;
-  url: string;
-  filename: string;
-  state: "in_progress" | "completed" | "canceled";
-  receivedBytes: number;
-  totalBytes: number;
-  at: number;
-}
-
 const SECRET_HEADER =
-  /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token|x-amz-security-token|x-goog-api-key)$/i;
+  /^(?:authorization|proxy-authorization|cookie|set-cookie)$|(?:^|-)(?:token|secret|api-?key|apikey|password|session|signature|credentials?|authorization)(?:-|$)/i;
 export { redactUrl };
+const SECRET_BODY =
+  /pass(?:word|wd|code)|token|secret|card|\b(?:cvv|cvc|otp|ssn)\b|\bcode=|api[-_]?key|jwt|bearer|saml|assertion|credential/i;
 
 export function redactHeaders(
   h: Record<string, unknown> | undefined,
@@ -77,7 +69,11 @@ export function redactHeaders(
   if (!h) return undefined;
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(h))
-    out[k] = SECRET_HEADER.test(k) ? "[redacted]" : String(v).slice(0, 500);
+    out[k] =
+      SECRET_HEADER.test(k) && !/^access-control-/i.test(k)
+        ? "[redacted]"
+        : // Location and Referer carry OAuth codes and signed links.
+          redactTokens(redactUrlsInText(String(v))).slice(0, 500);
   return out;
 }
 
@@ -150,7 +146,6 @@ export class TabLog {
   requests = new Map<string, RequestRecord>();
   order: string[] = [];
   dialog: DialogInfo | null = null;
-  downloads = new Map<string, DownloadRecord>();
   private seq = 0;
   private reqSeq = 0;
   /** Requests started and not yet finished (network-idle detection). */
@@ -162,10 +157,11 @@ export class TabLog {
   constructor(private now: () => number = Date.now) {}
 
   addConsole(e: Omit<ConsoleEntry, "id" | "at"> & { at?: number }) {
+    const clean = redactTokens(e.text);
     const text =
-      e.text.length > MAX_TEXT
-        ? `${e.text.slice(0, MAX_TEXT)}… (+${e.text.length - MAX_TEXT} chars)`
-        : e.text;
+      clean.length > MAX_TEXT
+        ? `${clean.slice(0, MAX_TEXT)}… (+${clean.length - MAX_TEXT} chars)`
+        : clean;
     this.console.push({ ...e, text, id: ++this.seq, at: e.at ?? this.now() });
     if (this.console.length > MAX_CONSOLE)
       this.console.splice(0, this.console.length - MAX_CONSOLE);
@@ -308,30 +304,6 @@ export class TabLog {
       case "Page.javascriptDialogClosed":
         this.dialog = null;
         break;
-      case "Page.downloadWillBegin":
-        this.downloads.set(String(p.guid), {
-          guid: String(p.guid),
-          url: redactUrl(String(p.url ?? "")),
-          filename: String(p.suggestedFilename ?? ""),
-          state: "in_progress",
-          receivedBytes: 0,
-          totalBytes: 0,
-          at: this.now(),
-        });
-        break;
-      case "Page.downloadProgress": {
-        const d = this.downloads.get(String(p.guid));
-        if (!d) break;
-        d.receivedBytes = Number(p.receivedBytes ?? d.receivedBytes);
-        d.totalBytes = Number(p.totalBytes ?? d.totalBytes);
-        d.state =
-          p.state === "completed"
-            ? "completed"
-            : p.state === "canceled"
-              ? "canceled"
-              : "in_progress";
-        break;
-      }
       case "Page.frameNavigated":
         // A new top-level document: the request list starts over (the console keeps its history across reloads, like DevTools' Preserve log off).
         if (!p.frame?.parentId) this.onNavigated();
@@ -341,7 +313,7 @@ export class TabLog {
   }
 
   private safeBody(s: string): string {
-    return /password|passwd|token|secret|card/i.test(s)
+    return SECRET_BODY.test(s)
       ? "[redacted: body looks like it holds credentials]"
       : s.slice(0, 2000);
   }
@@ -362,7 +334,10 @@ export class TabLog {
   consoleQuery(
     o: { level?: string; since?: number; limit?: number; contains?: string; pattern?: RegExp } = {},
   ) {
-    const levels = o.level && o.level !== "all" ? o.level.split(",").map((s) => s.trim()) : null;
+    const levels =
+      o.level && o.level !== "all"
+        ? o.level.split(",").map((s) => (s.trim() === "warning" ? "warn" : s.trim()))
+        : null;
     const want = (e: ConsoleEntry) => {
       if (o.since != null && e.id <= o.since) return false;
       if (o.contains && !e.text.toLowerCase().includes(o.contains.toLowerCase())) return false;
@@ -417,6 +392,7 @@ export class TabLog {
     return {
       requests: shown.map((r) => ({
         id: r.id,
+        seq: r.seq,
         method: r.method,
         url: redactUrl(r.url),
         status: r.status ?? null,

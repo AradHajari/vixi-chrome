@@ -9,7 +9,6 @@ export type Key =
   | "stopped"
   | "resume"
   | "dismiss"
-  | "emulating"
   | "dialog";
 
 export const STRINGS: Record<string, Record<Key, string>> = {
@@ -22,7 +21,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi stopped",
     resume: "Let Vixi continue",
     dismiss: "Dismiss",
-    emulating: "Emulating {0}",
     dialog: "A page dialog is open",
   },
   fr: {
@@ -34,7 +32,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi s'est arrêté",
     resume: "Laisser Vixi continuer",
     dismiss: "Fermer",
-    emulating: "Émulation : {0}",
     dialog: "Une boîte de dialogue est ouverte",
   },
   es: {
@@ -46,7 +43,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi se detuvo",
     resume: "Dejar que Vixi continúe",
     dismiss: "Descartar",
-    emulating: "Emulando {0}",
     dialog: "Hay un diálogo abierto en la página",
   },
   de: {
@@ -58,7 +54,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi wurde gestoppt",
     resume: "Vixi weitermachen lassen",
     dismiss: "Schließen",
-    emulating: "Emuliert: {0}",
     dialog: "Ein Seitendialog ist geöffnet",
   },
   it: {
@@ -70,7 +65,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi si è fermato",
     resume: "Lascia continuare Vixi",
     dismiss: "Chiudi",
-    emulating: "Emulazione: {0}",
     dialog: "Una finestra di dialogo è aperta",
   },
   "pt-BR": {
@@ -82,7 +76,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "O Vixi parou",
     resume: "Deixar o Vixi continuar",
     dismiss: "Dispensar",
-    emulating: "Emulando {0}",
     dialog: "Há uma caixa de diálogo aberta",
   },
   nl: {
@@ -94,7 +87,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi is gestopt",
     resume: "Vixi laten doorgaan",
     dismiss: "Sluiten",
-    emulating: "Emuleert {0}",
     dialog: "Er is een dialoogvenster open",
   },
   sv: {
@@ -106,7 +98,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi stoppades",
     resume: "Låt Vixi fortsätta",
     dismiss: "Avfärda",
-    emulating: "Emulerar {0}",
     dialog: "En dialogruta är öppen",
   },
   pl: {
@@ -118,7 +109,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi się zatrzymał",
     resume: "Pozwól Vixi kontynuować",
     dismiss: "Zamknij",
-    emulating: "Emulacja: {0}",
     dialog: "Otwarte jest okno dialogowe",
   },
   tr: {
@@ -130,7 +120,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi durdu",
     resume: "Vixi devam etsin",
     dismiss: "Kapat",
-    emulating: "Öykünülen: {0}",
     dialog: "Sayfada bir iletişim kutusu açık",
   },
   ru: {
@@ -142,7 +131,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi остановлен",
     resume: "Разрешить Vixi продолжить",
     dismiss: "Скрыть",
-    emulating: "Эмуляция: {0}",
     dialog: "На странице открыто диалоговое окно",
   },
   uk: {
@@ -154,7 +142,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi зупинено",
     resume: "Дозволити Vixi продовжити",
     dismiss: "Сховати",
-    emulating: "Емуляція: {0}",
     dialog: "На сторінці відкрито діалогове вікно",
   },
   ja: {
@@ -166,7 +153,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi を停止しました",
     resume: "Vixi に続けさせる",
     dismiss: "閉じる",
-    emulating: "{0} をエミュレート中",
     dialog: "ページのダイアログが開いています",
   },
   ko: {
@@ -178,7 +164,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi가 중지됨",
     resume: "Vixi 계속하게 하기",
     dismiss: "닫기",
-    emulating: "{0} 에뮬레이션 중",
     dialog: "페이지 대화상자가 열려 있음",
   },
   "zh-CN": {
@@ -190,7 +175,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi 已停止",
     resume: "让 Vixi 继续",
     dismiss: "关闭",
-    emulating: "正在模拟 {0}",
     dialog: "页面对话框已打开",
   },
   "zh-TW": {
@@ -202,7 +186,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi 已停止",
     resume: "讓 Vixi 繼續",
     dismiss: "關閉",
-    emulating: "正在模擬 {0}",
     dialog: "頁面對話方塊已開啟",
   },
   hi: {
@@ -214,7 +197,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi रुक गया",
     resume: "Vixi को जारी रखने दें",
     dismiss: "बंद करें",
-    emulating: "{0} का अनुकरण",
     dialog: "पेज पर एक डायलॉग खुला है",
   },
   id: {
@@ -226,7 +208,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi dihentikan",
     resume: "Biarkan Vixi melanjutkan",
     dismiss: "Tutup",
-    emulating: "Meniru {0}",
     dialog: "Ada dialog terbuka di halaman",
   },
   vi: {
@@ -238,7 +219,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi đã dừng",
     resume: "Cho Vixi tiếp tục",
     dismiss: "Đóng",
-    emulating: "Đang giả lập {0}",
     dialog: "Hộp thoại của trang đang mở",
   },
   th: {
@@ -250,7 +230,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi หยุดแล้ว",
     resume: "ให้ Vixi ทำต่อ",
     dismiss: "ปิด",
-    emulating: "กำลังจำลอง {0}",
     dialog: "มีกล่องโต้ตอบเปิดอยู่ในหน้า",
   },
   ar: {
@@ -262,7 +241,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "توقف Vixi",
     resume: "دع Vixi يكمل",
     dismiss: "إغلاق",
-    emulating: "محاكاة {0}",
     dialog: "يوجد مربع حوار مفتوح في الصفحة",
   },
   fa: {
@@ -274,7 +252,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi متوقف شد",
     resume: "اجازهٔ ادامه به Vixi",
     dismiss: "بستن",
-    emulating: "شبیه‌سازی {0}",
     dialog: "یک پنجرهٔ گفتگو باز است",
   },
   he: {
@@ -286,7 +263,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi נעצר",
     resume: "תן ל-Vixi להמשיך",
     dismiss: "סגור",
-    emulating: "מדמה {0}",
     dialog: "תיבת דו-שיח פתוחה בעמוד",
   },
 };
@@ -306,6 +282,7 @@ export type CursorKey =
   | "hoverAny"
   | "drag"
   | "dragAny"
+  | "drawing"
   | "press"
   | "pressAny"
   | "open"
@@ -319,7 +296,6 @@ export type CursorKey =
   | "waiting"
   | "viewing"
   | "searching"
-  | "finishing"
   | "working"
   | "stillWorking"
   | "dblclick"
@@ -345,6 +321,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "Hovering",
     drag: "Dragging {0}",
     dragAny: "Dragging",
+    drawing: "Drawing",
     press: "Pressing {0}",
     pressAny: "Pressing a key",
     open: "Opening {0}",
@@ -358,7 +335,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "Waiting for the page",
     viewing: "Viewing the page",
     searching: "Searching the page",
-    finishing: "Finishing a file",
     working: "Working…",
     stillWorking: "Still working…",
     dblclick: "Double-clicking {0}",
@@ -383,6 +359,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "Survol",
     drag: "Glissement de {0}",
     dragAny: "Glissement",
+    drawing: "Dessin",
     press: "Appui sur {0}",
     pressAny: "Appui sur une touche",
     open: "Ouverture de {0}",
@@ -396,7 +373,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "Attente de la page",
     viewing: "Examen de la page",
     searching: "Recherche dans la page",
-    finishing: "Finalisation d'un fichier",
     working: "Travail en cours…",
     stillWorking: "Toujours en cours…",
     dblclick: "Double-clic sur {0}",
@@ -421,6 +397,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "Pasando el cursor",
     drag: "Arrastrando {0}",
     dragAny: "Arrastrando",
+    drawing: "Dibujando",
     press: "Pulsando {0}",
     pressAny: "Pulsando una tecla",
     open: "Abriendo {0}",
@@ -434,7 +411,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "Esperando la página",
     viewing: "Viendo la página",
     searching: "Buscando en la página",
-    finishing: "Terminando un archivo",
     working: "Trabajando…",
     stillWorking: "Sigue trabajando…",
     dblclick: "Haciendo doble clic en {0}",
@@ -459,6 +435,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "Fährt mit der Maus darüber",
     drag: "Zieht {0}",
     dragAny: "Zieht",
+    drawing: "Zeichnet",
     press: "Drückt {0}",
     pressAny: "Drückt eine Taste",
     open: "Öffnet {0}",
@@ -472,7 +449,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "Wartet auf die Seite",
     viewing: "Betrachtet die Seite",
     searching: "Durchsucht die Seite",
-    finishing: "Schließt eine Datei ab",
     working: "Arbeitet…",
     stillWorking: "Arbeitet noch…",
     dblclick: "Doppelklickt auf {0}",
@@ -497,6 +473,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "Passaggio del cursore",
     drag: "Trascinamento di {0}",
     dragAny: "Trascinamento",
+    drawing: "Disegno",
     press: "Pressione di {0}",
     pressAny: "Pressione di un tasto",
     open: "Apertura di {0}",
@@ -510,7 +487,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "In attesa della pagina",
     viewing: "Visualizzazione della pagina",
     searching: "Ricerca nella pagina",
-    finishing: "Completamento di un file",
     working: "Elaborazione…",
     stillWorking: "Ancora in corso…",
     dblclick: "Doppio clic su {0}",
@@ -535,6 +511,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "Passando o mouse",
     drag: "Arrastando {0}",
     dragAny: "Arrastando",
+    drawing: "Desenhando",
     press: "Pressionando {0}",
     pressAny: "Pressionando uma tecla",
     open: "Abrindo {0}",
@@ -548,7 +525,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "Aguardando a página",
     viewing: "Vendo a página",
     searching: "Procurando na página",
-    finishing: "Finalizando um arquivo",
     working: "Trabalhando…",
     stillWorking: "Ainda trabalhando…",
     dblclick: "Dando duplo clique em {0}",
@@ -573,6 +549,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "Beweegt de muis",
     drag: "Sleept {0}",
     dragAny: "Sleept",
+    drawing: "Tekent",
     press: "Drukt op {0}",
     pressAny: "Drukt op een toets",
     open: "Opent {0}",
@@ -586,7 +563,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "Wachten op de pagina",
     viewing: "Bekijkt de pagina",
     searching: "Doorzoekt de pagina",
-    finishing: "Rondt een bestand af",
     working: "Werkt…",
     stillWorking: "Werkt nog…",
     dblclick: "Dubbelklikt op {0}",
@@ -611,6 +587,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "Pekar",
     drag: "Drar {0}",
     dragAny: "Drar",
+    drawing: "Ritar",
     press: "Trycker på {0}",
     pressAny: "Trycker på en tangent",
     open: "Öppnar {0}",
@@ -624,7 +601,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "Väntar på sidan",
     viewing: "Tittar på sidan",
     searching: "Söker på sidan",
-    finishing: "Slutför en fil",
     working: "Arbetar…",
     stillWorking: "Arbetar fortfarande…",
     dblclick: "Dubbelklickar på {0}",
@@ -649,6 +625,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "Najeżdża kursorem",
     drag: "Przeciąga {0}",
     dragAny: "Przeciąga",
+    drawing: "Rysuje",
     press: "Naciska {0}",
     pressAny: "Naciska klawisz",
     open: "Otwiera {0}",
@@ -662,7 +639,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "Oczekiwanie na stronę",
     viewing: "Przegląda stronę",
     searching: "Przeszukuje stronę",
-    finishing: "Kończy plik",
     working: "Pracuje…",
     stillWorking: "Nadal pracuje…",
     dblclick: "Klika dwukrotnie {0}",
@@ -687,6 +663,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "İmleç getiriliyor",
     drag: "{0} sürükleniyor",
     dragAny: "Sürükleniyor",
+    drawing: "Çiziliyor",
     press: "{0} tuşuna basılıyor",
     pressAny: "Bir tuşa basılıyor",
     open: "{0} açılıyor",
@@ -700,7 +677,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "Sayfa bekleniyor",
     viewing: "Sayfa görüntüleniyor",
     searching: "Sayfada arama yapılıyor",
-    finishing: "Bir dosya tamamlanıyor",
     working: "Çalışıyor…",
     stillWorking: "Hâlâ çalışıyor…",
     dblclick: "{0} öğesine çift tıklanıyor",
@@ -725,6 +701,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "Наведение курсора",
     drag: "Перетаскивание {0}",
     dragAny: "Перетаскивание",
+    drawing: "Рисование",
     press: "Нажатие {0}",
     pressAny: "Нажатие клавиши",
     open: "Открытие {0}",
@@ -738,7 +715,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "Жду страницу",
     viewing: "Просмотр страницы",
     searching: "Поиск на странице",
-    finishing: "Завершение файла",
     working: "Работа…",
     stillWorking: "Всё ещё работает…",
     dblclick: "Двойной клик по {0}",
@@ -763,6 +739,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "Наведення курсора",
     drag: "Перетягування {0}",
     dragAny: "Перетягування",
+    drawing: "Малювання",
     press: "Натискання {0}",
     pressAny: "Натискання клавіші",
     open: "Відкриття {0}",
@@ -776,7 +753,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "Чекаю на сторінку",
     viewing: "Перегляд сторінки",
     searching: "Пошук на сторінці",
-    finishing: "Завершення файлу",
     working: "Робота…",
     stillWorking: "Усе ще працює…",
     dblclick: "Подвійний клік по {0}",
@@ -801,6 +777,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "ポインタを合わせ中",
     drag: "{0} をドラッグ中",
     dragAny: "ドラッグ中",
+    drawing: "描画中",
     press: "{0} キーを押下中",
     pressAny: "キーを押下中",
     open: "{0} を開いています",
@@ -814,7 +791,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "ページを待っています",
     viewing: "ページを表示中",
     searching: "ページ内を検索中",
-    finishing: "ファイルを仕上げ中",
     working: "作業中…",
     stillWorking: "まだ作業中…",
     dblclick: "{0} をダブルクリック中",
@@ -839,6 +815,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "마우스 올리는 중",
     drag: "{0} 드래그 중",
     dragAny: "드래그 중",
+    drawing: "그리는 중",
     press: "{0} 키 누르는 중",
     pressAny: "키 누르는 중",
     open: "{0} 여는 중",
@@ -852,7 +829,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "페이지 기다리는 중",
     viewing: "페이지 보는 중",
     searching: "페이지에서 검색 중",
-    finishing: "파일 마무리하는 중",
     working: "작업 중…",
     stillWorking: "아직 작업 중…",
     dblclick: "{0} 더블클릭 중",
@@ -877,6 +853,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "正在悬停",
     drag: "正在拖动 {0}",
     dragAny: "正在拖动",
+    drawing: "正在绘制",
     press: "正在按下 {0}",
     pressAny: "正在按键",
     open: "正在打开 {0}",
@@ -890,7 +867,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "正在等待页面",
     viewing: "正在查看页面",
     searching: "正在页面中搜索",
-    finishing: "正在完成文件",
     working: "正在处理…",
     stillWorking: "仍在处理…",
     dblclick: "正在双击 {0}",
@@ -915,6 +891,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "正在移動游標",
     drag: "正在拖曳 {0}",
     dragAny: "正在拖曳",
+    drawing: "正在繪製",
     press: "正在按下 {0}",
     pressAny: "正在按鍵",
     open: "正在開啟 {0}",
@@ -928,7 +905,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "正在等待頁面",
     viewing: "正在檢視頁面",
     searching: "正在頁面中搜尋",
-    finishing: "正在完成檔案",
     working: "正在處理…",
     stillWorking: "仍在處理…",
     dblclick: "正在按兩下 {0}",
@@ -953,6 +929,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "कर्सर ले जा रहा है",
     drag: "{0} को खींच रहा है",
     dragAny: "खींच रहा है",
+    drawing: "चित्र बना रहा है",
     press: "{0} दबा रहा है",
     pressAny: "कोई कुंजी दबा रहा है",
     open: "{0} खोल रहा है",
@@ -966,7 +943,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "पेज का इंतज़ार कर रहा है",
     viewing: "पेज देख रहा है",
     searching: "पेज में खोज रहा है",
-    finishing: "फ़ाइल पूरी कर रहा है",
     working: "काम कर रहा है…",
     stillWorking: "अब भी काम कर रहा है…",
     dblclick: "{0} पर डबल-क्लिक कर रहा है",
@@ -991,6 +967,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "Mengarahkan kursor",
     drag: "Menyeret {0}",
     dragAny: "Menyeret",
+    drawing: "Menggambar",
     press: "Menekan {0}",
     pressAny: "Menekan sebuah tombol",
     open: "Membuka {0}",
@@ -1004,7 +981,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "Menunggu halaman",
     viewing: "Melihat halaman",
     searching: "Mencari di halaman",
-    finishing: "Menyelesaikan berkas",
     working: "Bekerja…",
     stillWorking: "Masih bekerja…",
     dblclick: "Mengklik dua kali {0}",
@@ -1029,6 +1005,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "Đang di chuột",
     drag: "Đang kéo {0}",
     dragAny: "Đang kéo",
+    drawing: "Đang vẽ",
     press: "Đang nhấn {0}",
     pressAny: "Đang nhấn một phím",
     open: "Đang mở {0}",
@@ -1042,7 +1019,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "Đang chờ trang",
     viewing: "Đang xem trang",
     searching: "Đang tìm trong trang",
-    finishing: "Đang hoàn tất tệp",
     working: "Đang làm việc…",
     stillWorking: "Vẫn đang làm việc…",
     dblclick: "Đang nhấp đúp vào {0}",
@@ -1067,6 +1043,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "กำลังวางเมาส์",
     drag: "กำลังลาก {0}",
     dragAny: "กำลังลาก",
+    drawing: "กำลังวาด",
     press: "กำลังกด {0}",
     pressAny: "กำลังกดปุ่ม",
     open: "กำลังเปิด {0}",
@@ -1080,7 +1057,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "กำลังรอหน้า",
     viewing: "กำลังดูหน้า",
     searching: "กำลังค้นหาในหน้า",
-    finishing: "กำลังทำไฟล์ให้เสร็จ",
     working: "กำลังทำงาน…",
     stillWorking: "ยังทำงานอยู่…",
     dblclick: "กำลังดับเบิลคลิก {0}",
@@ -1105,6 +1081,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "يحرّك المؤشر",
     drag: "يسحب {0}",
     dragAny: "يسحب",
+    drawing: "يرسم",
     press: "يضغط {0}",
     pressAny: "يضغط مفتاحًا",
     open: "يفتح {0}",
@@ -1118,7 +1095,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "ينتظر الصفحة",
     viewing: "يعرض الصفحة",
     searching: "يبحث في الصفحة",
-    finishing: "ينهي ملفًا",
     working: "يعمل…",
     stillWorking: "ما زال يعمل…",
     dblclick: "ينقر نقرًا مزدوجًا على {0}",
@@ -1143,6 +1119,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "حرکت نشانگر",
     drag: "کشیدن {0}",
     dragAny: "کشیدن",
+    drawing: "ترسیم",
     press: "فشردن {0}",
     pressAny: "فشردن یک کلید",
     open: "باز کردن {0}",
@@ -1156,7 +1133,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "در انتظار صفحه",
     viewing: "مشاهدهٔ صفحه",
     searching: "جستجو در صفحه",
-    finishing: "تکمیل یک فایل",
     working: "در حال کار…",
     stillWorking: "هنوز در حال کار…",
     dblclick: "دوبار کلیک روی {0}",
@@ -1181,6 +1157,7 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     hoverAny: "מרחף עם העכבר",
     drag: "גורר את {0}",
     dragAny: "גורר",
+    drawing: "מצייר",
     press: "מקיש {0}",
     pressAny: "מקיש על מקש",
     open: "פותח את {0}",
@@ -1194,7 +1171,6 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
     waiting: "ממתין לדף",
     viewing: "צופה בעמוד",
     searching: "מחפש בעמוד",
-    finishing: "מסיים קובץ",
     working: "עובד…",
     stillWorking: "עדיין עובד…",
     dblclick: "לוחץ פעמיים על {0}",

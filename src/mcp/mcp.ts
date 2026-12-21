@@ -122,14 +122,19 @@ export function createMcpHandler(o: {
   };
 }
 
-/** Reads newline-delimited JSON-RPC from `input` and writes answers to `output`; requests run concurrently. */
+/** Reads newline-delimited JSON-RPC from `input` and writes answers to `output`; requests run concurrently. Resolves once
+ * `input` ends and every request has been answered, or as soon as `output` fails (the client is gone). */
 export function serveStdio(
   handle: (msg: unknown) => Promise<Json | null>,
   input: Readable,
   output: Writable,
 ): Promise<void> {
   let buf = "";
-  const write = (body: unknown) => output.write(JSON.stringify(body) + "\n");
+  let gone = false;
+  const pending = new Set<Promise<unknown>>();
+  const write = (body: unknown) => {
+    if (!gone) output.write(JSON.stringify(body) + "\n");
+  };
   const line = (raw: string) => {
     const s = raw.trim();
     if (!s) return;
@@ -141,11 +146,15 @@ export function serveStdio(
       return;
     }
     const batch = Array.isArray(msg) ? msg : [msg];
-    for (const one of batch)
-      void handle(one).then(
-        (r) => r && write(r),
-        (e) => write(rpcError((one as Json)?.id ?? null, -32603, String(e))),
-      );
+    for (const one of batch) {
+      const p = handle(one)
+        .then(
+          (r) => r && write(r),
+          (e) => write(rpcError((one as Json)?.id ?? null, -32603, String(e))),
+        )
+        .finally(() => pending.delete(p));
+      pending.add(p);
+    }
   };
   input.setEncoding("utf8");
   input.on("data", (chunk: string) => {
@@ -156,7 +165,17 @@ export function serveStdio(
       buf = buf.slice(i + 1);
     }
   });
-  return new Promise((resolve) => input.on("end", () => resolve()));
+  return new Promise((resolve) => {
+    output.on("error", () => {
+      gone = true;
+      resolve();
+    });
+    input.on("end", () => {
+      line(buf);
+      buf = "";
+      void Promise.allSettled([...pending]).then(() => resolve());
+    });
+  });
 }
 
 /** Top-level checks of `args` against a tool's input schema: required keys and enum values. */
@@ -194,8 +213,9 @@ export function checkArgs(schema: Record<string, unknown>, args: Json): string |
       return `Unknown argument: ${k}. This tool takes: ${names.join(", ")}`;
     if (!known) continue;
     const type = props[k]!.type;
-    // Models often send ids as numbers; a number where text is expected means the same thing.
-    if (type === "string" && typeof args[k] === "number" && Number.isFinite(args[k])) args[k] = String(args[k]);
+    // Models often send ids as numbers (and a checkbox's value as true); where text is expected it means the same thing.
+    if (type === "string" && ((typeof args[k] === "number" && Number.isFinite(args[k])) || typeof args[k] === "boolean"))
+      args[k] = String(args[k]);
     const v = args[k];
     if (v != null && typeof type === "string" && !typeMatches(type, v))
       return `Invalid ${k}: expected ${type === "integer" ? "an integer" : `a ${type}`}`;

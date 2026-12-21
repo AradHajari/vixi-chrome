@@ -35,10 +35,19 @@ within a week.
 - Uploads read only from the working directory (unless it is your home folder or `/`), the temp dir, `~/Downloads`
   or `VIXI_CHROME_UPLOAD_ROOTS`; never through dot-folders or dotfiles, after resolving symlinks; at most 10 files and
   10 MB; read by the client's own process, not the shared daemon.
-- Secrets stay out of the model's context: passwords, card numbers, one-time codes and token-like fields are masked in
-  snapshots and reads; OAuth codes, signatures, SAML data and other secret query parameters are redacted from every
-  URL Vixi reports (one pass over every tool result, so relative links and URLs in the fragment are covered too). The
-  exception is `chrome_evaluate`, whose result is whatever the agent's own script returned.
+- Secrets stay out of the model's context, with one exception: `chrome_evaluate`, whose result is whatever the
+  agent's own script returned.
+  - Passwords, card numbers, one-time codes and token-like fields (by type, autocomplete, name, label or placeholder)
+    are masked in snapshots and reads, as are token-like attributes (`data-token`, a CSRF `<meta>`) in element HTML.
+  - OAuth codes, signatures, SAML data, token-named and very long query values are redacted from every URL in every
+    tool result: tab addresses, link targets and iframe sources in snapshots, attributes in HTML, URLs in page text and
+    logs, relative links, the fragment and URLs nested in a redirect parameter.
+  - DevTools data hides `Authorization`, `Cookie` and token-, key- or session-named headers, and redacts the URLs in
+    `Location` and `Referer`. Bearer tokens, JWTs and well-known API keys are removed from console messages and
+    headers; secret-named JSON, form and HTML values from response bodies; and a request body that looks like it holds
+    credentials is not shown at all.
+  - This is pattern matching: a secret shown as ordinary page text, or under a name nothing suggests is secret, can
+    still be read.
 - Tools act on the agent's own current tab by default, never on whatever tab you are looking at. Tabs you open while
   the agent clicks stay yours.
 - `chrome_handoff` shows the page's real hostname next to the agent's message, so a message cannot pretend to be

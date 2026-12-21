@@ -4,6 +4,7 @@ import { watchNewTabs } from "../src/background/tools/common";
 // Window 1: the user's selected tab 10 and Vixi's background tab 20.
 function setup() {
   let created: ((t: chrome.tabs.Tab) => void) | null = null;
+  let activated: ((a: { tabId: number; windowId: number }) => void) | null = null;
   const cdp: Array<(tabId: number, method: string, p: Record<string, unknown>) => void> = [];
   const update = vi.fn(async () => ({}));
   const tabs = new Map<number, chrome.tabs.Tab>([
@@ -19,6 +20,10 @@ function setup() {
       onCreated: {
         addListener: (f: typeof created) => (created = f),
         removeListener: () => (created = null),
+      },
+      onActivated: {
+        addListener: (f: typeof activated) => (activated = f),
+        removeListener: () => (activated = null),
       },
     },
   });
@@ -38,9 +43,14 @@ function setup() {
     for (const o of tabs.values()) o.active = false; // Chrome selects a tab a link opens
     tabs.set(id, { ...t }); // onCreated gets a snapshot, not the live tab
     created?.(t);
+    activated?.({ tabId: id, windowId: 1 });
+  };
+  const select = (id: number) => {
+    for (const o of tabs.values()) o.active = o.id === id;
+    activated?.({ tabId: id, windowId: 1 });
   };
   const windowOpen = () => cdp.forEach((f) => f(20, "Page.windowOpen", {}));
-  return { d, open, windowOpen, adopted, update };
+  return { d, open, windowOpen, select, adopted, update };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -97,5 +107,38 @@ describe("tabs opened while Vixi clicks", () => {
     await watch.collect(0);
     await tick();
     expect(update).toHaveBeenCalledWith(10, { active: true });
+  });
+
+  it("gives the user's tab back as soon as the window open is known, when the tab came first", async () => {
+    const { d, open, windowOpen, update } = setup();
+    const watch = watchNewTabs(d, 20);
+    await watch.ready;
+    open(30, 10);
+    windowOpen();
+    await tick();
+    expect(update).toHaveBeenCalledWith(10, { active: true });
+    await watch.collect(0);
+  });
+
+  it("a tab the user selected meanwhile is the one they get back", async () => {
+    const { d, open, select, update } = setup();
+    const watch = watchNewTabs(d, 20);
+    await watch.ready;
+    select(40);
+    open(30, 20);
+    await watch.collect(0);
+    await tick();
+    expect(update).toHaveBeenCalledWith(40, { active: true });
+    expect(update).not.toHaveBeenCalledWith(10, expect.anything());
+  });
+
+  it("after Stop, adopts nothing", async () => {
+    const { d, open, adopted } = setup();
+    const watch = watchNewTabs(d, 20);
+    open(30, 20);
+    const ac = new AbortController();
+    ac.abort(new Error("stopped"));
+    await expect(watch.collect(300, ac.signal)).rejects.toThrow("stopped");
+    expect(adopted).toEqual([]);
   });
 });

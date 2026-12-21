@@ -8,7 +8,7 @@
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { serveStdio } from "./mcp";
-import { SHUTDOWN, createServer, forward, readBridgeFile } from "./server";
+import { SHUTDOWN, UNPAIR, createServer, forward, readBridgeFile } from "./server";
 import { DeviceStore, homeDir } from "./store";
 
 const log = (m: string) => process.stderr.write(`[vixi-chrome] ${m}\n`);
@@ -17,7 +17,7 @@ const log = (m: string) => process.stderr.write(`[vixi-chrome] ${m}\n`);
 const daemonEnv = () =>
   Object.fromEntries(
     Object.entries(process.env).filter(([k]) =>
-      /^(HOME|USERPROFILE|PATH|TMPDIR|TEMP|TMP|SystemRoot|LANG|LC_ALL|VIXI_CHROME_HOME|VIXI_CHROME_PORT)$/.test(k),
+      /^(HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|PATH|TMPDIR|TEMP|TMP|SystemRoot|LANG|LC_ALL|VIXI_CHROME_HOME|VIXI_CHROME_PORT)$/i.test(k),
     ),
   );
 
@@ -79,11 +79,10 @@ async function stdio() {
   stop();
 }
 
-async function stopDaemon(): Promise<boolean> {
+/** null: no daemon is running; otherwise how the stop request went ("ok" once it agreed to exit). */
+async function stopDaemon() {
   const owner = readBridgeFile(homeDir());
-  if (!owner) return false;
-  await forward(owner, SHUTDOWN, {}, 3_000);
-  return true;
+  return owner ? (await forward(owner, SHUTDOWN, {}, 3_000)).kind : null;
 }
 
 async function admin(cmd: string, arg: string | undefined) {
@@ -106,13 +105,19 @@ async function admin(cmd: string, arg: string | undefined) {
       process.exitCode = 1;
       return;
     }
-    for (const d of gone) store.remove(d.deviceId);
-    // A connected browser keeps its socket until it reconnects; restarting the daemon cuts it now.
-    await stopDaemon();
+    // The running daemon unpairs them itself, so their sockets close as revoked; an older one is restarted instead.
+    const owner = readBridgeFile(store.dir);
+    const ids = gone.map((d) => d.deviceId);
+    if (!owner || (await forward(owner, UNPAIR, { deviceIds: ids }, 3_000)).kind !== "ok") {
+      for (const id of ids) store.remove(id);
+      if (owner) await stopDaemon();
+    }
     out(`unpaired ${gone.map((d) => d.label).join(", ")}`);
     return;
   }
-  out((await stopDaemon()) ? "daemon stopped" : "daemon: not running");
+  const stopped = await stopDaemon();
+  if (stopped && stopped !== "ok") process.exitCode = 1;
+  out(!stopped ? "daemon: not running" : stopped === "ok" ? "daemon stopped" : `could not stop the daemon (${stopped})`);
 }
 
 const cmd = process.argv[2];

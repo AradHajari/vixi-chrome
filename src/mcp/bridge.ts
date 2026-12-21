@@ -242,7 +242,6 @@ export class Bridge {
     this.state = { kind: "starting" };
   }
 
-  /** Resolves true as soon as any browser is connected (false after `ms`). */
   /** Resolves true once a browser is connected, false after `ms` or as soon as `signal` aborts. */
   waitForOnline(ms: number, signal?: AbortSignal): Promise<boolean> {
     if (this.live.size) return Promise.resolve(true);
@@ -260,6 +259,12 @@ export class Bridge {
       this.onlineWaiters.add(wake);
       signal?.addEventListener("abort", stop, { once: true });
     });
+  }
+
+  /** Unpairs a browser: its token stops working and a live socket is closed as unauthorized, so the extension shows it. */
+  revoke(deviceId: string) {
+    this.o.store.remove(deviceId);
+    this.live.get(deviceId)?.ws.close(CLOSE_UNAUTHORIZED, "unpaired");
   }
 
   devices(): DeviceView[] {
@@ -353,6 +358,8 @@ export class Bridge {
 
   private async serveRpc(req: IncomingMessage, res: ServerResponse) {
     const json = (status: number, body: unknown) => {
+      // The proxy may have hung up (its client cancelled) while the call ran.
+      if (res.destroyed || res.writableEnded) return;
       res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(JSON.stringify(body));
     };
@@ -495,9 +502,8 @@ export class Bridge {
       if (m.method === "node.ping") return reply({ result: { ok: true } });
       if (m.method === "node.unpair") {
         // The user disconnected in the extension: the token must stop working here too, not only be forgotten there.
-        this.o.store.remove(deviceId);
         reply({ result: { ok: true } });
-        l.ws.close(CLOSE_UNAUTHORIZED, "unpaired");
+        this.revoke(deviceId);
         return;
       }
       return reply({ error: { code: -32601, message: `Unknown method ${m.method}` } });
@@ -531,7 +537,7 @@ export class Bridge {
     signal?: AbortSignal,
   ): Promise<ToolOutcome> {
     const l = this.live.get(deviceId);
-    if (!l)
+    if (!l || l.ws.readyState !== WebSocket.OPEN)
       return Promise.reject(
         new ToolCallError(
           "offline",

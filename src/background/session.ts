@@ -38,7 +38,7 @@ export interface Rec {
   since: number;
   /** stopped / takeover expire at this time (ms). */
   until?: number;
-  note?: { key: "emulating" | "dialog"; arg?: string };
+  note?: { key: "dialog"; arg?: string };
   calls: number;
 }
 
@@ -49,16 +49,14 @@ interface Linked {
 
 export class VixiSession {
   private recs = new Map<number, Rec>();
-  /** Where the AI cursor was last sent per tab (viewport CSS px), for the live stream's frames. */
-  readonly lastCursor = new Map<number, { x: number; y: number }>();
   private timers = new Map<
     number,
     { idle?: ReturnType<typeof setTimeout>; release?: ReturnType<typeof setTimeout> }
   >();
   private linked = new Set<Linked>();
+  private adopting = new Map<number, Promise<Rec>>();
+  private grouping: Promise<void> = Promise.resolve();
   private registered = false;
-  /** Set by index.ts: a tab was released/stopped (emulation reset, etc.). */
-  onRelease: ((tabId: number, reason: string) => void | Promise<void>) | null = null;
   private loaded: Promise<void> | null = null;
 
   constructor(
@@ -186,6 +184,12 @@ export class VixiSession {
     for (const l of this.linked) if (l.tabId === tabId) l.ac.abort(err);
   }
 
+  /** A call on the tab is still running (a long draw, wait or handoff): it neither goes idle nor is released meanwhile. */
+  private busy(tabId: number): boolean {
+    for (const l of this.linked) if (l.tabId === tabId) return true;
+    return false;
+  }
+
   private schedule(rec: Rec) {
     const t = this.timers.get(rec.tabId) ?? {};
     if (t.idle) clearTimeout(t.idle);
@@ -195,13 +199,13 @@ export class VixiSession {
     const sinceCall = this.now() - rec.lastCall;
     if (rec.state === "active")
       t.idle = setTimeout(
-        () => void this.setState(rec.tabId, "idle"),
+        () => void (this.busy(rec.tabId) || this.setState(rec.tabId, "idle")),
         Math.max(0, IDLE_MS - sinceCall),
       );
     const limit =
       rec.state === "stopped" ? STOP_MS : rec.state === "takeover" ? TAKEOVER_MS : RELEASE_MS;
     t.release = setTimeout(
-      () => void this.release(rec.tabId, "idle"),
+      () => void (this.busy(rec.tabId) || this.release(rec.tabId, "idle")),
       Math.max(0, limit - sinceCall),
     );
     this.timers.set(rec.tabId, t);
@@ -278,6 +282,7 @@ export class VixiSession {
     await this.cdp.sweep();
     const t = this.now();
     for (const rec of [...this.recs.values()]) {
+      if (this.busy(rec.tabId)) continue;
       const limit =
         rec.state === "stopped" ? STOP_MS : rec.state === "takeover" ? TAKEOVER_MS : RELEASE_MS;
       if (t - rec.lastCall >= limit) await this.release(rec.tabId, "idle");
@@ -311,11 +316,6 @@ export class VixiSession {
     // Disconnect let go at once.
     const linger = rec.opened && reason === "idle" && rec.state !== "stopped";
     this.cdp.unpin(tabId, linger);
-    try {
-      await this.onRelease?.(tabId, reason); // resets emulation through the debugger: before it goes
-    } catch {
-      /* best effort */
-    }
     if (!linger) await this.cdp.detach(tabId);
     await this.sendOverlay(tabId, { type: "vixi:overlay", op: "remove" }, false);
     if (!rec.opened) await this.restoreGroup(rec);
@@ -356,7 +356,17 @@ export class VixiSession {
   }
 
   // ------------------------------------------------------------------ adoption, grouping
-  private async adopt(tabId: number, opened: boolean): Promise<Rec> {
+  /** Parallel calls on a tab Vixi does not have yet adopt it once. */
+  private adopt(tabId: number, opened: boolean): Promise<Rec> {
+    let p = this.adopting.get(tabId);
+    if (!p) {
+      p = this.adoptNow(tabId, opened).finally(() => this.adopting.delete(tabId));
+      this.adopting.set(tabId, p);
+    }
+    return p;
+  }
+
+  private async adoptNow(tabId: number, opened: boolean): Promise<Rec> {
     let tab: chrome.tabs.Tab;
     try {
       tab = await chrome.tabs.get(tabId);
@@ -381,7 +391,13 @@ export class VixiSession {
     return rec;
   }
 
-  private async groupTab(tab: chrome.tabs.Tab) {
+  /** One at a time: two tabs adopted at once would each find no "Vixi" group and make one. */
+  private groupTab(tab: chrome.tabs.Tab): Promise<void> {
+    this.grouping = this.grouping.then(() => this.groupNow(tab));
+    return this.grouping;
+  }
+
+  private async groupNow(tab: chrome.tabs.Tab) {
     if (!chrome.tabGroups || !chrome.tabs.group || tab.id == null || tab.pinned) return;
     try {
       const existing = await chrome.tabGroups.query({ windowId: tab.windowId, title: GROUP_TITLE });
@@ -471,8 +487,6 @@ export class VixiSession {
   async cursor(tabId: number, m: Omit<OverlayMsg, "type" | "op">): Promise<number> {
     const rec = this.recs.get(tabId);
     if (!rec || rec.state !== "active") return 0;
-    if (typeof m.x === "number" && typeof m.y === "number")
-      this.lastCursor.set(tabId, { x: m.x, y: m.y });
     const r = (await this.sendOverlay(
       tabId,
       { type: "vixi:overlay", op: "cursor", ...m },
@@ -497,13 +511,18 @@ export class VixiSession {
   }
 
   /** A page that is blocked (a JavaScript dialog is open) never answers: never wait for the indicator longer than this. */
-  private bounded<T>(p: Promise<T>, ms = 700): Promise<T> {
-    return Promise.race([
-      p,
-      new Promise<never>((_, rej) =>
-        setTimeout(() => rej(new Error("overlay: page did not answer")), ms),
-      ),
-    ]);
+  private async bounded<T>(p: Promise<T>, ms = 700): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        p,
+        new Promise<never>((_, rej) => {
+          timer = setTimeout(() => rej(new Error("overlay: page did not answer")), ms);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async sendOverlay(tabId: number, msg: OverlayMsg, inject: boolean): Promise<unknown> {

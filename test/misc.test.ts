@@ -51,6 +51,11 @@ describe("key specs", () => {
     expect(parseKey("+").down).toMatchObject({ text: "+" });
     expect(() => parseKey("Hyper+x")).toThrow(ToolError);
     expect(() => parseKey("NotAKey")).toThrow(ToolError);
+    expect(parseKey("arrowdown").down.key).toBe("ArrowDown");
+    expect(parseKey("pageup").down.key).toBe("PageUp");
+    expect(parseKey("Meta+z").down.commands).toEqual(["undo"]);
+    expect(parseKey("Meta+Shift+z").down.commands).toEqual(["redo"]);
+    expect(parseKey("Control+Shift+a").down.commands).toBeUndefined();
   });
 });
 

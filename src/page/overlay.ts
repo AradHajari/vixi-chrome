@@ -12,9 +12,8 @@
 // - The AI cursor (op "cursor"): a pointer-events:none arrow with a label pill ("Clicking Sign in") that glides to what
 //   Vixi is about to click / double click / right click / hover / drag, ripples on a click, and otherwise RESTS in the bottom-right
 //   corner with a status label ("Reading the page", "Typing", "Scrolling" ...), returning there after each mouse action; it fades
-//   out a few quiet seconds after the last message. It is the same look as the live view's agent cursor (packages/ui live.css .lv-cursor*) and
-//   lives in the same closed shadow root, so it never takes a click.
-//   for Vixi's own Chrome window and Safari: keep both in step.
+//   out a few quiet seconds after the last message. It lives in the same closed shadow root, so it never takes a click,
+//   and behaves like vixi_overlay.js (the copy for Vixi's own Chrome window and Safari): keep both in step.
 import {
   CURSOR_STRINGS,
   HANDOFF_STRINGS,
@@ -57,7 +56,7 @@ export interface OverlayMsg {
    * back to rest only once the updates stop. */
   live?: boolean;
   state?: OverlayState;
-  /** An extra line under the title, e.g. "Emulating iPhone 15" (already localised by the extension: a key or free text). */
+  /** An extra line under the title, e.g. "A page dialog is open" (already localised by the extension: a key or free text). */
   note?: string;
   noteKey?: Key;
   noteArg?: string;
@@ -74,7 +73,7 @@ interface Api {
 }
 
 const VERSION = 1;
-// The AI cursor's behaviour, the same in overlay.ts and vixi_overlay.js (and in the live preview): it RESTS in the bottom-right corner
+// The AI cursor's behaviour, the same in overlay.ts and vixi_overlay.js: it RESTS in the bottom-right corner
 // with a status label; a mouse action (click, double click, right click, hover, drag) glides it to the target and, about BACK_MS
 // after the action, back to rest; a few quiet seconds (FADE_MS) after the last message it fades out.
 const REST_INSET = 24; // px from the viewport edge to the arrow's far corner
@@ -90,7 +89,7 @@ const STATUS_GAP = 2800; // the same status repeated within this gap is one long
 const POINTER = new Set<CursorAction>(["click", "dblclick", "rightclick", "hover", "drag"]);
 const g = globalThis as unknown as { __vixiOverlay?: Api };
 
-// The pointer silhouette of packages/ui live screen-tile (SILHOUETTE), 24 x 24, tip at (3, 3).
+// The pointer silhouette, 24 x 24, tip at (3, 3).
 const ARROW =
   "M3.6 3.1c-1.1-.4-2.1.6-1.7 1.7l6.5 19c.4 1.1 1.9 1.1 2.3 0l3.1-8.2 8.2-3.1c1.1-.4 1.1-1.9 0-2.3L3.6 3.1Z";
 const SQUARES =
@@ -159,7 +158,7 @@ button.danger:hover, button.danger:focus-visible { background: color-mix(in okla
 .handoff button { background: var(--logo-star); color: #fff; }
 .handoff .site { font-weight: 700; margin-inline-end: 6px; }
 
-/* The AI cursor: the live view's agent cursor (gradient arrow, white edge, label pill), made safe for any page. */
+/* The AI cursor (gradient arrow, white edge, label pill), made safe for any page. */
 .cur { position: fixed; left: 0; top: 0; z-index: 2147483647; pointer-events: none; opacity: 0; will-change: transform;
   font: 600 12px/16px "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
   transition: transform var(--dur, 380ms) cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms var(--ease-out); }
@@ -229,7 +228,9 @@ function build(): Api {
 
   const host = document.createElement("div");
   host.setAttribute("data-vixi-overlay", "");
-  host.style.cssText = "all: initial; position: static; pointer-events: none;";
+  // Out of the page's flow whatever <html> is (flex, grid) and whatever its CSS says about divs.
+  host.style.cssText =
+    "all: initial; display: block !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; z-index: 2147483647 !important; pointer-events: none !important;";
   const root = host.attachShadow({ mode: "closed" });
   try {
     const sheet = new CSSStyleSheet();
@@ -558,7 +559,8 @@ function build(): Api {
       const pointer = (POINTER.has(action) || action === "move") && finite(m.x) && finite(m.y);
       clear();
       el.classList.remove("click");
-      if (!el.classList.contains("on")) {
+      const appearing = !el.classList.contains("on");
+      if (appearing) {
         // First appearance (or back after fading out): at rest in the corner, then it glides from there.
         const r = rest();
         el.setAttribute("data-rest", "");
@@ -600,7 +602,8 @@ function build(): Api {
       else el.removeAttribute("data-dir");
       el.setAttribute("data-btn", action === "rightclick" ? "right" : "left");
       if (m.live) {
-        place(x, y, reduced() ? 0 : LIVE_STEP_MS);
+        // A live pointer that was not showing appears where the pointer is (a 40 ms dash from the corner reads as a glitch).
+        place(x, y, reduced() || appearing ? 0 : LIVE_STEP_MS);
         flip(x, y);
         wait(() => {
           el.classList.remove("live");
@@ -652,7 +655,17 @@ function build(): Api {
 }
 
 if (!g.__vixiOverlay || g.__vixiOverlay.version !== VERSION) {
-  const api = build();
+  // The script runs at document_start in every tab while Vixi is driving any: the indicator is built only in a tab that
+  // gets something to show, not in every page the user opens meanwhile.
+  let built: Api | null = null;
+  const api: Api = {
+    version: VERSION,
+    apply(m) {
+      if (!built && (m.op === "remove" || m.op === "cursor-hide" || m.op === "show")) return;
+      built ??= build();
+      return built.apply(m);
+    },
+  };
   Object.defineProperty(g, "__vixiOverlay", {
     value: api,
     configurable: true,

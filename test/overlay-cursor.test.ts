@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 type Listener = (m: unknown, sender: unknown, respond: (r: unknown) => void) => boolean;
 let listener: Listener;
 let shadow: ShadowRoot;
+let builtOnLoad = false;
 
 beforeAll(async () => {
   // The overlay's shadow root is closed on purpose; the test reads it through attachShadow.
@@ -27,6 +28,7 @@ beforeAll(async () => {
   Object.defineProperty(window, "innerWidth", { value: 1000, configurable: true });
   Object.defineProperty(window, "innerHeight", { value: 700, configurable: true });
   await import("../src/page/overlay");
+  builtOnLoad = shadow !== undefined;
 });
 
 const send = (m: Record<string, unknown>) => {
@@ -47,6 +49,10 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("overlay cursor", () => {
+  it("builds nothing in a page until there is something to show", () => {
+    expect(builtOnLoad).toBe(false);
+  });
+
   it("is pointer-events:none, lives in the shadow root, and starts hidden", () => {
     expect(cur()).toBeTruthy();
     expect(cur().classList.contains("on")).toBe(false);
@@ -319,6 +325,12 @@ describe("overlay cursor", () => {
     vi.advanceTimersByTime(1000);
     expect(cur().hasAttribute("data-rest")).toBe(true);
     expect(cur().classList.contains("live")).toBe(false);
+  });
+
+  it("live: a pointer that was not showing appears at the point, not dashing in from the corner", () => {
+    send({ op: "cursor", x: 300, y: 200, action: "drag", labelKey: "dragAny", live: true });
+    expect(cur().style.transform).toBe("translate3d(300px, 200px, 0)");
+    expect(cur().style.getPropertyValue("--dur")).toBe("0ms");
   });
 
   it("clamps the point into the viewport", async () => {

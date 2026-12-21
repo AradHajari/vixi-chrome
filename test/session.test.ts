@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { VixiSession } from "../src/background/session";
+import { RELEASE_MS, VixiSession } from "../src/background/session";
 
 describe("VixiSession after a service worker restart", () => {
   afterEach(() => {
@@ -60,5 +60,67 @@ describe("VixiSession after a service worker restart", () => {
     expect(pinned.has(5)).toBe(false);
     await session.handback(5);
     expect(pinned.has(5)).toBe(true);
+  });
+
+  const fresh = () => {
+    const store = new Map<string, unknown>();
+    const kv = {
+      get: async <T>(k: string) => store.get(k) as T | undefined,
+      set: async (k: string, v: unknown) => void store.set(k, v),
+      remove: async (k: string) => void store.delete(k),
+    };
+    const cdp = {
+      pin: () => undefined,
+      unpin: () => undefined,
+      detach: async () => undefined,
+      ensure: async () => true,
+      userCancelled: () => false,
+      sweep: async () => undefined,
+    };
+    return new VixiSession(kv as never, cdp as never);
+  };
+
+  it("parallel calls on a new tab adopt it once, into one Vixi group", async () => {
+    vi.useFakeTimers();
+    const groups: number[] = [];
+    vi.stubGlobal("chrome", {
+      tabs: {
+        get: async (id: number) => ({ id, windowId: 1, index: 0, groupId: -1 }),
+        sendMessage: async () => undefined,
+        group: async () => {
+          groups.push(groups.length + 100);
+          return groups.at(-1);
+        },
+      },
+      tabGroups: {
+        query: async () => groups.map((id) => ({ id })),
+        update: async () => undefined,
+      },
+      scripting: { registerContentScripts: async () => undefined, unregisterContentScripts: async () => undefined },
+    });
+    const session = fresh();
+    await Promise.all([session.enter(5, "a"), session.enter(5, "b"), session.enter(6, "c")]);
+    expect(session.get(5)!.prevGroup).toBe(-1);
+    expect(groups).toHaveLength(2); // a new group for the first tab, the second tab joins it
+    expect(session.get(5)!.calls).toBe(2);
+  });
+
+  it("a call that runs longer than the release time keeps its tab until it ends", async () => {
+    vi.useFakeTimers();
+    const sent: unknown[] = [];
+    vi.stubGlobal("chrome", {
+      tabs: { get: async (id: number) => ({ id, windowId: 1, index: 0 }), sendMessage: async (_id: number, m: unknown) => void sent.push(m) },
+      scripting: { registerContentScripts: async () => undefined, unregisterContentScripts: async () => undefined },
+    });
+    const session = fresh();
+    await session.enter(5, "browser.handoff");
+    const link = session.link(5, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(RELEASE_MS + 1000);
+    await session.sweep();
+    expect(session.stateOf(5)).toBe("active");
+    link.done();
+    session.leave(5);
+    await vi.advanceTimersByTimeAsync(RELEASE_MS + 1000);
+    expect(session.get(5)).toBeUndefined();
   });
 });

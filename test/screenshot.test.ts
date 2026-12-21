@@ -24,4 +24,28 @@ describe("cdpScreenshot", () => {
     expect(calls.length).toBeGreaterThan(1);
     expect(calls.every((c) => c.format === "png")).toBe(true);
   });
+
+  it("keeps a Retina screen's own pixels for highRes", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const cdp = {
+      send: async (_tab: number, method: string, p: Record<string, unknown>) => {
+        if (method === "Page.getLayoutMetrics")
+          return {
+            cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 },
+            visualViewport: { clientWidth: 1600 },
+          };
+        calls.push(p);
+        return { data: "A" };
+      },
+    };
+    const out = { scale: 0 };
+    await cdpScreenshot(
+      cdp as never,
+      1,
+      { fullPage: false, highRes: true, out },
+      new AbortController().signal,
+    );
+    expect((calls[0]!.clip as { scale: number }).scale).toBe(1);
+    expect(out.scale).toBe(2);
+  });
 });

@@ -34,6 +34,9 @@ const NAMED: Record<string, KeyDef> = {
   Meta: { key: "Meta", code: "MetaLeft", keyCode: 91, location: 1 },
 };
 for (let i = 1; i <= 12; i++) NAMED[`F${i}`] = { key: `F${i}`, code: `F${i}`, keyCode: 111 + i };
+const NAMED_LC: Record<string, KeyDef> = Object.fromEntries(
+  Object.entries(NAMED).map(([k, v]) => [k.toLowerCase(), v]),
+);
 
 const ALIASES: Record<string, string> = {
   esc: "Escape",
@@ -152,7 +155,7 @@ export function parseKey(spec: string): KeyPress {
     modifiers |= MOD[mm];
   }
   const alias = ALIASES[keyName.toLowerCase()];
-  let def = NAMED[alias ?? keyName] ?? NAMED[keyName.charAt(0).toUpperCase() + keyName.slice(1)];
+  let def = NAMED[alias ?? keyName] ?? (keyName.length > 1 ? NAMED_LC[keyName.toLowerCase()] : undefined);
   if (!def) {
     if ([...keyName].length !== 1)
       throw new ToolError("invalid", `unknown key ${JSON.stringify(keyName)}`);
@@ -175,9 +178,14 @@ export function parseKey(spec: string): KeyPress {
     down.text = text;
     down.unmodifiedText = text;
   }
+  const k = def.key.toLowerCase();
   const cmd =
     modifiers & (MOD.Control | MOD.Meta) && !(modifiers & MOD.Alt)
-      ? COMMANDS[def.key.toLowerCase()]
+      ? modifiers & MOD.Shift
+        ? k === "z"
+          ? "redo"
+          : undefined
+        : COMMANDS[k]
       : undefined;
   if (cmd) down.commands = [cmd];
   return { modifiers, down, up: { ...base, type: "keyUp" } };

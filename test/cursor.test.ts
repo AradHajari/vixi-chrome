@@ -242,7 +242,7 @@ describe("aim (the message flow of a tool call)", () => {
         },
       },
     } as never;
-    await expect(aim(d, 1, "click", { x: 1, y: 2 })).resolves.toBeUndefined();
+    await expect(aim(d, 1, "click", { x: 1, y: 2 })).resolves.toBeNull();
   });
 });
 
@@ -262,13 +262,12 @@ describe("look labels (read-only steps)", () => {
     expect(LOOK_LABEL["browser.find"]).toBe("searching");
     expect(LOOK_LABEL["browser.evaluate"]).toBe("working");
     expect(LOOK_LABEL["browser.upload"]).toBe("upload");
-    expect(LOOK_LABEL["browser.pdf"]).toBe("finishing");
     expect(LOOK_LABEL["browser.wait"]).toBe("waiting");
     expect(LOOK_LABEL["browser.click"]).toBeUndefined();
   });
   it("leaves no tab tool without a word on screen (the pointer tools set their own)", async () => {
     const { LOOK_LABEL } = await import("../src/background/tools/cursor");
-    for (const name of ["console", "errors", "network", "storage", "emulate", "dialog"])
+    for (const name of ["console", "errors", "network", "dialog"])
       expect(LOOK_LABEL[`browser.${name}`], name).toBeTruthy();
   });
 });

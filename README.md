@@ -56,7 +56,7 @@ npm run build:all          # dist/ (the extension) and dist-mcp/cli.mjs (the MCP
 | `chrome_act` | click, type, press, hover, select, scroll, drag, upload, form_input, on a ref, selector or point |
 | `chrome_batch` | Several steps in one round trip, optionally ending with a fresh snapshot |
 | `chrome_wait` | Text or selector appears or goes, URL contains, network idle, or a fixed time |
-| `chrome_screenshot` | The viewport or the full page, as a ~1280 px JPEG or a full-resolution PNG |
+| `chrome_screenshot` | The viewport or the full page, as a JPEG of up to 1568 px whose pixels are click coordinates, or a full-resolution PNG |
 | `chrome_devtools` | Console messages, network requests and page errors |
 | `chrome_evaluate` | Run JavaScript in the page (can be turned off in the extension's options) |
 | `chrome_dialog`, `chrome_mouse`, `chrome_draw` | Answer alert/confirm/prompt; raw pointer input; smooth strokes on canvases |
@@ -91,7 +91,7 @@ and the browser's connection, so several agents can share one browser. The wire 
 Admin commands: `node dist-mcp/cli.mjs status`, `... unpair <id|label|all>`, `... stop`.
 
 In the extension's options you can rename the browser and turn off `chrome_evaluate`. **Pause** and **Disconnect**
-are one click away in the toolbar popup, and while an agent works in a tab its in-page bar has **Stop** and
+are in the toolbar popup, and while an agent works in a tab its in-page bar has **Stop** and
 **Take over**.
 
 ## Development
@@ -103,6 +103,10 @@ npm run test:e2e         # the built extension in Playwright's Chromium, paired 
 npm run bench:schema     # tool-list token cost vs. other browser MCP servers
 npm run bench:pages      # page-read tokens and action speed, each tool in its own fresh headless browser
 ```
+
+To record a demo, `node scripts/demo.mjs --server <url> --code <code from chrome_connect> --gif --title "the task"`
+starts a clean headless Chromium paired as its own browser ("Vixi Demo"), so an agent can work there instead of in
+anyone's real Chrome. It writes one video per tab and a timelapse that follows the agent across tabs.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 

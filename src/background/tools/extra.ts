@@ -135,6 +135,28 @@ const needsDebugger = (tool: string) => async (): Promise<never> => {
   );
 };
 
+/** What a batch step may run: the same steps as chrome_batch (src/mcp/tools.ts BATCH_STEPS), whoever sends the batch. */
+export const BATCH_TOOLS = new Set(
+  [
+    "navigate",
+    "click",
+    "type",
+    "press",
+    "hover",
+    "select",
+    "scroll",
+    "drag",
+    "form_input",
+    "mouse",
+    "draw",
+    "wait",
+    "dialog",
+    "snapshot",
+    "text",
+    "find",
+  ].map((n) => `browser.${n}`),
+);
+
 export interface BatchStepResult {
   tool: string;
   ok: boolean;
@@ -188,6 +210,12 @@ export async function runBatch(tools: Record<string, ToolFn>, args: ToolArgs, ct
         tool,
         ok: false,
         error: { code: "unknown_tool", message: `no tool ${JSON.stringify(tool)}` },
+      };
+    else if (!BATCH_TOOLS.has(tool))
+      r = {
+        tool,
+        ok: false,
+        error: { code: "not_allowed", message: `${tool} cannot run in a batch: call it on its own` },
       };
     else {
       try {
@@ -254,8 +282,13 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
     const ms = Math.min(MAX_HANDOFF_MS, Math.max(1000, num(args.timeoutMs) ?? 300_000));
     const message = str(args.message).slice(0, 300);
     const show = () => d.session.handoff(id, true, message);
+    if (handoffs.has(id))
+      throw new ToolError("invalid", "a handoff is already waiting for the user on this tab");
+    const waiting = waitForHandoff(id, ms, s.signal, show);
+    // The user has to see the tab to do their part.
+    await d.session.focusTab(id);
     await show();
-    const outcome = await waitForHandoff(id, ms, s.signal, show);
+    const outcome = await waiting;
     if (outcome !== "tab_closed") await d.session.handoff(id, false).catch(() => undefined);
     if (outcome === "abort") throw s.signal.reason;
     if (outcome === "timeout") return { continued: false, timedOut: true };
@@ -269,6 +302,8 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
 
     "browser.draw": tabTool(d, "browser.draw", {}, async (args, s) => {
       const id = s.t.id;
+      if (Array.isArray(args.strokes) && args.strokes.length === 0)
+        throw new ToolError("invalid", "strokes needs at least one stroke");
       if (Array.isArray(args.strokes) && args.strokes.length > MAX_STROKES)
         throw new ToolError(
           "invalid",
@@ -286,16 +321,22 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
       const first = paths[0]![0]!;
       // The cursor glides to the first point and the pen waits for it; from there it follows the pen (follow below).
       const arrive = await d.session
-        .cursor(id, { action: "drag", labelKey: "dragAny", x: first.x, y: first.y })
+        .cursor(id, { action: "drag", labelKey: "drawing", x: first.x, y: first.y })
         .catch(() => 0);
-      if (arrive) await sleep(Math.min(arrive, 500), s.signal);
+      // Nobody sees the cursor in a background tab: no waiting for it, and no messages to the page for every move.
+      const shown = await chrome.tabs.get(id).then(
+        (t) => t.active,
+        () => false,
+      );
+      if (shown && arrive) await sleep(Math.min(arrive, 500), s.signal);
       let shownAt = 0;
       const follow = (p: { x: number; y: number }, force = false) => {
         const now = Date.now();
         if (!force && now - shownAt < FOLLOW_MS) return;
         shownAt = now;
+        if (!shown) return;
         void d.session
-          .cursor(id, { action: "drag", labelKey: "dragAny", x: p.x, y: p.y, live: true })
+          .cursor(id, { action: "drag", labelKey: "drawing", x: p.x, y: p.y, live: true })
           .catch(() => 0);
       };
       await trusted(d, id, (duration + STROKE_GAP_MS) * paths.length + 3000, () =>
@@ -369,7 +410,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
       const buttons = num(args.buttons) ?? after;
       const moveButton = Object.keys(BUTTONS).find((k) => buttons & BUTTONS[k]!) ?? "none";
       // While a button is held (a drag made of several calls) the cursor tracks the pointer instead of gliding each time.
-      const dragging = (held | after) !== 0;
+      const dragging = after !== 0;
       await d.session
         .cursor(id, dragging ? { action: "drag", labelKey: "dragAny", x, y, live: true } : { action: "move", x, y })
         .catch(() => 0);

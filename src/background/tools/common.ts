@@ -1,11 +1,10 @@
-// Helpers shared by the browser.* tool groups (index.ts, devtools.ts, manage.ts).
+// Helpers shared by the browser.* tool groups (index.ts, devtools.ts, extra.ts).
 import { redactUrl } from "../../shared/redact";
 import { look, LOOK_LABEL, stillWorking } from "./cursor";
 import { type ToolArgs, type ToolContext, ToolError } from "../hnp";
 import type { VixiSession } from "../session";
 import { CdpDialogOpen, type CdpManager, CdpUnavailable } from "./cdp";
 import { agentCall } from "./page";
-import { FRAME_TOOLS, recorder } from "./record";
 import { charKey, parseKey } from "./keymap";
 import { blockReason, blockedError, isBlockedUrl } from "./policy";
 import { type AgentTabs, assertAllowedTab, assertScriptable, getTab, sleep, tabUrl } from "./tabs";
@@ -301,11 +300,16 @@ export function tabTool(
     if (!o.dialogOk && d.cdp.hasLog(t.id) && d.cdp.log(t.id).dialog)
       throw dialogError(d.cdp.log(t.id).dialog!);
     if (!o.closeOwn) await d.agentTabs.setCurrent(t.id);
-    if (!o.noAdopt) await d.session.enter(t.id, name, { focus: false }); // never in front: the user keeps their screen (browser.activate shows a tab when they ask)
+    if (!o.noAdopt) await d.session.enter(t.id, name, { focus: false }); // never in front: the user keeps their screen
     const link = d.session.link(t.id, ctx.signal);
-    // A step that only looks at the page still shows what Vixi is doing (the live preview's pictures, `live`, are not steps).
+    // A step that only looks at the page still shows what Vixi is doing (`live`: the handoff, which is not a step).
     const lookKey = LOOK_LABEL[name];
-    const live = args.live === true || (name === "browser.dom" && args.mode === "box") || o.noAdopt;
+    // browser.draw: the cursor follows the pen, and a "still working" label would pull it back to the corner mid-stroke.
+    const live =
+      args.live === true ||
+      (name === "browser.dom" && args.mode === "box") ||
+      name === "browser.draw" ||
+      o.noAdopt;
     const endLook = live ? undefined : lookKey ? look(d, t.id, lookKey) : stillWorking(d, t.id);
     try {
       const res = await Promise.race([
@@ -317,14 +321,6 @@ export function tabTool(
         const now = await chrome.tabs.get(t.id).catch(() => null);
         if (now) assertAllowedTab(now);
       }
-      // A tab that is being recorded gets one small frame per step that changes the page (record.ts).
-      if (
-        !o.closeOwn &&
-        FRAME_TOOLS.has(name) &&
-        recorder.active(t.id) &&
-        !(d.cdp.hasLog(t.id) && d.cdp.log(t.id).dialog)
-      )
-        await recorder.snap(t.id, name).catch(() => undefined);
       return o.noActivity ? res : await decorate(d, t.id, res);
     } catch (e) {
       if (e instanceof CdpDialogOpen) throw dialogError(e.dialog);
@@ -382,7 +378,11 @@ export function watchNewTabs(
   d: ToolDeps,
   openerId: number,
 ): {
-  collect: (settleMs?: number) => Promise<Array<{ tab: string; url: string; title: string }>>;
+  /** Rejects without adopting anything once `signal` aborts (the user pressed Stop). */
+  collect: (
+    settleMs?: number,
+    signal?: AbortSignal,
+  ) => Promise<Array<{ tab: string; url: string; title: string }>>;
   stop: () => void;
   /** Await before acting: once a popup is selected, the user's own selected tab can no longer be looked up. */
   ready: Promise<void>;
@@ -404,9 +404,16 @@ export function watchNewTabs(
   // tab the user opened from their own tab at the same moment, and it is left alone.
   let opens = 0;
   const stopListening = d.cdp.listen((tabId, method) => {
-    if (tabId === openerId && method === "Page.windowOpen") opens++;
+    if (tabId !== openerId || method !== "Page.windowOpen") return;
+    opens++;
+    drain(); // a tab that arrived first gives the user's selection back now, not when the call ends
   });
   const pending: chrome.tabs.Tab[] = [];
+  const created = new Set<number>();
+  // The user selecting another tab meanwhile moves what "their view" is: never snap them back to the one before.
+  const onActivated = (a: chrome.tabs.OnActivatedInfo) => {
+    if (!created.has(a.tabId)) shown.set(a.windowId, a.tabId);
+  };
   const adopt = (t: chrome.tabs.Tab) => {
     seen.push(t);
     // After `ready`: a tab can open before the opener's window and its selected tab are known.
@@ -424,23 +431,32 @@ export function watchNewTabs(
   const credit = () => opens > seen.length;
   const on = (t: chrome.tabs.Tab) => {
     if (t.id == null) return;
+    created.add(t.id);
     if (t.openerTabId === openerId) return adopt(t);
     if (viaUserTab(t) && credit()) return adopt(t);
-    pending.push(t); // the windowOpen event (or the opener's window) may be known only a moment later: see collect()
+    pending.push(t); // the windowOpen event (or the opener's window) may be known only a moment later: see drain()
+  };
+  const drain = () => {
+    for (const t of pending.splice(0)) on(t);
   };
   chrome.tabs.onCreated.addListener(on);
+  chrome.tabs.onActivated?.addListener(onActivated);
+  const stop = () => {
+    chrome.tabs.onCreated.removeListener(on);
+    chrome.tabs.onActivated?.removeListener(onActivated);
+    stopListening();
+  };
   return {
     ready,
-    stop: () => {
-      chrome.tabs.onCreated.removeListener(on);
-      stopListening();
-    },
-    async collect(settleMs = 700) {
-      await sleep(settleMs);
-      await ready;
-      chrome.tabs.onCreated.removeListener(on);
-      stopListening();
-      for (const t of pending) if (viaUserTab(t) && credit()) adopt(t);
+    stop,
+    async collect(settleMs = 700, signal) {
+      try {
+        await sleep(settleMs, signal);
+        await ready;
+      } finally {
+        stop();
+      }
+      drain();
       const out: Array<{ tab: string; url: string; title: string }> = [];
       for (const s of seen) {
         const t = await chrome.tabs.get(s.id!).catch(() => null);

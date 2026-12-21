@@ -274,13 +274,10 @@ button {
 .grow {
   flex: 1;
 }
-/* A row of actions: it wraps, a growing (primary) one takes the whole first line, the destructive one sits apart at the end. */
+/* A row of actions: it wraps, the destructive one sits apart at the end. */
 .actions {
   flex-wrap: wrap;
   justify-content: flex-start;
-}
-.actions > .grow {
-  flex: 1 1 100%;
 }
 .actions > .btn-danger-outline {
   margin-inline-start: auto;

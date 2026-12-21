@@ -173,6 +173,14 @@ export class CdpManager {
         await api.attach({ tabId }, "1.3");
       } catch (e) {
         const msg = (e as Error)?.message ?? String(e);
+        // Chrome keeps Vixi's debugger attached across a service worker restart: only the owner's commands go through.
+        const ours =
+          /already attached/i.test(msg) &&
+          (await api.sendCommand({ tabId }, "Page.enable").then(
+            () => true,
+            () => false,
+          ));
+        if (ours) return this.enable(tabId, entry);
         this.sessions.delete(tabId);
         if (/already attached/i.test(msg)) {
           // Another debugger (DevTools, another extension) owns this tab: use the fallbacks for a minute.
@@ -181,20 +189,24 @@ export class CdpManager {
         }
         throw new CdpUnavailable(msg);
       }
-      entry.log.attachedAt = this.now();
-      // Runtime.enable replays console messages and exceptions the page logged before we attached.
-      for (const [method, params] of ENABLE_COMMANDS) {
-        try {
-          await api.sendCommand({ tabId }, method, params);
-        } catch {
-          /* a domain the target lacks (e.g. a chrome-error page): carry on */
-        }
-      }
+      await this.enable(tabId, entry);
     })();
     try {
       await entry.attaching;
     } finally {
       entry.attaching = undefined;
+    }
+  }
+
+  private async enable(tabId: number, entry: Entry) {
+    entry.log.attachedAt = this.now();
+    // Runtime.enable replays console messages and exceptions the page logged before we attached.
+    for (const [method, params] of ENABLE_COMMANDS) {
+      try {
+        await this.api!.sendCommand({ tabId }, method, params);
+      } catch {
+        /* a domain the target lacks (e.g. a chrome-error page): carry on */
+      }
     }
   }
 
@@ -276,12 +288,14 @@ export class CdpManager {
 
   /**
    * The minute watchdog: a debugger this worker no longer tracks (it restarted and lost its timers) is let go, so Chrome's
-   * bar cannot stay up for good. Detaching only ever ends Vixi's own session (DevTools or another extension are untouched).
+   * bar cannot stay up for good. A tab Vixi opened that was lingering when the worker restarted goes now, not after WORK_IDLE_MS. Detaching only ever ends Vixi's own session (DevTools or another extension are untouched).
    */
   async sweep(): Promise<void> {
     const targets = await this.api?.getTargets?.().catch(() => []);
     for (const t of targets ?? []) {
-      if (!t.attached || t.tabId == null || this.sessions.has(t.tabId)) continue;
+      // A pinned tab is still in Vixi's session (restored after a restart): its next call takes the debugger back.
+      if (!t.attached || t.tabId == null || this.sessions.has(t.tabId) || this.pinned.has(t.tabId))
+        continue;
       await this.api!.detach({ tabId: t.tabId }).catch(() => undefined);
     }
   }

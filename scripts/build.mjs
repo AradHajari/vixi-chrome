@@ -1,7 +1,7 @@
 // Builds the unpacked extension into dist/ (load it from chrome://extensions → "Load unpacked").
 //   node scripts/build.mjs            production build
 //   node scripts/build.mjs --watch    rebuild on change
-//   node scripts/build.mjs --store    Chrome Web Store package (`pnpm zip`)
+//   node scripts/build.mjs --store    Chrome Web Store package (`npm run zip`)
 //   --outdir=<dir>                    build somewhere other than dist/ (tests)
 import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";

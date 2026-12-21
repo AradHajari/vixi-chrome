@@ -145,10 +145,14 @@ function mouseAction(kind: CursorKind, args: ToolArgs): CursorAction {
   return ACTION[kind];
 }
 
-interface Resolved {
+/** The page agent's `resolve` answer for an element. */
+export interface Resolved {
   x: number;
   y: number;
-  in_viewport?: boolean;
+  width: number;
+  height: number;
+  in_viewport: boolean;
+  covered: string | null;
   name?: unknown;
   secret?: unknown;
 }
@@ -158,7 +162,7 @@ async function locate(
   tabId: number,
   spec: Record<string, unknown>,
   scroll: boolean,
-): Promise<{ x: number; y: number; target: Target } | null> {
+): Promise<{ x: number; y: number; target: Target; resolved?: Resolved } | null> {
   if (spec.ref != null || spec.selector) {
     const { frameId, args: fa } = frameOf(spec);
     const r = await agentCall<Resolved>(
@@ -169,7 +173,7 @@ async function locate(
     );
     if (!Number.isFinite(r.x) || !Number.isFinite(r.y)) return null;
     const p = frameId ? await toTopCoords(tabId, frameId, r.x, r.y) : { x: r.x, y: r.y };
-    return { x: p.x, y: p.y, target: { name: r.name, secret: r.secret } };
+    return { x: p.x, y: p.y, target: { name: r.name, secret: r.secret }, resolved: r };
   }
   if (typeof spec.x === "number" && typeof spec.y === "number")
     return { x: spec.x, y: spec.y, target: {} };
@@ -191,6 +195,9 @@ export interface AimOpts {
 /**
  * Shows the AI cursor for one call and, by default, waits until it has arrived, so the real click / typing lands as the
  * ripple does. Never fails the tool: the cursor is decoration, and a page that cannot show it just does not.
+ *
+ * Resolves with the element it resolved (`{ref}` / `{selector}`, top-frame coordinates) when nothing waited since, so the
+ * action can use it instead of resolving again; null when the action should resolve it itself.
  */
 export async function aim(
   d: ToolDeps,
@@ -198,10 +205,10 @@ export async function aim(
   kind: CursorKind,
   args: ToolArgs,
   o: AimOpts = {},
-): Promise<void> {
+): Promise<Resolved | null> {
   try {
     const rec = d.session.get(tabId);
-    if (!rec || rec.state !== "active") return;
+    if (!rec || rec.state !== "active") return null;
     const spec = (o.spec ?? args) as Record<string, unknown>;
     const at =
       spec && typeof spec === "object"
@@ -235,9 +242,14 @@ export async function aim(
     });
     // The glide is for a user watching; nobody sees it in a background tab, so the action does not wait for it.
     const shown = ms > 0 && (await chrome.tabs.get(tabId).then((t) => t.active, () => false));
-    if (shown && o.wait !== false) await sleep(Math.min(ms, MAX_GLIDE_MS), o.signal);
+    if (shown && o.wait !== false) {
+      await sleep(Math.min(ms, MAX_GLIDE_MS), o.signal);
+      return null; // the page had time to move
+    }
+    return at?.resolved ? { ...at.resolved, x: at.x, y: at.y } : null;
   } catch (e) {
     if (o.signal?.aborted) throw e; // Stop / Take over while waiting: the call ends
+    return null;
   }
 }
 
@@ -252,12 +264,9 @@ export const LOOK_LABEL: Record<string, CursorKey> = {
   "browser.evaluate": "working",
   "browser.wait": "waiting",
   "browser.upload": "upload",
-  "browser.pdf": "finishing",
   "browser.console": "checking",
   "browser.errors": "checking",
   "browser.network": "checking",
-  "browser.storage": "checking",
-  "browser.emulate": "working",
   "browser.dialog": "working",
 };
 const LOOK_EVERY_MS = 1500;

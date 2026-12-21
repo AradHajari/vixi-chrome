@@ -16,7 +16,7 @@ import { chromeTools, toolTimeoutMs } from "./tools";
 declare const __VIXI_MCP_VERSION__: string | undefined;
 const VERSION = typeof __VIXI_MCP_VERSION__ === "string" ? __VIXI_MCP_VERSION__ : "dev";
 export const DEFAULT_PORT = 19989;
-/** After taking over the port, how long a browser call waits for the extension to reconnect (its backoff is 1–30 s). */
+/** After taking the port, how long browser calls wait for the extension to reconnect (its backoff is 1–30 s). */
 const RECONNECT_WAIT_MS = 15_000;
 const NO_BROWSER_TOOLS = new Set(["chrome_status", "chrome_connect", "chrome_set_default"]);
 
@@ -29,6 +29,8 @@ export interface BridgeFile {
 
 /** Asks a daemon to exit (sent by a newer vixi-chrome that finds an older daemon on the port). */
 export const SHUTDOWN = "vixi.shutdown";
+/** Asks the daemon to unpair `deviceIds` and close their sockets as revoked (cli.mjs unpair). */
+export const UNPAIR = "vixi.unpair";
 
 type Forwarded =
   | { kind: "ok"; result: CallResult }
@@ -172,13 +174,15 @@ export function createServer(
   const codes = new PairingCodes();
   const distPath = o.distPath ?? fileURLToPath(new URL("../dist", import.meta.url));
   const envPort = Number(env.VIXI_CHROME_PORT);
-  const port = o.port ?? (Number.isInteger(envPort) && envPort > 0 ? envPort : DEFAULT_PORT);
+  const port =
+    o.port ?? (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535 ? envPort : DEFAULT_PORT);
   const bridge = new Bridge({ store, codes, port, distPath, log });
   const local = chromeTools({ bridge, store, codes, distPath });
   const localByName = new Map(local.map((t) => [t.name, t]));
   const secret = randomBytes(32).toString("base64url");
   const file = join(store.dir, "bridge.json");
   let owner = false;
+  let ownedAt = 0;
 
   bridge.setRpc({
     secret,
@@ -187,9 +191,13 @@ export function createServer(
         setImmediate(o.onShutdown);
         return { ok: true };
       }
+      if (name === UNPAIR && Array.isArray(args.deviceIds)) {
+        for (const id of args.deviceIds) if (typeof id === "string") bridge.revoke(id);
+        return { ok: true };
+      }
       const t = localByName.get(name);
       if (!t) throw new Error(`Unknown tool: ${name}`);
-      return t.run(args, signal);
+      return runLocal(t, args, signal);
     },
   });
 
@@ -251,6 +259,7 @@ export function createServer(
     const st = await bridge.start();
     if (st.kind === "listening") {
       owner = true;
+      ownedAt = Date.now();
       writeOwner();
       log(`owning the Chrome bridge on port ${bridge.port}`);
     } else if (st.kind === "inuse") {
@@ -276,19 +285,16 @@ export function createServer(
       claiming = null;
     }));
 
-  const runLocal = async (
-    t: ToolDef,
-    args: Record<string, unknown>,
-    promoted: boolean,
-    signal?: AbortSignal,
-  ) => {
+  /** Runs a tool on the port owner; a browser call soon after taking the port first gives the extension time to reconnect. */
+  const runLocal = async (t: ToolDef, args: Record<string, unknown>, signal?: AbortSignal) => {
+    const wait = ownedAt + RECONNECT_WAIT_MS - Date.now();
     if (
-      promoted &&
+      wait > 0 &&
       !NO_BROWSER_TOOLS.has(t.name) &&
       store.read().devices.length &&
       !bridge.devices().some((d) => d.online)
     )
-      await bridge.waitForOnline(RECONNECT_WAIT_MS, signal);
+      await bridge.waitForOnline(wait, signal);
     return t.run(args, signal);
   };
 
@@ -296,11 +302,7 @@ export function createServer(
     if (name !== "chrome_status" || r.content[0]?.type !== "text") return r;
     try {
       const s = JSON.parse(r.content[0].text) as Record<string, unknown>;
-      const text = JSON.stringify(
-        { ...s, bridge: "proxy", pid: process.pid, ownerPid: o.pid },
-        null,
-        2,
-      );
+      const text = JSON.stringify({ ...s, bridge: "proxy", pid: process.pid, ownerPid: o.pid });
       return { ...r, content: [{ type: "text", text }] };
     } catch {
       return r;
@@ -320,7 +322,7 @@ export function createServer(
       }
       if (!o) {
         await claim();
-        if (owner) return runLocal(t, args, true, signal);
+        if (owner) return runLocal(t, args, signal);
         o = readOwner();
       }
       if (!o) {
@@ -329,7 +331,7 @@ export function createServer(
           `Port ${port} is held by a program that is not a vixi-chrome owner. Set VIXI_CHROME_PORT to a free port (the extension must then be re-paired).`,
         );
       }
-      const timeoutMs = Math.max(toolTimeoutMs(t.name, args) + 10_000, 15_000);
+      const timeoutMs = toolTimeoutMs(t.name, args) + RECONNECT_WAIT_MS + 10_000;
       for (let attempt = 0; attempt < 2; attempt++) {
         const r = await forward(o, t.name, args, timeoutMs, signal);
         switch (r.kind) {
@@ -353,7 +355,7 @@ export function createServer(
           case "unauthorized": {
             if (r.kind === "refused") {
               await claim();
-              if (owner) return runLocal(t, args, true, signal);
+              if (owner) return runLocal(t, args, signal);
             }
             const next = readOwner();
             if (!next) break;
@@ -365,7 +367,7 @@ export function createServer(
         "retryable: could not reach the vixi-chrome owner; retry in a few seconds.",
       );
     }
-    return t.run(args, signal);
+    return runLocal(t, args, signal);
   };
 
   const handle = createMcpHandler({

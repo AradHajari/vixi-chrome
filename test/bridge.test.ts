@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { normalizeOrigin, validateOffer } from "../src/background/config";
 import type { WsCtor } from "../src/background/connection";
 import { ToolError, type ToolFn } from "../src/background/hnp";
-import { BrowserNode } from "../src/background/node";
+import { type Badge, BrowserNode } from "../src/background/node";
 import { memoryKV } from "../src/background/store";
 import { assertNotCovered } from "../src/background/tools/common";
-import { drawPath, handoffs, runBatch, waitForHandoff } from "../src/background/tools/extra";
+import { BATCH_TOOLS, drawPath, handoffs, runBatch, waitForHandoff } from "../src/background/tools/extra";
+import { BATCH_STEPS } from "../src/mcp/tools";
 import { FakeWebSocket, fakeFetch, flush, TEST_SERVER_KEY } from "./helpers";
 
 const ctx = () => ({ callId: "c1", tool: "browser.batch", signal: new AbortController().signal });
@@ -71,6 +72,16 @@ describe("browser.batch", () => {
     url = "https://b.test/";
     const moved = await runBatch(at, { steps: [{ tool: "click" }] }, ctx());
     expect((moved.results[0]!.result as { url?: string }).url).toBe(url);
+  });
+
+  it("runs only the steps chrome_batch allows, whoever sends the batch", async () => {
+    const r = await runBatch(
+      { ...tools, "browser.evaluate": async () => "ran" },
+      { steps: [{ tool: "evaluate", args: { expression: "1" } }] },
+      ctx(),
+    );
+    expect(r.results[0]).toMatchObject({ ok: false, error: { code: "not_allowed" } });
+    expect([...BATCH_TOOLS].sort()).toEqual([...BATCH_STEPS].map((n) => `browser.${n}`).sort());
   });
 
   it("refuses nested batches", async () => {
@@ -268,19 +279,20 @@ describe("pairing and connecting", () => {
     }),
   ) {
     const local = memoryKV();
+    const badges: Badge[] = [];
     const node = new BrowserNode({
       local,
       session: memoryKV(),
       tools: { "browser.tabs": async () => ({}), "browser.click": async () => ({}) },
       fetch: ff.fetch,
       WebSocket: FakeWebSocket as unknown as WsCtor,
-      setBadge: () => undefined,
+      setBadge: (b) => badges.push(b),
       version: "1.2.3",
       browser: "chrome",
       userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131",
       heartbeatMs: 60_000,
     });
-    return { node, local, ff };
+    return { node, local, ff, badges };
   }
 
   it("pairs with the code, pins the server key, and registers once the server proves it", async () => {
@@ -418,6 +430,25 @@ describe("pairing and connecting", () => {
     await node.init();
     await node.pair("http://localhost:3773", "BADCODE1");
     expect(local.data.paired).toEqual(paired);
+  });
+
+  it("a failed re-pair while online stays online and keeps the agent's tabs", async () => {
+    const { node, local, badges } = makeNode(
+      fakeFetch({ "POST /api/browser-extension/pair": () => ({ status: 410, json: {} }) }),
+    );
+    await local.set("paired", {
+      server: "http://localhost:3773",
+      deviceId: "d",
+      token: "t",
+      serverKey: TEST_SERVER_KEY,
+    });
+    await node.init();
+    await online(node);
+    badges.length = 0;
+    await node.pair("http://localhost:3773", "BADCODE1");
+    expect(node.status).toMatchObject({ phase: "online", server: "http://localhost:3773" });
+    expect(node.status.error).toMatch(/wrong or expired/);
+    expect(badges).not.toContain("off"); // "off" releases every tab Vixi is driving
   });
 
   it("drops an expired pairing offer instead of pairing with it", async () => {
