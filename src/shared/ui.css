@@ -1,0 +1,684 @@
+/*
+  Popup + options. The Vixi design system (docs/design/SYSTEM.md, "Soft"), as a plain stylesheet: the extension cannot
+  load @vixi/ui, so the tokens below are a copy of the subset it needs, with the SAME names and values as
+  packages/ui/src/styles/tokens.css (colour) and system.css (shape, size, depth, motion). The primitives underneath
+  (.btn, .input, .group, .badge, .tile, .dot) match system.css too. Both pages are settings-like: the window is the soft
+  grey canvas and paper groups float on it. Light first; dark follows the browser (prefers-color-scheme). Change a
+  value there first, then here.
+*/
+:root {
+  /* colour */
+  --canvas: #f2f2f5;
+  --bg: var(--canvas); /* what is behind: both pages sit on the canvas */
+  --surface: #ffffff;
+  --border: #e6e6eb;
+  --border-strong: #d2d2d7;
+  --text: #0b0b10;
+  --muted: #6e6e73;
+  --faint: #86868b;
+  --faint-text: #6e6e73;
+  --fill: #0b0b10;
+  --fill-fg: #ffffff;
+  --logo-ink: #0b0b10;
+  --logo-star: #ef4036;
+  --accent: #5b4ff5;
+  --accent-strong: #4a3ee0;
+  --accent-soft: rgba(91, 79, 245, 0.1);
+  --success: #1db46f;
+  --success-text: #0b7342;
+  --success-soft: rgba(29, 180, 111, 0.12);
+  --warn: #f5a524;
+  --warn-soft: rgba(245, 165, 36, 0.14);
+  --danger: #e5484d;
+  --danger-text: #b42328;
+  --danger-soft: rgba(229, 72, 77, 0.1);
+  /* shape, size */
+  --r-xs: 8px;
+  --r-sm: 10px;
+  --r-md: 12px;
+  --r-lg: 20px;
+  --r-xl: 24px;
+  --r-2xl: 28px;
+  --r-full: 999px;
+  --h-sm: 28px;
+  --h-md: 36px;
+  --h-lg: 44px;
+  /* motion */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --t-1: 120ms;
+  --t-2: 200ms;
+  --t-3: 320ms;
+  --t-4: 480ms;
+  /* depth + neutral states */
+  --e-1:
+    0 0 0 0.5px rgb(11 11 16 / 0.07), 0 1px 2px rgb(11 11 16 / 0.04),
+    0 10px 28px -16px rgb(11 11 16 / 0.16);
+  --e-2:
+    0 0 0 0.5px rgb(11 11 16 / 0.1), 0 2px 6px -2px rgb(11 11 16 / 0.06),
+    0 16px 48px -12px rgb(11 11 16 / 0.26);
+  --e-3:
+    0 0 0 0.5px rgb(11 11 16 / 0.1), 0 8px 20px -6px rgb(11 11 16 / 0.1),
+    0 32px 80px -16px rgb(11 11 16 / 0.34);
+  --glass: color-mix(in oklab, var(--float) 84%, transparent);
+  --glass-blur: blur(24px) saturate(1.6);
+  --hairline: rgb(11 11 16 / 0.08);
+  --hover: rgb(11 11 16 / 0.05);
+  --pressed: rgb(11 11 16 / 0.09);
+  --scrim: rgb(11 11 16 / 0.28);
+  --float: #ffffff;
+  --focus-ring: 0 0 0 3px color-mix(in oklab, var(--accent) 28%, transparent);
+  --font-sans:
+    "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, sans-serif;
+  --font-display:
+    "Inter Tight", "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #000000;
+    --surface: #0b0b0f;
+    --border: #33333e;
+    --border-strong: #363640;
+    --text: #f5f5f7;
+    --muted: #a1a1aa;
+    --faint: #76767f;
+    --faint-text: #8e8e96;
+    --fill: #d9d9de;
+    --fill-fg: #0b0b10;
+    --logo-ink: #ffffff;
+    --accent: #9d90ff;
+    --accent-strong: #b3a9ff;
+    --accent-soft: rgba(157, 144, 255, 0.15);
+    --success: #3dd68c;
+    --success-text: #3dd68c;
+    --success-soft: rgba(61, 214, 140, 0.14);
+    --warn: #f5b84a;
+    --warn-soft: rgba(245, 184, 74, 0.14);
+    --danger: #ff6369;
+    --danger-text: #ff6369;
+    --danger-soft: rgba(255, 99, 105, 0.14);
+    --e-1: 0 0 0 1px var(--hairline);
+    --e-2: 0 0 0 1px var(--hairline), 0 12px 32px -8px rgb(0 0 0 / 0.7);
+    --e-3: 0 0 0 1px var(--hairline), 0 32px 80px -16px rgb(0 0 0 / 0.85);
+    --hairline: rgb(255 255 255 / 0.1);
+    --hover: rgb(255 255 255 / 0.07);
+    --pressed: rgb(255 255 255 / 0.12);
+    --scrim: rgb(0 0 0 / 0.6);
+    --float: #1c1c23;
+    color-scheme: dark;
+  }
+}
+
+/* ── Base ─────────────────────────────────────────────────────────────────── */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--text);
+  font: 14px/20px var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+h1,
+h2,
+h3,
+p,
+dl,
+dd,
+ul {
+  margin: 0;
+  padding: 0;
+}
+ul {
+  list-style: none;
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+button {
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.muted {
+  color: var(--muted);
+}
+.caption {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--faint-text);
+}
+.center {
+  text-align: center;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.truncate {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.link {
+  color: var(--accent-strong);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+  transition: text-decoration-color var(--t-1) ease;
+}
+.link:hover {
+  text-decoration-color: color-mix(in oklab, currentColor 55%, transparent);
+}
+
+/* ── Buttons (system.css .btn): capsules with a small spring when pressed ─── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--h-md);
+  padding: 0 16px;
+  border-radius: var(--r-full);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+  user-select: none;
+  transition:
+    background-color var(--t-1) ease,
+    color var(--t-1) ease,
+    transform var(--t-2) var(--ease-spring),
+    opacity var(--t-1) ease;
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.96);
+  transition-duration: 80ms;
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.btn-primary {
+  background: var(--fill);
+  color: var(--fill-fg);
+}
+.btn-primary:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--fill) 86%, var(--bg));
+}
+.btn-secondary {
+  background: var(--hover);
+  color: var(--text);
+}
+.btn-secondary:hover:not(:disabled) {
+  background: var(--pressed);
+}
+/* Ghost: the accent as text, like a link that is a button. */
+.btn-ghost {
+  background: transparent;
+  color: var(--accent-strong);
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+/* Destructive: soft red, never a loud block. */
+.btn-danger,
+.btn-danger-outline {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+.btn-danger:hover:not(:disabled),
+.btn-danger-outline:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--danger) 18%, transparent);
+}
+.btn-sm {
+  min-height: var(--h-sm);
+  padding: 0 12px;
+  gap: 6px;
+  font-size: 13px;
+}
+.btn-lg {
+  min-height: var(--h-lg);
+  padding: 0 22px;
+  font-size: 15px;
+}
+.btn-block {
+  width: 100%;
+}
+.grow {
+  flex: 1;
+}
+/* A row of actions: it wraps, a growing (primary) one takes the whole first line, the destructive one sits apart at the end. */
+.actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.actions > .grow {
+  flex: 1 1 100%;
+}
+.actions > .btn-danger-outline {
+  margin-inline-start: auto;
+}
+
+/* ── Fields (system.css .input): filled, paper with the accent ring on focus ─ */
+.input {
+  width: 100%;
+  min-height: var(--h-lg);
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: var(--hover);
+  color: var(--text);
+  border: 1px solid transparent;
+  font-size: 15px;
+  line-height: 22px;
+  outline: none;
+  transition:
+    border-color var(--t-2) var(--ease-out),
+    box-shadow var(--t-2) var(--ease-out),
+    background-color var(--t-2) ease,
+    opacity var(--t-2) ease;
+}
+.input::placeholder {
+  color: var(--muted);
+}
+.input:hover:not(:disabled) {
+  background-color: var(--pressed);
+}
+.input:focus {
+  background-color: var(--surface);
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+.input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.input[aria-invalid="true"]:focus {
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+.input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+.field-help {
+  margin-top: 8px;
+  padding-inline: 18px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted);
+}
+
+/* ── Surfaces (system.css .card, .group, .tile): paper on the canvas, no borders ─ */
+.card {
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--e-1);
+  padding: 16px;
+}
+.group {
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--e-1);
+  overflow: hidden;
+}
+.group-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 10px 18px;
+  font-size: 14px;
+}
+.group-row + .group-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline: 18px;
+  height: 1px;
+  background: var(--border);
+}
+label.group-row {
+  cursor: pointer;
+  transition: background-color var(--t-1) ease;
+}
+label.group-row:hover {
+  background: var(--hover);
+}
+.group-text {
+  flex: 1;
+  min-width: 0;
+}
+.group-title {
+  display: block;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 20px;
+}
+.group-detail {
+  display: block;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted);
+}
+.group-value {
+  margin-inline-start: auto;
+  flex: none;
+  font-size: 14px;
+  color: var(--muted);
+}
+.tile {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.tile > span {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+.section-title {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--muted);
+  letter-spacing: -0.003em;
+  margin: 32px 0 8px;
+  padding-inline: 18px;
+}
+
+/* ── Small parts (system.css .badge, .dot) ────────────────────────────────── */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-full);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--hover);
+  color: var(--muted);
+  flex: none;
+}
+.badge-success {
+  background: var(--success-soft);
+  color: var(--success-text);
+}
+.badge-warn {
+  background: var(--warn-soft);
+  color: color-mix(in oklab, var(--warn) 45%, var(--text));
+} /* QA-143: AA on warn-soft, as system.css */
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+  flex: none;
+}
+.dot-success {
+  background: var(--success);
+}
+.dot-warn {
+  background: var(--warn);
+}
+.spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.75px solid color-mix(in oklab, currentColor 22%, transparent);
+  border-top-color: currentColor;
+  animation: vx-spin 0.7s linear infinite;
+  flex: none;
+  color: var(--muted);
+}
+.check {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--success);
+}
+/* Inline notice (ui.css .banner / .error-box): a soft tinted block. */
+.notice {
+  font-size: 13px;
+  line-height: 18px;
+  padding: 12px 16px;
+  border-radius: var(--r-lg);
+  background: var(--warn-soft);
+  color: var(--text);
+}
+.notice-danger {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+/* Switch: the web app's Toggle (48 x 28, iris when on, spring knob). The checkbox inside keeps the keyboard and the label. */
+.switch {
+  position: relative;
+  width: 48px;
+  height: 28px;
+  flex: none;
+  cursor: pointer;
+}
+.switch input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.switch span {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r-full);
+  background: var(--pressed);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  transition:
+    background-color var(--t-2) ease,
+    box-shadow var(--t-2) ease;
+  pointer-events: none;
+}
+.switch span::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow:
+    0 0 0 0.5px rgb(11 11 16 / 0.06),
+    0 1px 3px rgb(11 11 16 / 0.2);
+  transition: transform var(--t-2) var(--ease-spring);
+}
+.switch input:checked + span {
+  background: var(--accent);
+  box-shadow: none;
+}
+.switch input:checked + span::after {
+  transform: translateX(20px);
+}
+[dir="rtl"] .switch span::after {
+  left: auto;
+  right: 3px;
+}
+[dir="rtl"] .switch input:checked + span::after {
+  transform: translateX(-20px);
+}
+.switch input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.radio {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* ── Brand ────────────────────────────────────────────────────────────────── */
+.logo {
+  display: block;
+  flex: none;
+}
+.logo-ink {
+  fill: var(--logo-ink);
+}
+.logo-star {
+  fill: var(--logo-star);
+}
+/* Vixi the mascot: the whole figure, decorative, one per view. Never the logo. */
+.vixi {
+  display: block;
+  flex: none;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.vixi-float {
+  animation: vx-float 6s ease-in-out infinite;
+}
+
+/* ── Status panel (shared/ui.ts) ──────────────────────────────────────────── */
+.status-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 4px;
+  padding: 4px 8px 8px;
+}
+.hero-title {
+  margin-top: 8px;
+  font-family: var(--font-display);
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+.hero p {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+.code {
+  font-family: var(--font-mono);
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-align: center;
+  padding: 16px 8px;
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--e-1);
+  user-select: all;
+}
+.group-row .spinner,
+.group-row .check {
+  margin-inline-start: auto;
+}
+/* Words that sit on the canvas over or under a block line up with the rows inside it. */
+.stack .label,
+.stack > .caption:not(.center) {
+  padding-inline: 18px;
+}
+
+/* ── Motion (system.css vx-*) ─────────────────────────────────────────────── */
+@keyframes vx-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+}
+@keyframes vx-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+@keyframes vx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes vx-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+.vx-rise {
+  animation: vx-rise var(--t-3) var(--ease-out) both;
+}
+.vx-pop {
+  animation: vx-pop var(--t-2) var(--ease-spring) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .btn:active {
+    transform: none !important;
+  }
+}

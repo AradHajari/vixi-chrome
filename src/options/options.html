@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vixi for Chrome</title>
+    <link rel="stylesheet" href="ui.css" />
+    <style>
+      main {
+        max-width: 592px;
+        margin: 0 auto;
+        padding: 40px 16px 96px;
+      }
+      .logo {
+        margin: 0 18px 32px;
+      }
+      .page-title {
+        padding-inline: 18px;
+        font-family: var(--font-display);
+        font-size: 28px;
+        line-height: 34px;
+        font-weight: 650;
+        letter-spacing: -0.024em;
+      }
+      .page-lead {
+        margin-top: 6px;
+        padding-inline: 18px;
+        font-size: 15px;
+        line-height: 22px;
+        color: var(--muted);
+        text-wrap: pretty;
+      }
+      #welcome {
+        display: none;
+        align-items: center;
+        gap: 16px;
+        margin-top: 24px;
+      }
+      body.welcome #welcome {
+        display: flex;
+      }
+      #welcome h2 {
+        font-size: 16px;
+        line-height: 22px;
+        font-weight: 600;
+        margin-bottom: 4px;
+      }
+      #welcome p {
+        font-size: 14px;
+        line-height: 20px;
+        color: var(--muted);
+        text-wrap: pretty;
+      }
+      /* Narrow windows: the connection row's button or badge drops under the words instead of cutting them short. */
+      #status .group-row {
+        flex-wrap: wrap;
+      }
+      #status .group-text {
+        flex: 1 1 160px;
+      }
+      #status .group-row > .btn {
+        margin-inline-start: auto;
+      }
+      .field-row {
+        flex-wrap: wrap;
+      }
+      .field-row .input {
+        flex: 1 1 240px;
+        width: auto;
+      }
+      .field-row .group-title {
+        flex: 0 0 auto;
+      }
+      .custom-row {
+        padding-top: 0;
+        min-height: 0;
+        padding-bottom: 14px;
+      }
+      .custom-row::before {
+        display: none;
+      }
+      /* Trusting a self-hosted server: its own paper block under the list, the answer on the right. */
+      #server-confirm {
+        margin-top: 12px;
+        padding: 16px 18px;
+        border-radius: var(--r-lg);
+        background: var(--surface);
+        box-shadow: var(--e-1);
+      }
+      #server-confirm[hidden] {
+        display: none;
+      }
+      #server-confirm .field-help {
+        margin-top: 0;
+        padding-inline: 0;
+      }
+      #server-confirm .btn {
+        align-self: flex-end;
+      }
+      #server-others {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        line-height: 18px;
+      }
+      #server-others[hidden] {
+        display: none;
+      }
+      #server-others input {
+        flex: none;
+        width: 16px;
+        height: 16px;
+        margin: 0;
+        accent-color: var(--accent);
+      }
+      /* Save feedback floats over the page so nothing moves when it comes and goes: a glass capsule (app.css .app-toast). */
+      .toast {
+        position: fixed;
+        inset-inline: 0;
+        bottom: 24px;
+        display: flex;
+        justify-content: center;
+        pointer-events: none;
+      }
+      .toast > p {
+        padding: 8px 16px;
+        border-radius: var(--r-full);
+        background: var(--glass);
+        -webkit-backdrop-filter: var(--glass-blur);
+        backdrop-filter: var(--glass-blur);
+        box-shadow: var(--e-2);
+        font-size: 13px;
+        line-height: 18px;
+        font-weight: 500;
+        color: var(--text);
+        text-align: center;
+        animation: vx-pop var(--t-3) var(--ease-spring) both;
+      }
+      .toast > p:empty {
+        display: none;
+      }
+      .toast > p[data-kind="error"] {
+        color: var(--danger-text);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <svg
+        class="logo"
+        viewBox="0 0 1320 416"
+        width="63.46"
+        height="20"
+        role="img"
+        aria-label="Vixi AI"
+        focusable="false"
+      >
+        <path
+          class="logo-ink"
+          d="M0 4L116 4L252 326.6L388 4L504 4L332 412L172 412ZM568 4L672 4L672 412L568 412ZM1216 4L1320 4L1320 412L1216 412Z"
+        />
+        <g transform="translate(736 0)">
+          <path
+            class="logo-ink"
+            d="M30 0H94A30 30 0 0 1 124 30V94A30 30 0 0 1 94 124H30A30 30 0 0 1 0 94V30A30 30 0 0 1 30 0ZM322 0H386A30 30 0 0 1 416 30V94A30 30 0 0 1 386 124H322A30 30 0 0 1 292 94V30A30 30 0 0 1 322 0ZM30 292H94A30 30 0 0 1 124 322V386A30 30 0 0 1 94 416H30A30 30 0 0 1 0 386V322A30 30 0 0 1 30 292ZM322 292H386A30 30 0 0 1 416 322V386A30 30 0 0 1 386 416H322A30 30 0 0 1 292 386V322A30 30 0 0 1 322 292Z"
+          />
+          <path
+            class="logo-star"
+            d="M145 21L197.58 177.06A11 11 0 0 0 218.42 177.06L271 21L271 94A51 51 0 0 0 322 145L395 145L238.94 197.58A11 11 0 0 0 238.94 218.42L395 271L322 271A51 51 0 0 0 271 322L271 395L218.42 238.94A11 11 0 0 0 197.58 238.94L145 395L145 322A51 51 0 0 0 94 271L21 271L177.06 218.42A11 11 0 0 0 177.06 197.58L21 145L94 145A51 51 0 0 0 145 94L145 21Z"
+          />
+        </g>
+      </svg>
+      <h1 class="page-title">Vixi for Chrome</h1>
+      <p class="page-lead">Let Vixi see and use your Chrome tabs, with your logins.</p>
+
+      <section id="welcome" class="card vx-rise">
+        <img
+          class="vixi"
+          src="assets/vixi-wave.webp"
+          alt=""
+          aria-hidden="true"
+          width="64"
+          height="64"
+          draggable="false"
+        />
+        <div>
+          <h2>Welcome</h2>
+          <p>
+            Connect this browser to Vixi: in the Vixi app open Settings → Browser and click Connect,
+            or enter the server address and code below. Vixi only uses this browser when you ask,
+            and you can pause or disconnect it from the toolbar button.
+          </p>
+        </div>
+      </section>
+
+      <section>
+        <h2 class="section-title">Connection</h2>
+        <div id="status" class="stack" aria-live="polite"></div>
+      </section>
+
+      <section>
+        <h2 class="section-title">This browser</h2>
+        <div class="group">
+          <div class="group-row field-row">
+            <label class="group-title" for="device-name">Name shown in Vixi</label>
+            <input class="input" type="text" id="device-name" maxlength="80" />
+          </div>
+          <div class="group-row">
+            <label class="group-text" for="allow-evaluate"
+              ><span class="group-title">Let Vixi run page scripts</span
+              ><span class="group-detail"
+                >Vixi can run JavaScript in pages to read or change them.</span
+              ></label
+            >
+            <label class="switch"><input type="checkbox" id="allow-evaluate" /><span></span></label>
+          </div>
+        </div>
+      </section>
+      <div class="toast"><p id="saved" role="status"></p></div>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

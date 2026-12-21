@@ -1,0 +1,536 @@
+// The browser node: settings, pairing with a Vixi server (one-time code → long-lived token), the WebSocket with
+// reconnect/backoff, revocation, pause, and the status the popup shows. Chrome specifics are injected (see index.ts) so this
+// runs under tests with fakes.
+import {
+  type Settings,
+  DEFAULT_SETTINGS,
+  PAIR_PATH,
+  defaultDeviceName,
+  normalizeOrigin,
+  validateOffer,
+  wsUrl,
+} from "./config";
+import { Connection, type WsCtor } from "./connection";
+import { type Activity, Dispatcher, type ToolFn } from "./hnp";
+import type { KV } from "./store";
+import { type PairOffer, type Status, OFFER_KEY, SETTINGS_KEY, STATUS_KEY } from "../shared/types";
+
+const PAIRED = "paired";
+/** Server close codes that mean the token is no longer valid (device removed in the Vixi app). */
+export const CLOSE_REVOKED = new Set([4401, 4403]);
+/** The server dropped this socket for a newer one from the same device: never fight it with reconnects. */
+export const CLOSE_REPLACED = 4409;
+/** Pairing codes are short-lived; an offer older than this is dropped instead of failing on Connect. */
+export const OFFER_TTL_MS = 10 * 60_000;
+/** A socket that has not opened by now is stuck (a dead network never answers the TCP handshake): drop it and retry. */
+export const CONNECT_TIMEOUT_MS = 15_000;
+
+export interface Paired {
+  server: string;
+  deviceId: string;
+  token: string;
+}
+
+export type Badge = "online" | "busy" | "paused" | "off" | "reconnecting";
+
+export interface NodeDeps {
+  local: KV;
+  session: KV;
+  tools: Record<string, ToolFn>;
+  fetch: typeof fetch;
+  WebSocket: WsCtor;
+  setBadge: (b: Badge) => void;
+  broadcast?: (s: Status) => void;
+  tabTitle?: (tab: unknown) => Promise<string | null>;
+  /** Sends the current tab list (`tabs.update`); called on every (re)registration. */
+  onRegistered?: () => void;
+  /** Extra JSON-RPC methods served over the socket (stream.*). */
+  methods?: Record<string, (params: Record<string, unknown>) => unknown>;
+  /** The socket closed or was dropped on purpose (live streams end), or the user paused Vixi. */
+  onSocketClosed?: () => void;
+  onPaused?: () => void;
+  version: string;
+  userAgent: string;
+  browser: string;
+  now?: () => number;
+  heartbeatMs?: number;
+  random?: () => number;
+  /** First reconnect pause (doubles up to 30 s); 1 s by default. */
+  minBackoffMs?: number;
+  connectTimeoutMs?: number;
+  probeMs?: number;
+}
+
+export class BrowserNode {
+  status: Status = {
+    phase: "unpaired",
+    paused: false,
+    deviceId: null,
+    deviceName: "",
+    server: "",
+    registered: false,
+    offer: null,
+    activity: null,
+    error: null,
+    connectedSince: null,
+    reason: null,
+    lastTest: null,
+  };
+  conn: Connection | null = null;
+  readonly dispatcher: Dispatcher;
+  paired: Paired | null = null;
+  private settingsCache: Settings = { ...DEFAULT_SETTINGS };
+  private connecting: Promise<void> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private backoffMs: number;
+  private nextAttemptAt = 0;
+  private lastNudge = 0;
+  /** Closed with 4409: stay off until the user reconnects or pairs again (another socket now holds this device). */
+  private replaced = false;
+  private activities = new Map<string, { tool: string; tabTitle: string | null }>();
+  private now: () => number;
+
+  constructor(private d: NodeDeps) {
+    this.now = d.now ?? Date.now;
+    this.backoffMs = d.minBackoffMs ?? 1000;
+    this.dispatcher = new Dispatcher({
+      tools: d.tools,
+      registerParams: () => this.registerParams(),
+      notify: (method, params) => this.conn?.notify(method, params),
+      isPaused: () => this.settingsCache.paused,
+      onActivity: (a) => void this.onActivity(a),
+      maxTimeoutS: 960, // browser.handoff waits up to 15 minutes for the user
+      methods: d.methods,
+    });
+  }
+
+  // ------------------------------------------------------------------ settings / status
+  async settings(): Promise<Settings> {
+    const s = {
+      ...DEFAULT_SETTINGS,
+      ...((await this.d.local.get<Partial<Settings>>(SETTINGS_KEY)) ?? {}),
+    };
+    if (!s.deviceName.trim()) s.deviceName = defaultDeviceName(this.d.userAgent);
+    this.settingsCache = s;
+    return s;
+  }
+
+  /** `node.register` params (BROWSER_EXTENSION_PROTOCOL.register in packages/contracts). */
+  registerParams(): Record<string, unknown> {
+    return {
+      deviceId: this.paired?.deviceId ?? null,
+      label: this.settingsCache.deviceName,
+      browser: this.d.browser,
+      extensionVersion: this.d.version,
+      tools: Object.keys(this.d.tools).sort(),
+    };
+  }
+
+  private async setStatus(patch: Partial<Status>) {
+    if (patch.error === null && !("reason" in patch)) patch = { ...patch, reason: null };
+    this.status = {
+      ...this.status,
+      ...patch,
+      paused: this.settingsCache.paused,
+      deviceName: this.settingsCache.deviceName,
+    };
+    const s = this.status;
+    this.d.setBadge(
+      s.phase !== "online"
+        ? s.phase === "connecting" || s.phase === "offline"
+          ? "reconnecting"
+          : "off"
+        : s.paused
+          ? "paused"
+          : s.activity
+            ? "busy"
+            : "online",
+    );
+    await this.d.session.set(STATUS_KEY, s).catch(() => undefined);
+    this.d.broadcast?.(s);
+  }
+
+  async getStatus(): Promise<Status> {
+    return this.status;
+  }
+
+  // ------------------------------------------------------------------ lifecycle
+  async init(): Promise<void> {
+    await this.settings();
+    this.paired = (await this.d.local.get<Paired>(PAIRED)) ?? null;
+    const offer = await this.storedOffer();
+    const last = await this.d.session.get<Status>(STATUS_KEY).catch(() => undefined);
+    if (this.paired) {
+      await this.setStatus({
+        phase: "connecting",
+        deviceId: this.paired.deviceId,
+        server: this.paired.server,
+        offer,
+        error: null,
+      });
+      void this.ensureConnected();
+    } else {
+      await this.setStatus({
+        phase: last?.phase === "revoked" ? "revoked" : "unpaired",
+        server: last?.server ?? "",
+        offer,
+        error: last?.error ?? null,
+      });
+    }
+  }
+
+  /** Called by the 1-minute chrome.alarms watchdog (and on worker start-up). */
+  async watchdog(): Promise<void> {
+    await this.settings();
+    if (this.paired && !this.replaced && !this.conn?.isOpen && this.now() >= this.nextAttemptAt) {
+      this.nextAttemptAt = 0;
+      void this.ensureConnected();
+    }
+  }
+
+  // ------------------------------------------------------------------ pairing
+  /** Exchanges a one-time code from the Vixi app (Settings → Browser) for this browser's token. */
+  async pair(rawServer: string, rawCode: string): Promise<Status> {
+    const server = normalizeOrigin(rawServer);
+    const code = rawCode.replace(/\s+/g, "").toUpperCase();
+    if (!server)
+      return this.pairFailed("", "Enter the Vixi server address, like http://localhost:3773.");
+    if (!code) return this.pairFailed(server, "Enter the code shown in Vixi → Settings → Browser.");
+    const s = await this.settings();
+    await this.setStatus({ phase: "pairing", server, error: null });
+    let r: Response;
+    try {
+      r = await this.d.fetch(`${server}${PAIR_PATH}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({
+          code,
+          label: s.deviceName,
+          browser: this.d.browser,
+          extensionVersion: this.d.version,
+        }),
+      });
+    } catch {
+      return this.pairFailed(
+        server,
+        `Can't reach ${new URL(server).host}. Check the address and that Vixi is running.`,
+        "network",
+      );
+    }
+    if (!r.ok) {
+      const msg = [400, 401, 403, 404, 410].includes(r.status)
+        ? "That code is wrong or expired. Get a new one in Vixi → Settings → Browser."
+        : `Vixi answered HTTP ${r.status}.`;
+      return this.pairFailed(server, msg, r.status >= 500 ? "server" : null);
+    }
+    const j = (await r.json().catch(() => ({}))) as { deviceId?: unknown; token?: unknown };
+    if (typeof j.deviceId !== "string" || typeof j.token !== "string" || !j.token)
+      return this.pairFailed(server, "Vixi sent an unexpected answer.", "server");
+    // The old pairing (if any) is only dropped once the new one is in hand: a failed re-pair keeps it.
+    if (this.paired) await this.forget();
+    this.paired = { server, deviceId: j.deviceId, token: j.token };
+    this.replaced = false;
+    await this.d.local.set(PAIRED, this.paired);
+    await this.clearOffer();
+    await this.setStatus({
+      phase: "connecting",
+      deviceId: j.deviceId,
+      server,
+      offer: null,
+      error: null,
+    });
+    this.backoffMs = this.d.minBackoffMs ?? 1000;
+    this.nextAttemptAt = 0;
+    void this.ensureConnected();
+    return this.status;
+  }
+
+  private async pairFailed(
+    server: string,
+    error: string,
+    reason: Status["reason"] = null,
+  ): Promise<Status> {
+    await this.setStatus({ phase: "unpaired", server, error, reason });
+    return this.status;
+  }
+
+  /** A page offered one-click pairing. Never pairs by itself: stored until the user confirms it. */
+  async offer(
+    raw: { code?: unknown; server?: unknown },
+    pageOrigin: string,
+  ): Promise<PairOffer | null> {
+    const valid = validateOffer(raw, pageOrigin);
+    if (!valid) return null;
+    const offer: PairOffer = { ...valid, expiresAt: this.now() + OFFER_TTL_MS };
+    if (this.paired?.server === offer.server && this.conn?.isOpen) return null; // already connected there
+    await this.d.session.set(OFFER_KEY, offer);
+    await this.setStatus({ offer });
+    return offer;
+  }
+
+  async acceptOffer(): Promise<Status> {
+    const offer = await this.storedOffer();
+    if (!offer) {
+      await this.setStatus({
+        offer: null,
+        error: "That pairing link expired. Get a new one in Vixi → Settings → Browser.",
+      });
+      return this.status;
+    }
+    return this.pair(offer.server, offer.code);
+  }
+
+  async dismissOffer(): Promise<Status> {
+    await this.clearOffer();
+    await this.setStatus({ offer: null });
+    return this.status;
+  }
+
+  private async storedOffer(): Promise<PairOffer | null> {
+    const offer =
+      this.status.offer ??
+      (await this.d.session.get<PairOffer>(OFFER_KEY).catch(() => undefined)) ??
+      null;
+    if (offer && offer.expiresAt != null && this.now() > offer.expiresAt) {
+      await this.clearOffer();
+      return null;
+    }
+    return offer;
+  }
+
+  private async clearOffer() {
+    await this.d.session.remove(OFFER_KEY).catch(() => undefined);
+  }
+
+  // ------------------------------------------------------------------ connection
+  ensureConnected(): Promise<void> {
+    if (this.connecting) return this.connecting;
+    const p: Promise<void> = this.connect().finally(() => {
+      if (this.connecting === p) this.connecting = null;
+    });
+    this.connecting = p;
+    return p;
+  }
+
+  private async connect(): Promise<void> {
+    if (this.conn) return;
+    const paired = this.paired;
+    if (!paired) {
+      await this.setStatus({ phase: this.status.phase === "revoked" ? "revoked" : "unpaired" });
+      return;
+    }
+    await this.settings();
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    if (this.status.phase !== "online")
+      await this.setStatus({ phase: "connecting", error: null, reason: null });
+    // Disconnected or re-paired while awaiting: never open a socket with a token that is no longer ours.
+    if (this.paired !== paired || this.conn) return this.conn ? undefined : this.connect();
+    const conn = new Connection(
+      wsUrl(paired.server),
+      paired.token,
+      this.dispatcher,
+      () => this.registerParams(),
+      {
+        onOpen: () =>
+          void this.setStatus({
+            phase: "online",
+            error: null,
+            reason: null,
+            connectedSince: this.now(),
+            deviceId: paired.deviceId,
+          }),
+        onRegistered: () => {
+          void this.setStatus({ registered: true });
+          this.d.onRegistered?.();
+        },
+        onRegisterFailed: () => void this.setStatus({ registered: false }),
+      },
+      this.d.WebSocket,
+      this.d.heartbeatMs,
+    );
+    this.conn = conn;
+    void conn.closed.then((info) => this.onClosed(conn, info));
+    const stuck = setTimeout(() => {
+      if (!conn.isOpen) conn.abandon(1006, "connect timeout");
+    }, this.d.connectTimeoutMs ?? CONNECT_TIMEOUT_MS);
+    try {
+      await conn.opened;
+    } catch {
+      return; // onClosed handles it
+    } finally {
+      clearTimeout(stuck);
+    }
+  }
+
+  private async onClosed(
+    conn: Connection,
+    info: { code: number; reason: string; opened: boolean },
+  ) {
+    if (this.conn !== conn) return;
+    this.conn = null;
+    this.d.onSocketClosed?.();
+    if (CLOSE_REVOKED.has(info.code)) return this.onRevoked();
+    if (!this.paired) return; // disconnected on purpose
+    this.dispatcher.cancelRunning("the connection to Vixi dropped");
+    if (info.code === CLOSE_REPLACED) {
+      this.replaced = true;
+      if (this.retryTimer) clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      await this.setStatus({
+        phase: "offline",
+        registered: false,
+        connectedSince: null,
+        reason: null,
+        error:
+          "This browser connected to Vixi again from somewhere else. Press Reconnect to use it here.",
+      });
+      return;
+    }
+    if (info.opened && this.now() - conn.openedAt > 60_000)
+      this.backoffMs = this.d.minBackoffMs ?? 1000;
+    await this.setStatus({
+      phase: "offline",
+      registered: false,
+      connectedSince: null,
+      reason: info.opened ? null : "network",
+      error: info.opened ? null : "Cannot reach Vixi; retrying",
+    });
+    this.scheduleRetry();
+  }
+
+  private scheduleRetry() {
+    const rnd = this.d.random ?? Math.random;
+    const delay = Math.min(this.backoffMs, 30_000) * (0.8 + 0.4 * rnd());
+    this.backoffMs = Math.min(this.backoffMs * 2, 30_000);
+    this.nextAttemptAt = this.now() + delay;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.ensureConnected();
+    }, delay);
+  }
+
+  private async onRevoked() {
+    const server = this.paired?.server ?? this.status.server;
+    await this.forget();
+    await this.setStatus({
+      phase: "revoked",
+      server,
+      deviceId: null,
+      registered: false,
+      connectedSince: null,
+      reason: null,
+      error: "This browser was removed in the Vixi app. Connect it again with a new code.",
+    });
+  }
+
+  private async forget() {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    await this.d.local.remove(PAIRED);
+    this.paired = null;
+    const c = this.conn;
+    this.conn = null;
+    c?.close(1000, "forget");
+    if (c) this.d.onSocketClosed?.();
+    this.dispatcher.cancelRunning("this browser was disconnected from Vixi");
+  }
+
+  /** Forgets the token locally. Revoking the device on the server is done from the Vixi app. */
+  async disconnect(): Promise<Status> {
+    const server = this.paired?.server ?? this.status.server;
+    await this.forget();
+    await this.settings();
+    await this.setStatus({
+      phase: "unpaired",
+      server,
+      deviceId: null,
+      registered: false,
+      connectedSince: null,
+      error: null,
+      activity: null,
+    });
+    return this.status;
+  }
+
+  async setPaused(paused: boolean): Promise<Status> {
+    const raw = (await this.d.local.get<Partial<Settings>>(SETTINGS_KEY)) ?? {};
+    await this.d.local.set(SETTINGS_KEY, { ...raw, paused });
+    await this.settings();
+    if (paused) this.d.onPaused?.();
+    await this.setStatus({});
+    return this.status;
+  }
+
+  async settingsChanged(): Promise<Status> {
+    const prevName = this.settingsCache.deviceName;
+    const s = await this.settings();
+    await this.setStatus({});
+    if (prevName !== s.deviceName && this.conn?.isOpen) void this.conn.register();
+    return this.status;
+  }
+
+  /** Wake-up fast path (throttled to once per 3 s): reconnect now if there is no socket, probe the one there is. */
+  async nudge(): Promise<void> {
+    const now = this.now();
+    if (now - this.lastNudge < 3000) return;
+    this.lastNudge = now;
+    if (!this.paired || this.replaced) return;
+    if (this.conn?.isOpen) void this.conn.probe(this.d.probeMs);
+    else if (!this.conn) {
+      this.backoffMs = this.d.minBackoffMs ?? 1000;
+      this.nextAttemptAt = 0;
+      void this.ensureConnected();
+    }
+  }
+
+  async testConnection(): Promise<Status> {
+    let ok = false;
+    if (this.conn?.isOpen) ok = await this.conn.probe(this.d.probeMs);
+    else if (this.paired) {
+      await this.reconnect();
+      ok = !!this.conn?.isOpen;
+    }
+    await this.setStatus({ lastTest: { ok, at: this.now() } });
+    return this.status;
+  }
+
+  async reconnect(): Promise<Status> {
+    this.replaced = false;
+    this.backoffMs = this.d.minBackoffMs ?? 1000;
+    this.nextAttemptAt = 0;
+    const stuck = this.conn;
+    if (stuck && !stuck.isOpen) {
+      this.conn = null;
+      this.connecting = null;
+      stuck.close(1000, "retry");
+    }
+    await this.ensureConnected();
+    return this.status;
+  }
+
+  /** Extension → server notification (e.g. `tabs.update`); dropped when not connected. */
+  notify(method: string, params: unknown) {
+    if (this.conn?.isOpen) this.conn.notify(method, params);
+  }
+
+  // ------------------------------------------------------------------ activity
+  private async onActivity(a: Activity) {
+    if (a.phase === "start") {
+      this.activities.set(a.callId, { tool: a.tool, tabTitle: null });
+      if (a.args.tab != null && this.d.tabTitle) {
+        void this.d
+          .tabTitle(a.args.tab)
+          .catch(() => null)
+          .then(async (title) => {
+            const cur = this.activities.get(a.callId);
+            if (!cur || !title) return;
+            this.activities.set(a.callId, { ...cur, tabTitle: title });
+            await this.setStatus({ activity: [...this.activities.values()].pop() ?? null });
+          });
+      }
+    } else this.activities.delete(a.callId);
+    await this.setStatus({ activity: [...this.activities.values()].pop() ?? null });
+  }
+}

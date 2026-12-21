@@ -1,0 +1,346 @@
+// Wires the store, bridge and chrome_* tools into one MCP handler (cli.ts runs it over stdio; tests call it in-process).
+// The port owner holds the browser connection and writes bridge.json; everyone else proxies chrome_* calls to its /mcp-rpc.
+// Under cli.ts the owner is a detached `cli.mjs serve` daemon, so the port outlives every agent turn (a stdio process that
+// owned it took the extension offline whenever its session ended). Without `spawnDaemon` the first process to bind owns it.
+import { randomBytes } from "node:crypto";
+import { readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { request } from "node:http";
+import { connect } from "node:net";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Bridge, RPC_PATH } from "./bridge";
+import { type CallResult, type ToolDef, createMcpHandler } from "./mcp";
+import { DeviceStore, PairingCodes, homeDir } from "./store";
+import { chromeTools, toolTimeoutMs } from "./tools";
+
+declare const __VIXI_MCP_VERSION__: string | undefined;
+const VERSION = typeof __VIXI_MCP_VERSION__ === "string" ? __VIXI_MCP_VERSION__ : "dev";
+export const DEFAULT_PORT = 19989;
+/** After taking over the port, how long a browser call waits for the extension to reconnect (its backoff is 1–30 s). */
+const RECONNECT_WAIT_MS = 15_000;
+const NO_BROWSER_TOOLS = new Set(["chrome_status", "chrome_connect", "chrome_set_default"]);
+
+interface BridgeFile {
+  pid: number;
+  port: number;
+  token: string;
+}
+
+type Forwarded =
+  | { kind: "ok"; result: CallResult }
+  | { kind: "failed"; error: string }
+  | { kind: "unauthorized" }
+  | { kind: "refused" }
+  | { kind: "reset" }
+  | { kind: "timeout" };
+
+const isAlive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+const isListening = (port: number, timeoutMs = 500) =>
+  new Promise<boolean>((resolve) => {
+    const sock = connect({ host: "127.0.0.1", port });
+    const done = (v: boolean) => {
+      sock.destroy();
+      resolve(v);
+    };
+    sock.setTimeout(timeoutMs, () => done(false));
+    sock.once("connect", () => done(true));
+    sock.once("error", () => done(false));
+  });
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const errorResult = (text: string): CallResult => ({
+  content: [{ type: "text", text }],
+  isError: true,
+});
+
+function forward(
+  owner: BridgeFile,
+  name: string,
+  args: unknown,
+  timeoutMs: number,
+): Promise<Forwarded> {
+  return new Promise((resolve) => {
+    const body = JSON.stringify({ name, arguments: args });
+    let settled = false;
+    const finish = (f: Forwarded) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(f);
+    };
+    const req = request(
+      {
+        host: "127.0.0.1",
+        port: owner.port,
+        path: RPC_PATH,
+        method: "POST",
+        agent: false,
+        headers: {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(body),
+          authorization: `Bearer ${owner.token}`,
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("error", () => finish({ kind: "reset" }));
+        res.on("end", () => {
+          if (res.statusCode === 401) return finish({ kind: "unauthorized" });
+          try {
+            const j = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+              ok?: boolean;
+              result?: CallResult;
+              error?: string;
+            };
+            finish(
+              j.ok && j.result
+                ? { kind: "ok", result: j.result }
+                : { kind: "failed", error: String(j.error ?? `HTTP ${res.statusCode}`) },
+            );
+          } catch {
+            finish({ kind: "reset" });
+          }
+        });
+      },
+    );
+    const timer = setTimeout(() => {
+      req.destroy();
+      finish({ kind: "timeout" });
+    }, timeoutMs);
+    req.on("error", (e: NodeJS.ErrnoException) =>
+      finish({ kind: e.code === "ECONNREFUSED" ? "refused" : "reset" }),
+    );
+    req.end(body);
+  });
+}
+
+export function createServer(
+  o: {
+    env?: NodeJS.ProcessEnv;
+    port?: number;
+    distPath?: string;
+    log?: (m: string) => void;
+    /** Starts a detached owner (`cli.mjs serve`) instead of binding the port in this short-lived process. */
+    spawnDaemon?: () => void;
+    daemonReadyMs?: number;
+  } = {},
+) {
+  const env = o.env ?? process.env;
+  const log = o.log ?? (() => undefined);
+  const store = new DeviceStore(homeDir(env));
+  const codes = new PairingCodes();
+  const distPath = o.distPath ?? fileURLToPath(new URL("../dist", import.meta.url));
+  const envPort = Number(env.VIXI_CHROME_PORT);
+  const port = o.port ?? (Number.isInteger(envPort) && envPort > 0 ? envPort : DEFAULT_PORT);
+  const bridge = new Bridge({ store, codes, port, distPath, log });
+  const local = chromeTools({ bridge, store, codes, distPath });
+  const localByName = new Map(local.map((t) => [t.name, t]));
+  const secret = randomBytes(32).toString("base64url");
+  const file = join(store.dir, "bridge.json");
+  let owner = false;
+
+  bridge.setRpc({
+    secret,
+    call: async (name, args) => {
+      const t = localByName.get(name);
+      if (!t) throw new Error(`Unknown tool: ${name}`);
+      return t.run(args);
+    },
+  });
+
+  const readOwner = (): BridgeFile | null => {
+    try {
+      const j = JSON.parse(readFileSync(file, "utf8")) as Partial<BridgeFile>;
+      if (typeof j.pid !== "number" || typeof j.port !== "number" || typeof j.token !== "string")
+        return null;
+      return j.port === port && isAlive(j.pid) ? (j as BridgeFile) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const writeOwner = () => {
+    mkdirSync(store.dir, { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(
+      tmp,
+      JSON.stringify({ pid: process.pid, port: bridge.port, token: secret }) + "\n",
+      {
+        mode: 0o600,
+      },
+    );
+    renameSync(tmp, file);
+  };
+
+  /** Removes bridge.json only while it still names this process (a newer owner may have replaced it). */
+  const removeOwner = () => {
+    try {
+      const j = JSON.parse(readFileSync(file, "utf8")) as Partial<BridgeFile>;
+      if (j.pid === process.pid && j.token === secret) rmSync(file, { force: true });
+    } catch {
+      /* already gone */
+    }
+  };
+
+  // A random port cannot be found by another process, so port 0 always runs in-process.
+  const spawnDaemon = port === 0 ? undefined : o.spawnDaemon;
+  const daemonReadyMs = o.daemonReadyMs ?? 4_000;
+
+  const healthyOwner = async () => {
+    const found = readOwner();
+    return found && (await isListening(found.port)) ? found : null;
+  };
+
+  /** Makes sure a live owner holds the port, starting the daemon when none does; binds in-process only as a last resort. */
+  const ensureDaemon = async (spawn: () => void) => {
+    if (await healthyOwner()) return;
+    if (!(await isListening(port))) {
+      log(`starting the vixi-chrome daemon on port ${port}`);
+      try {
+        spawn();
+      } catch (e) {
+        log(`could not start the daemon: ${(e as Error).message}`);
+      }
+    }
+    const deadline = Date.now() + daemonReadyMs;
+    while (Date.now() < deadline) {
+      const found = await healthyOwner();
+      if (found) return void log(`proxying to the vixi-chrome daemon (pid ${found.pid})`);
+      await sleep(100);
+    }
+    log("the daemon did not come up; owning the bridge in this process");
+    await bind();
+  };
+
+  const bind = async () => {
+    const st = await bridge.start();
+    if (st.kind === "listening") {
+      owner = true;
+      writeOwner();
+      log(`owning the Chrome bridge on port ${bridge.port}`);
+    } else if (st.kind === "inuse") {
+      const o = readOwner();
+      log(o ? `proxying to the vixi-chrome owner (pid ${o.pid})` : `port ${port} is in use`);
+    }
+  };
+
+  let claiming: Promise<void> | null = null;
+  /** Finds or becomes the port owner; afterwards this process either owns the browser connection or proxies. */
+  const claim = () =>
+    (claiming ??= (spawnDaemon ? ensureDaemon(spawnDaemon) : bind()).finally(() => {
+      claiming = null;
+    }));
+
+  const runLocal = async (t: ToolDef, args: Record<string, unknown>, promoted: boolean) => {
+    if (
+      promoted &&
+      !NO_BROWSER_TOOLS.has(t.name) &&
+      store.read().devices.length &&
+      !bridge.devices().some((d) => d.online)
+    )
+      await bridge.waitForOnline(RECONNECT_WAIT_MS);
+    return t.run(args);
+  };
+
+  const asProxy = (name: string, r: CallResult, o: BridgeFile): CallResult => {
+    if (name !== "chrome_status" || r.content[0]?.type !== "text") return r;
+    try {
+      const s = JSON.parse(r.content[0].text) as Record<string, unknown>;
+      const text = JSON.stringify(
+        { ...s, bridge: "proxy", pid: process.pid, ownerPid: o.pid },
+        null,
+        2,
+      );
+      return { ...r, content: [{ type: "text", text }] };
+    } catch {
+      return r;
+    }
+  };
+
+  const run = async (t: ToolDef, args: Record<string, unknown>): Promise<CallResult> => {
+    if (!owner) {
+      let o = readOwner();
+      if (!o) {
+        await claim();
+        if (owner) return runLocal(t, args, true);
+        o = readOwner();
+      }
+      if (!o) {
+        if (t.name === "chrome_status") return t.run(args);
+        return errorResult(
+          `Port ${port} is held by a program that is not a vixi-chrome owner. Set VIXI_CHROME_PORT to a free port (the extension must then be re-paired).`,
+        );
+      }
+      const timeoutMs = Math.max(toolTimeoutMs(t.name, args) + 10_000, 15_000);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const r = await forward(o, t.name, args, timeoutMs);
+        switch (r.kind) {
+          case "ok":
+            return asProxy(t.name, r.result, o);
+          case "failed":
+            return errorResult(r.error);
+          case "timeout":
+            return errorResult(
+              `${t.name} got no answer from the vixi-chrome owner (pid ${o.pid}) in ${timeoutMs} ms.`,
+            );
+          case "reset":
+            // The owner died mid-call: the action may or may not have happened, so do not replay it.
+            void claim();
+            return errorResult(
+              `retryable: the vixi-chrome process owning the browser connection (pid ${o.pid}) exited during ${t.name}. Check the page state, then retry.`,
+            );
+          case "refused":
+          case "unauthorized": {
+            if (r.kind === "refused") {
+              await claim();
+              if (owner) return runLocal(t, args, true);
+            }
+            const next = readOwner();
+            if (!next) break;
+            o = next;
+          }
+        }
+      }
+      return errorResult(
+        "retryable: could not reach the vixi-chrome owner; retry in a few seconds.",
+      );
+    }
+    return t.run(args);
+  };
+
+  const handle = createMcpHandler({
+    name: "vixi-chrome",
+    version: VERSION,
+    instructions:
+      "Vixi for Chrome controls the user's real authenticated Chrome tabs in the background without stealing the user's screen or focus. Start with chrome_status (or chrome_connect if unpaired); prefer this over headless browsers when the user needs their logged-in Chrome session or existing tabs. Be fast and token-efficient: chrome_snapshot defaults to compact interactiveOnly: true (pass false only for full page text), and batch multi-step actions with chrome_batch (with snapshot: true) in one call. Use chrome_draw, chrome_mouse, and highRes screenshots when delicate accuracy is needed. Agent-opened tabs run in a dedicated background Vixi window; always close temporary tabs you opened with chrome_close when done, and keep open tabs the user asked for or was already using. Use chrome_handoff for logins, 2FA, payments, or CAPTCHAs.",
+    tools: local.map((t) => ({ ...t, run: (args) => run(t, args) })),
+  });
+
+  return {
+    bridge,
+    store,
+    codes,
+    handle,
+    distPath,
+    get role(): "owner" | "proxy" {
+      return owner ? "owner" : "proxy";
+    },
+    start: claim,
+    hasOwner: () => readOwner() !== null,
+    async close() {
+      if (owner) removeOwner();
+      owner = false;
+      await bridge.close();
+    },
+  };
+}

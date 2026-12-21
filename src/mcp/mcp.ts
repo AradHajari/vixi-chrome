@@ -1,0 +1,130 @@
+// Just enough MCP (JSON-RPC 2.0 over newline-delimited stdio) for tools: initialize, tools/list, tools/call, ping.
+import type { Readable, Writable } from "node:stream";
+
+export const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+export const DEFAULT_PROTOCOL = "2025-06-18";
+
+export type Content =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
+
+export interface CallResult {
+  content: Content[];
+  isError?: boolean;
+}
+
+export interface ToolDef {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  run: (args: Record<string, unknown>) => Promise<CallResult>;
+}
+
+type Json = Record<string, unknown>;
+
+const rpcError = (id: unknown, code: number, message: string) => ({
+  jsonrpc: "2.0",
+  id,
+  error: { code, message },
+});
+
+export function createMcpHandler(o: {
+  name: string;
+  version: string;
+  tools: ToolDef[];
+  instructions?: string;
+}) {
+  const byName = new Map(o.tools.map((t) => [t.name, t]));
+  return async function handle(msg: unknown): Promise<Json | null> {
+    const m = msg as Json;
+    if (!m || typeof m !== "object" || typeof m.method !== "string") {
+      return m && typeof m === "object" && "id" in m
+        ? rpcError(m.id, -32600, "Invalid request")
+        : null;
+    }
+    const isNote = !("id" in m) || m.id === null;
+    const params = (m.params && typeof m.params === "object" ? m.params : {}) as Json;
+    const ok = (result: unknown) => (isNote ? null : { jsonrpc: "2.0", id: m.id, result });
+    switch (m.method) {
+      case "initialize": {
+        const asked = params.protocolVersion;
+        const protocolVersion =
+          typeof asked === "string" && SUPPORTED_PROTOCOLS.includes(asked)
+            ? asked
+            : DEFAULT_PROTOCOL;
+        return ok({
+          protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: o.name, version: o.version },
+          ...(o.instructions ? { instructions: o.instructions } : {}),
+        });
+      }
+      case "ping":
+        return ok({});
+      case "tools/list":
+        return ok({
+          tools: o.tools.map(({ name, description, inputSchema }) => ({
+            name,
+            description,
+            inputSchema,
+          })),
+        });
+      case "tools/call": {
+        const tool = typeof params.name === "string" ? byName.get(params.name) : undefined;
+        if (!tool)
+          return isNote ? null : rpcError(m.id, -32602, `Unknown tool: ${String(params.name)}`);
+        const args = (
+          params.arguments && typeof params.arguments === "object" ? params.arguments : {}
+        ) as Json;
+        try {
+          return ok(await tool.run(args));
+        } catch (e) {
+          return ok({
+            content: [{ type: "text", text: (e as Error)?.message ?? String(e) }],
+            isError: true,
+          });
+        }
+      }
+      default:
+        if (isNote) return null;
+        return rpcError(m.id, -32601, `Method not found: ${m.method}`);
+    }
+  };
+}
+
+/** Reads newline-delimited JSON-RPC from `input` and writes answers to `output`; requests run concurrently. */
+export function serveStdio(
+  handle: (msg: unknown) => Promise<Json | null>,
+  input: Readable,
+  output: Writable,
+): Promise<void> {
+  let buf = "";
+  const write = (body: unknown) => output.write(JSON.stringify(body) + "\n");
+  const line = (raw: string) => {
+    const s = raw.trim();
+    if (!s) return;
+    let msg: unknown;
+    try {
+      msg = JSON.parse(s);
+    } catch {
+      write(rpcError(null, -32700, "Parse error"));
+      return;
+    }
+    const batch = Array.isArray(msg) ? msg : [msg];
+    for (const one of batch)
+      void handle(one).then(
+        (r) => r && write(r),
+        (e) => write(rpcError((one as Json)?.id ?? null, -32603, String(e))),
+      );
+  };
+  input.setEncoding("utf8");
+  input.on("data", (chunk: string) => {
+    buf += chunk;
+    let i: number;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      line(buf.slice(0, i));
+      buf = buf.slice(i + 1);
+    }
+  });
+  return new Promise((resolve) => input.on("end", () => resolve()));
+}

@@ -1,0 +1,313 @@
+// @vitest-environment happy-dom
+// The AI cursor layer of the in-page overlay (src/page/overlay.ts): messages in, DOM state and the glide time out.
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+type Listener = (m: unknown, sender: unknown, respond: (r: unknown) => void) => boolean;
+let listener: Listener;
+let shadow: ShadowRoot;
+
+beforeAll(async () => {
+  // The overlay's shadow root is closed on purpose; the test reads it through attachShadow.
+  const attach = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function (init: ShadowRootInit) {
+    shadow = attach.call(this, { ...init, mode: "open" });
+    return shadow;
+  };
+  (globalThis as unknown as { chrome: unknown }).chrome = {
+    runtime: {
+      onMessage: {
+        addListener: (l: Listener) => {
+          listener = l;
+        },
+      },
+      sendMessage: () => Promise.resolve(null),
+    },
+    i18n: { getUILanguage: () => "en-US" },
+  };
+  Object.defineProperty(window, "innerWidth", { value: 1000, configurable: true });
+  Object.defineProperty(window, "innerHeight", { value: 700, configurable: true });
+  await import("../src/page/overlay");
+});
+
+const send = (m: Record<string, unknown>) => {
+  let out: { ok?: boolean; ms?: number } = {};
+  listener({ type: "vixi:overlay", ...m }, {}, (r) => {
+    out = r as typeof out;
+  });
+  return out;
+};
+const cur = () => shadow.querySelector(".cur") as HTMLElement;
+const text = () => shadow.querySelector(".cur-text")!.textContent;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  send({ op: "remove" });
+  send({ op: "set", state: "active" });
+});
+afterEach(() => vi.useRealTimers());
+
+describe("overlay cursor", () => {
+  it("is pointer-events:none, lives in the shadow root, and starts hidden", () => {
+    expect(cur()).toBeTruthy();
+    expect(cur().classList.contains("on")).toBe(false);
+    expect(
+      shadow.adoptedStyleSheets.length + shadow.querySelectorAll("style").length,
+    ).toBeGreaterThan(0);
+    const css =
+      shadow.adoptedStyleSheets
+        .map((s) =>
+          Array.from(s.cssRules)
+            .map((r) => r.cssText)
+            .join("\n"),
+        )
+        .join("\n") + [...shadow.querySelectorAll("style")].map((s) => s.textContent).join("\n");
+    expect(css).toMatch(/\.cur \{[^}]*pointer-events: none/);
+    expect(css).toMatch(/\.cur \{[^}]*z-index: 2147483647/);
+  });
+
+  const REST = "translate3d(958px, 658px, 0)"; // bottom-right: 24 px inset + the arrow's reach, in a 1000 x 700 viewport
+
+  it("rests in the bottom-right corner with a status label when nothing points anywhere", () => {
+    const a = send({ op: "cursor", action: "move", labelKey: "reading" });
+    expect(a.ok).toBe(true);
+    expect(cur().classList.contains("on")).toBe(true);
+    expect(cur().hasAttribute("data-rest")).toBe(true);
+    expect(cur().style.transform).toBe(REST);
+    expect(text()).toBe("Reading the page");
+    send({ op: "cursor", action: "move", labelKey: "viewing" });
+    expect(text()).toBe("Viewing the page");
+    send({ op: "cursor", action: "move", labelKey: "searching" });
+    expect(text()).toBe("Searching the page");
+    expect(cur().style.transform).toBe(REST);
+  });
+
+  it("typing and scrolling are statuses at rest: a point in the message is ignored", () => {
+    send({ op: "cursor", x: 200, y: 150, action: "type", labelKey: "type", labelArg: "Email" });
+    expect(cur().style.transform).toBe(REST);
+    expect(cur().getAttribute("data-action")).toBe("type");
+    expect(text()).toBe("Typing in Email");
+    send({ op: "cursor", x: 200, y: 150, action: "scroll", labelKey: "scrollUp", dir: "up" });
+    expect(cur().style.transform).toBe(REST);
+    expect(cur().getAttribute("data-action")).toBe("scroll");
+    expect(cur().getAttribute("data-dir")).toBe("up");
+    expect(text()).toBe("Scrolling up");
+  });
+
+  it("a mouse action glides from rest to the target, says what it does, and answers how long the glide takes", () => {
+    send({ op: "cursor", action: "move", labelKey: "reading" });
+    const b = send({
+      op: "cursor",
+      x: 300,
+      y: 200,
+      action: "click",
+      labelKey: "click",
+      labelArg: "Sign in",
+    });
+    expect(cur().hasAttribute("data-rest")).toBe(false);
+    expect(text()).toBe("Clicking Sign in");
+    expect(cur().style.transform).toBe("translate3d(300px, 200px, 0)");
+    expect(b.ms).toBeGreaterThanOrEqual(260);
+    expect(b.ms).toBeLessThanOrEqual(450);
+    // staying put costs nothing
+    expect(send({ op: "cursor", x: 300, y: 200, action: "hover", labelKey: "hoverAny" }).ms).toBe(
+      0,
+    );
+    expect(text()).toBe("Hovering");
+    expect(cur().getAttribute("data-action")).toBe("hover");
+  });
+
+  it("the first appearance of a mouse action starts at rest, not at a made-up spot", () => {
+    const r = send({ op: "cursor", x: 500, y: 300, action: "click", labelKey: "clickAny" });
+    expect(cur().style.transform).toBe("translate3d(500px, 300px, 0)");
+    expect(r.ms).toBeGreaterThan(260); // a real glide: the start was the corner
+  });
+
+  it("rest -> glide -> ripple -> back to rest ~600 ms later with the status it had", () => {
+    send({ op: "cursor", action: "move", labelKey: "reading" });
+    const r = send({
+      op: "cursor",
+      x: 300,
+      y: 200,
+      action: "click",
+      labelKey: "click",
+      labelArg: "Sign in",
+    });
+    expect(cur().classList.contains("click")).toBe(false);
+    vi.advanceTimersByTime(r.ms! + 5);
+    expect(cur().classList.contains("click")).toBe(true); // the ripple lands as the glide ends
+    vi.advanceTimersByTime(560);
+    expect(cur().style.transform).toBe("translate3d(300px, 200px, 0)"); // still there: back is ~600 ms after the action
+    vi.advanceTimersByTime(60);
+    expect(cur().style.transform).toBe(REST);
+    expect(cur().hasAttribute("data-rest")).toBe(true);
+    expect(cur().classList.contains("click")).toBe(false);
+    expect(text()).toBe("Reading the page");
+  });
+
+  it("with no earlier status it says 'Working…' back at rest", () => {
+    const r = send({
+      op: "cursor",
+      x: 300,
+      y: 200,
+      action: "hover",
+      labelKey: "hover",
+      labelArg: "Menu",
+    });
+    vi.advanceTimersByTime(r.ms! + 700);
+    expect(cur().style.transform).toBe(REST);
+    expect(text()).toBe("Working…");
+  });
+
+  it("a double click ripples twice, a right click marks its ripple", () => {
+    const r = send({
+      op: "cursor",
+      x: 300,
+      y: 200,
+      action: "dblclick",
+      labelKey: "dblclick",
+      labelArg: "Row",
+    });
+    expect(text()).toBe("Double-clicking Row");
+    vi.advanceTimersByTime(r.ms! + 5);
+    expect(cur().classList.contains("click")).toBe(true);
+    cur().classList.remove("click");
+    vi.advanceTimersByTime(175);
+    expect(cur().classList.contains("click")).toBe(true); // the second ripple
+    const r2 = send({
+      op: "cursor",
+      x: 400,
+      y: 250,
+      action: "rightclick",
+      labelKey: "rightclick",
+      labelArg: "File",
+    });
+    expect(text()).toBe("Right-clicking File");
+    expect(cur().getAttribute("data-btn")).toBe("right");
+    vi.advanceTimersByTime(r2.ms! + 5);
+    expect(cur().classList.contains("click")).toBe(true);
+  });
+
+  it("a new message in the middle of an action cancels the return and wins (label priority: the latest)", () => {
+    const r = send({
+      op: "cursor",
+      x: 300,
+      y: 200,
+      action: "click",
+      labelKey: "click",
+      labelArg: "Pay",
+    });
+    vi.advanceTimersByTime(r.ms! + 100);
+    send({ op: "cursor", action: "move", labelKey: "waiting" });
+    expect(text()).toBe("Waiting for the page");
+    expect(cur().style.transform).toBe(REST);
+    vi.advanceTimersByTime(2000);
+    expect(text()).toBe("Waiting for the page"); // the cancelled return does not overwrite it
+  });
+
+  it("a step that runs past ~4 s says 'Still working…', repeated pings keep it; waiting stays 'Waiting'", () => {
+    send({ op: "cursor", action: "move", labelKey: "reading" });
+    for (let i = 0; i < 2; i++) {
+      vi.advanceTimersByTime(1500);
+      send({ op: "cursor", action: "move", labelKey: "reading" });
+    }
+    expect(text()).toBe("Reading the page");
+    vi.advanceTimersByTime(1500);
+    send({ op: "cursor", action: "move", labelKey: "reading" }); // 4.5 s into the same step
+    expect(text()).toBe("Still working…");
+    send({ op: "cursor", action: "move", labelKey: "viewing" }); // a different step: a fresh clock
+    expect(text()).toBe("Viewing the page");
+    send({ op: "cursor", action: "move", labelKey: "waiting" });
+    for (let i = 0; i < 4; i++) {
+      vi.advanceTimersByTime(1500);
+      send({ op: "cursor", action: "move", labelKey: "waiting" });
+    }
+    expect(text()).toBe("Waiting for the page");
+  });
+
+  it('a quiet step (no pings) leaves the cursor up for 3 s only, so it never reaches "Still working…"', () => {
+    // a quiet step leaves the cursor up for 3 s only: it fades before that
+    send({ op: "cursor", action: "move", labelKey: "checking" });
+    vi.advanceTimersByTime(3100);
+    expect(cur().classList.contains("on")).toBe(false);
+  });
+
+  it("flips the label to the left near the right edge and above near the bottom", () => {
+    send({ op: "cursor", x: 100, y: 100, action: "move", labelKey: "clickAny" });
+    expect(cur().getAttribute("data-h")).toBe("right");
+    expect(cur().getAttribute("data-v")).toBe("down");
+    // happy-dom has no layout: give the pill a width and height so the edge test has something to measure
+    const tag = shadow.querySelector(".cur-tag") as HTMLElement;
+    Object.defineProperty(tag, "offsetWidth", { value: 120, configurable: true });
+    Object.defineProperty(tag, "offsetHeight", { value: 22, configurable: true });
+    send({ op: "cursor", x: 980, y: 690, action: "move", labelKey: "clickAny" });
+    expect(cur().getAttribute("data-h")).toBe("left");
+    expect(cur().getAttribute("data-v")).toBe("up");
+  });
+
+  it("fades out a few seconds (3) after the last message and not before", () => {
+    send({ op: "cursor", action: "move", labelKey: "reading" });
+    vi.advanceTimersByTime(2500);
+    expect(cur().classList.contains("on")).toBe(true);
+    send({ op: "cursor", action: "move", labelKey: "reading" }); // a new message restarts the clock
+    vi.advanceTimersByTime(2500);
+    expect(cur().classList.contains("on")).toBe(true);
+    vi.advanceTimersByTime(700);
+    expect(cur().classList.contains("on")).toBe(false);
+    // after a mouse action it fades 3 s after it is back at rest
+    const r = send({ op: "cursor", x: 300, y: 200, action: "click", labelKey: "clickAny" });
+    vi.advanceTimersByTime(r.ms! + 600 + 460 + 2900);
+    expect(cur().classList.contains("on")).toBe(true);
+    vi.advanceTimersByTime(300);
+    expect(cur().classList.contains("on")).toBe(false);
+  });
+
+  it("comes back at rest (not where it faded) for the next message", () => {
+    send({ op: "cursor", x: 300, y: 200, action: "hover", labelKey: "hoverAny" });
+    send({ op: "cursor-hide" });
+    send({ op: "cursor", action: "move", labelKey: "reading" });
+    expect(cur().style.transform).toBe(REST);
+  });
+
+  it("goes away on cursor-hide, on stop / take over, and for a screenshot (hide / show)", () => {
+    send({ op: "cursor", x: 300, y: 300, action: "move", labelKey: "clickAny" });
+    send({ op: "cursor-hide" });
+    expect(cur().classList.contains("on")).toBe(false);
+    send({ op: "cursor", x: 300, y: 300, action: "move", labelKey: "clickAny" });
+    send({ op: "set", state: "takeover" });
+    expect(cur().classList.contains("on")).toBe(false);
+    expect(send({ op: "cursor", x: 1, y: 1, action: "move", labelKey: "clickAny" }).ms).toBe(0); // not while the user drives
+    expect(cur().classList.contains("on")).toBe(false);
+    send({ op: "set", state: "active" });
+    send({ op: "cursor", x: 300, y: 300, action: "move", labelKey: "clickAny" });
+    send({ op: "hide" });
+    expect(cur().classList.contains("hidden")).toBe(true);
+    send({ op: "show" });
+    expect(cur().classList.contains("hidden")).toBe(false);
+  });
+
+  it("drag: glides to the start, holds, then to the end", () => {
+    const r = send({
+      op: "cursor",
+      x: 100,
+      y: 100,
+      action: "drag",
+      labelKey: "drag",
+      labelArg: "Card",
+      to: { x: 500, y: 300 },
+    });
+    expect(cur().style.transform).toBe("translate3d(100px, 100px, 0)");
+    vi.advanceTimersByTime(1000);
+    expect(cur().style.transform).toBe("translate3d(500px, 300px, 0)");
+    expect(r.ms).toBeGreaterThan(260 + 140);
+  });
+
+  it("clamps the point into the viewport", async () => {
+    send({ op: "cursor", x: -50, y: 5000, action: "move", labelKey: "clickAny" });
+    expect(cur().style.transform).toBe("translate3d(0px, 698px, 0)");
+  });
+
+  it("free text works as a label and is bounded", () => {
+    send({ op: "cursor", x: 10, y: 10, action: "move", label: "x".repeat(500) });
+    expect(text()!.length).toBe(120);
+  });
+});

@@ -1,0 +1,657 @@
+// The "Vixi is using this tab" indicator. Bundled as a classic script (IIFE) and injected into the top frame of a tab
+// that Vixi is driving, by chrome.scripting.executeScript and (so it survives navigation) a registered content script.
+//
+// - One host <div> on <html> with a CLOSED shadow root: page CSS and scripts cannot reach it, and it sits outside
+//   <body>, so the page agent's snapshot / text never see it.
+// - The host and the red outline are pointer-events:none: the user keeps working in the tab (control is shared, not
+//   locked). Only the bar's buttons take clicks, and the extension switches even those off while it dispatches
+//   trusted input (setInteractive(false)) so a click under the bar is never swallowed.
+// - Styles go through a constructable stylesheet (CSSOM), which strict page CSPs do not block.
+// - Brand: the Vixi AI symbol (four rounded squares + red eight-point star; white squares on the dark bar), colours
+//   #0B0B10 / #EF4036.
+// - The AI cursor (op "cursor"): a pointer-events:none arrow with a label pill ("Clicking Sign in") that glides to what
+//   Vixi is about to click / double click / right click / hover / drag, ripples on a click, and otherwise RESTS in the bottom-right
+//   corner with a status label ("Reading the page", "Typing", "Scrolling" ...), returning there after each mouse action; it fades
+//   out a few quiet seconds after the last message. It is the same look as the live view's agent cursor (packages/ui live.css .lv-cursor*) and
+//   lives in the same closed shadow root, so it never takes a click. python/hermes_node/.../vixi_overlay.js is its twin
+//   for Vixi's own Chrome window and Safari: keep both in step.
+import {
+  CURSOR_STRINGS,
+  HANDOFF_STRINGS,
+  LOCALES,
+  pickLocale,
+  RTL,
+  STRINGS,
+  type CursorKey,
+  type HandoffKey,
+  type Key,
+} from "./overlay-i18n";
+
+export type OverlayState = "active" | "idle" | "takeover" | "stopped";
+export type CursorAction =
+  | "move"
+  | "click"
+  | "dblclick"
+  | "rightclick"
+  | "type"
+  | "scroll"
+  | "hover"
+  | "drag";
+export interface OverlayMsg {
+  type: "vixi:overlay";
+  op: "set" | "hide" | "show" | "interactive" | "remove" | "cursor" | "cursor-hide" | "handoff";
+  /** cursor: target in viewport CSS px (omitted: stay where the cursor is, or the middle of the viewport). */
+  x?: number;
+  y?: number;
+  /** cursor: what Vixi is doing (default "move"). */
+  action?: CursorAction;
+  /** cursor: the label as a table key + argument (localised here), or plain text. */
+  labelKey?: CursorKey;
+  labelArg?: string;
+  label?: string;
+  /** cursor, action "scroll": which way the chevron points. */
+  dir?: "up" | "down";
+  /** cursor, action "drag": where the drag ends. */
+  to?: { x: number; y: number };
+  state?: OverlayState;
+  /** An extra line under the title, e.g. "Emulating iPhone 15" (already localised by the extension: a key or free text). */
+  note?: string;
+  noteKey?: Key;
+  noteArg?: string;
+  interactive?: boolean;
+  /** handoff: show (true) or clear (false) the "Your turn" banner; `message` is the agent's ask, shown as text. */
+  open?: boolean;
+  message?: string;
+}
+
+interface Api {
+  version: number;
+  /** "cursor" answers how long the glide (and a drag's second leg) takes, so the extension can time the real input after it. */
+  apply: (m: OverlayMsg) => { ms: number } | void;
+}
+
+const VERSION = 1;
+// The AI cursor's behaviour, the same in overlay.ts and vixi_overlay.js (and in the live preview): it RESTS in the bottom-right corner
+// with a status label; a mouse action (click, double click, right click, hover, drag) glides it to the target and, about BACK_MS
+// after the action, back to rest; a few quiet seconds (FADE_MS) after the last message it fades out.
+const REST_INSET = 24; // px from the viewport edge to the arrow's far corner
+const ARROW_REACH = 18; // the arrow's body reaches this far right of / below its tip
+const NARROW = 640; // below this width the bar spans the bottom: rest sits above it
+const BAR_CLEAR = 60;
+const BACK_MS = 600;
+const FADE_MS = 3000;
+const STILL_MS = 4000; // a status that lasts this long says "Still working…"
+const STATUS_GAP = 2800; // the same status repeated within this gap is one long step (the extension repeats it every 1.5 s)
+const POINTER = new Set<CursorAction>(["click", "dblclick", "rightclick", "hover", "drag"]);
+const g = globalThis as unknown as { __vixiOverlay?: Api };
+
+// The pointer silhouette of packages/ui live screen-tile (SILHOUETTE), 24 x 24, tip at (3, 3).
+const ARROW =
+  "M3.6 3.1c-1.1-.4-2.1.6-1.7 1.7l6.5 19c.4 1.1 1.9 1.1 2.3 0l3.1-8.2 8.2-3.1c1.1-.4 1.1-1.9 0-2.3L3.6 3.1Z";
+const SQUARES =
+  "M30 0H94A30 30 0 0 1 124 30V94A30 30 0 0 1 94 124H30A30 30 0 0 1 0 94V30A30 30 0 0 1 30 0ZM322 0H386A30 30 0 0 1 416 30V94A30 30 0 0 1 386 124H322A30 30 0 0 1 292 94V30A30 30 0 0 1 322 0ZM30 292H94A30 30 0 0 1 124 322V386A30 30 0 0 1 94 416H30A30 30 0 0 1 0 386V322A30 30 0 0 1 30 292ZM322 292H386A30 30 0 0 1 416 322V386A30 30 0 0 1 386 416H322A30 30 0 0 1 292 386V322A30 30 0 0 1 322 292Z";
+const STAR =
+  "M145 21L197.58 177.06A11 11 0 0 0 218.42 177.06L271 21L271 94A51 51 0 0 0 322 145L395 145L238.94 197.58A11 11 0 0 0 238.94 218.42L395 271L322 271A51 51 0 0 0 271 322L271 395L218.42 238.94A11 11 0 0 0 197.58 238.94L145 395L145 322A51 51 0 0 0 94 271L21 271L177.06 218.42A11 11 0 0 0 177.06 197.58L21 145L94 145A51 51 0 0 0 145 94L145 21Z";
+
+// The Vixi design tokens this indicator needs (docs/design/SYSTEM.md), inlined because a shadow root in someone else's
+// page cannot load the extension stylesheet. Same names and values as packages/ui/src/styles. The bar is an always-dark
+// "stage" surface (--stage-bg / --stage-fg), so the neutral states are the dark-theme values in both colour schemes.
+// Soft: the bar is a glass capsule (like the app's toast), its buttons are capsules, Stop is soft red.
+const CSS = `
+:host { all: initial;
+  --stage-bg: #0b0b10; --stage-fg: #f5f5f7; --muted: #a1a1aa; --logo-star: #ef4036; --danger: #ff6369; --danger-soft: rgb(255 99 105 / 0.16);
+  --hairline: rgb(255 255 255 / 0.1); --hover: rgb(255 255 255 / 0.07); --pressed: rgb(255 255 255 / 0.12);
+  --r-full: 999px; --h-sm: 28px;
+  --e-2: 0 0 0 1px var(--hairline), 0 12px 32px -8px rgb(0 0 0 / 0.7);
+  --glass: color-mix(in oklab, var(--stage-bg) 84%, transparent); --glass-blur: blur(24px) saturate(1.6);
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1); --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1); --t-1: 120ms; --t-2: 200ms; --t-3: 320ms; }
+* { box-sizing: border-box; }
+/* The red edge: a steady line, plus a soft glow layer that breathes (opacity only) while Vixi is acting. */
+.frame, .frame::after { position: fixed; inset: 0; pointer-events: none; }
+.frame { z-index: 2147483646; box-shadow: inset 0 0 0 3px var(--logo-star); transition: opacity var(--t-3) var(--ease-out); }
+.frame::after { content: ""; box-shadow: inset 0 0 28px 4px color-mix(in srgb, var(--logo-star) 40%, transparent); }
+.frame.idle { opacity: .45; }
+.frame.idle::after { opacity: 0; }
+.frame.takeover, .frame.stopped { opacity: 0; }
+@keyframes vx-breathe { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+@keyframes vx-rise { from { opacity: 0; transform: translate3d(0, 8px, 0); } }
+@keyframes vx-fade { from { opacity: 0; } }
+.dock { position: fixed; inset-inline: 0; bottom: 16px; display: flex; justify-content: center; z-index: 2147483647; pointer-events: none;
+  font: 500 13px/18px "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif; }
+.bar { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 8px 8px 16px; max-width: min(92vw, 560px); white-space: nowrap;
+  background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
+  color: var(--stage-fg); border-radius: var(--r-full); box-shadow: var(--e-2); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .bar { background: var(--stage-bg); } }
+[dir=rtl] .bar { padding: 8px 16px 8px 8px; }
+.logo { width: 20px; height: 20px; flex: none; display: block; }
+.text { display: flex; flex-direction: column; min-width: 0; }
+.title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.note { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.btns { display: flex; gap: 4px; }
+button { all: unset; box-sizing: border-box; cursor: pointer; pointer-events: auto; display: inline-flex; align-items: center; min-height: var(--h-sm);
+  padding: 0 12px; border-radius: var(--r-full); font-weight: 500; background: var(--hover); color: var(--stage-fg);
+  transition: background-color var(--t-1) ease, transform var(--t-2) var(--ease-spring); }
+button:hover, button:focus-visible { background: var(--pressed); }
+button:active { transform: scale(0.96); transition-duration: 80ms; }
+button:focus-visible { outline: 2px solid var(--stage-fg); outline-offset: 1px; }
+button.danger { background: var(--danger-soft); color: var(--danger); }
+button.danger:hover, button.danger:focus-visible { background: color-mix(in oklab, var(--danger) 28%, transparent); }
+.locked button { pointer-events: none; }
+/* After a few quiet seconds the bar shrinks to the logo; hover or focus brings the words and buttons back. */
+.dock.compact .bar { padding: 12px; gap: 0; pointer-events: auto; }
+.dock.compact .text, .dock.compact .btns { display: none; }
+.dock.compact:hover .bar, .dock.compact:focus-within .bar { padding: 8px 8px 8px 16px; gap: 12px; }
+[dir=rtl].dock.compact:hover .bar, [dir=rtl].dock.compact:focus-within .bar { padding: 8px 16px 8px 8px; }
+.dock.compact:hover .text, .dock.compact:hover .btns, .dock.compact:focus-within .text, .dock.compact:focus-within .btns { display: flex; }
+.dock.hidden, .frame.hidden { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .frame.active::after { animation: vx-breathe 2.6s ease-in-out infinite; }
+  .bar { animation: vx-rise var(--t-3) var(--ease-out) both; }
+  .dock.compact:hover .text, .dock.compact:hover .btns, .dock.compact:focus-within .text, .dock.compact:focus-within .btns { animation: vx-fade var(--t-2) var(--ease-out) both; }
+}
+@media (prefers-reduced-motion: reduce) { .frame, button { transition: none; } button:active { transform: none; } }
+/* browser.handoff: the agent hands the tab to the user until they press Continue. */
+.handoff { position: fixed; inset-inline: 0; top: 16px; display: flex; justify-content: center; z-index: 2147483647; pointer-events: none;
+  font: 500 13px/18px "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif; }
+.handoff[hidden] { display: none; }
+.handoff .bar { pointer-events: auto; white-space: normal; }
+.handoff button { background: var(--logo-star); color: #fff; }
+
+/* The AI cursor: the live view's agent cursor (gradient arrow, white edge, label pill), made safe for any page. */
+.cur { position: fixed; left: 0; top: 0; z-index: 2147483647; pointer-events: none; opacity: 0; will-change: transform;
+  font: 600 12px/16px "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  transition: transform var(--dur, 380ms) cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms var(--ease-out); }
+.cur.on { opacity: 1; }
+.cur.hidden, .frame.off, .dock.off { display: none; }
+.cur-arrow { position: absolute; left: -3px; top: -3px; width: 24px; height: 24px; overflow: visible; transform-origin: 3px 3px;
+  filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.4)) drop-shadow(0 5px 10px rgb(0 0 0 / 0.28)); }
+.cur-tag { position: absolute; top: 20px; left: 14px; display: inline-flex; align-items: center; gap: 5px; max-width: 280px; white-space: nowrap;
+  border-radius: 999px; padding: 3px 10px; color: #fff; background: #5b4ff5;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.3), 0 6px 18px -4px rgb(0 0 0 / 0.5); }
+.cur[data-h="left"] .cur-tag { left: auto; right: 10px; }
+.cur[data-v="up"] .cur-tag { top: auto; bottom: 14px; }
+/* At rest (bottom-right corner) the words sit to the left of the arrow, level with it. */
+.cur[data-rest] .cur-tag { left: auto; right: 10px; top: -2px; bottom: auto; }
+.cur[data-btn="right"] .cur-ripple { border-style: dashed; }
+.cur-text { overflow: hidden; text-overflow: ellipsis; }
+.cur-typing, .cur-dir { display: none; flex: none; }
+.cur-typing { gap: 2px; align-items: center; }
+.cur-typing i { width: 3px; height: 3px; border-radius: 50%; background: currentColor; opacity: 0.35; }
+.cur-dir { width: 12px; height: 12px; }
+.cur[data-action="type"] .cur-typing { display: inline-flex; }
+.cur[data-action="scroll"] .cur-dir { display: block; }
+.cur[data-dir="up"] .cur-dir { transform: rotate(180deg); }
+.cur-ripple, .cur-halo { position: absolute; left: -14px; top: -14px; width: 28px; height: 28px; border-radius: 50%; opacity: 0; }
+.cur-ripple { border: 2px solid #7c6cff; box-shadow: 0 0 0 1px rgb(255 255 255 / 0.6); }
+.cur-halo { border: 2px solid #00b8aa; box-shadow: 0 0 0 1px rgb(255 255 255 / 0.5); }
+.cur[data-action="hover"] .cur-halo { opacity: 0.9; }
+.cur[data-action="drag"] .cur-halo { opacity: 0.9; background: rgb(124 108 255 / 0.28); border-color: #7c6cff; }
+.cur[data-action="drag"] .cur-arrow { transform: scale(0.9); }
+@keyframes vx-ripple { 0% { transform: scale(0.35); opacity: 0.95; } 100% { transform: scale(1.7); opacity: 0; } }
+@keyframes vx-press { 0%, 100% { transform: scale(1); } 40% { transform: scale(0.82); } }
+@keyframes vx-dot { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+@keyframes vx-bob { 0%, 100% { translate: 0 -1px; } 50% { translate: 0 2px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .cur.click .cur-ripple { animation: vx-ripple 650ms var(--ease-out) both; }
+  .cur.click .cur-arrow { animation: vx-press 260ms var(--ease-out); }
+  .cur[data-action="hover"] .cur-halo { animation: vx-breathe 1.2s ease-in-out infinite; }
+  .cur-typing i { animation: vx-dot 1s ease-in-out infinite; }
+  .cur-typing i:nth-child(2) { animation-delay: 0.15s; }
+  .cur-typing i:nth-child(3) { animation-delay: 0.3s; }
+  .cur[data-action="scroll"] .cur-dir { animation: vx-bob 0.8s ease-in-out infinite; }
+}
+@media (prefers-reduced-motion: reduce) { .cur { transition: opacity 120ms linear; } .cur-typing i { opacity: 0.8; } }
+`;
+
+function send(action: string) {
+  try {
+    void chrome.runtime.sendMessage({ type: "vixi:ui", action });
+  } catch {
+    /* the extension was reloaded: this page's overlay is orphaned */
+  }
+}
+
+function build(): Api {
+  const loc = pickLocale(
+    typeof chrome !== "undefined" && chrome.i18n?.getUILanguage
+      ? chrome.i18n.getUILanguage()
+      : navigator.language,
+  );
+  const t = (k: Key, arg?: string) =>
+    (STRINGS[loc]?.[k] ?? STRINGS.en![k]).replace("{0}", arg ?? "");
+  const tc = (k: CursorKey, arg?: string) =>
+    (CURSOR_STRINGS[loc]?.[k] ?? CURSOR_STRINGS.en![k]).replace("{0}", () => arg ?? "");
+
+  const host = document.createElement("div");
+  host.setAttribute("data-vixi-overlay", "");
+  host.style.cssText = "all: initial; position: static; pointer-events: none;";
+  const root = host.attachShadow({ mode: "closed" });
+  try {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(CSS);
+    root.adoptedStyleSheets = [sheet];
+  } catch {
+    const st = document.createElement("style");
+    st.textContent = CSS;
+    root.append(st);
+  }
+
+  // The outline and the bar stay off until the first "set": a cursor op alone (Vixi's own Chrome window) shows only the cursor.
+  const frame = document.createElement("div");
+  frame.className = "frame active off";
+  frame.setAttribute("aria-hidden", "true");
+  const dock = document.createElement("div");
+  dock.className = "dock off";
+  dock.setAttribute("role", "status");
+  dock.setAttribute("dir", RTL.has(loc) ? "rtl" : "ltr");
+  const bar = document.createElement("div");
+  bar.className = "bar";
+  const ns = "http://www.w3.org/2000/svg";
+  const logo = document.createElementNS(ns, "svg");
+  logo.setAttribute("viewBox", "0 0 416 416");
+  logo.setAttribute("class", "logo");
+  logo.setAttribute("aria-hidden", "true");
+  const sq = document.createElementNS(ns, "path");
+  sq.setAttribute("d", SQUARES);
+  sq.setAttribute("fill", "#FFFFFF"); // --logo-ink on a dark surface
+  const star = document.createElementNS(ns, "path");
+  star.setAttribute("d", STAR);
+  star.setAttribute("fill", "#EF4036");
+  logo.append(sq, star);
+  const text = document.createElement("div");
+  text.className = "text";
+  const title = document.createElement("span");
+  title.className = "title";
+  const note = document.createElement("span");
+  note.className = "note";
+  text.append(title, note);
+  const btns = document.createElement("div");
+  btns.className = "btns";
+  bar.append(logo, text, btns);
+  dock.append(bar);
+  const cursor = buildCursor(ns);
+  const th = (k: HandoffKey, arg?: string) =>
+    (HANDOFF_STRINGS[loc]?.[k] ?? HANDOFF_STRINGS.en![k] ?? "").replace("{0}", () => arg ?? "");
+  const handoff = document.createElement("div");
+  handoff.className = "handoff";
+  handoff.hidden = true;
+  handoff.setAttribute("role", "alert");
+  handoff.setAttribute("dir", RTL.has(loc) ? "rtl" : "ltr");
+  const handoffBar = document.createElement("div");
+  handoffBar.className = "bar";
+  const handoffText = document.createElement("span");
+  handoffText.className = "title";
+  const handoffBtn = document.createElement("button");
+  handoffBtn.type = "button";
+  handoffBtn.textContent = th("continue");
+  handoffBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    handoff.hidden = true;
+    send("handoff-continue");
+  });
+  handoffBar.append(logo.cloneNode(true), handoffText, handoffBtn);
+  handoff.append(handoffBar);
+  root.append(frame, dock, cursor.el, handoff);
+
+  const button = (label: string, action: string, cls = "") => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    if (cls) b.className = cls;
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      send(action);
+    });
+    return b;
+  };
+
+  let state: OverlayState = "active";
+  let compactTimer: ReturnType<typeof setTimeout> | null = null;
+  let mounted = false;
+
+  const mount = () => {
+    if (mounted && host.isConnected) return;
+    (document.documentElement || document).append(host);
+    mounted = true;
+  };
+
+  const render = (m: OverlayMsg) => {
+    state = m.state ?? state;
+    frame.className = `frame ${state}`;
+    dock.classList.remove("off");
+    // The user has the tab, or Vixi is waiting: the cursor goes away with the activity.
+    if (state !== "active") cursor.hide();
+    btns.textContent = "";
+    if (state === "active" || state === "idle") {
+      title.textContent = t("using");
+      btns.append(button(t("takeover"), "takeover"), button(t("stop"), "stop", "danger"));
+    } else if (state === "takeover") {
+      title.textContent = t("control");
+      btns.append(button(t("handback"), "handback"));
+    } else {
+      title.textContent = t("stopped");
+      btns.append(button(t("resume"), "handback"), button(t("dismiss"), "dismiss"));
+    }
+    const n = m.noteKey ? t(m.noteKey, m.noteArg) : (m.note ?? "");
+    note.textContent = n;
+    note.style.display = n ? "" : "none";
+    dock.setAttribute("aria-label", title.textContent);
+    // After a few quiet seconds the bar shrinks to the logo (hover or focus brings it back).
+    if (compactTimer) clearTimeout(compactTimer);
+    dock.classList.remove("compact");
+    if (state === "idle") dock.classList.add("compact");
+    else if (state === "active")
+      compactTimer = setTimeout(() => dock.classList.add("compact"), 9000);
+  };
+
+  return {
+    version: VERSION,
+    apply(m) {
+      switch (m.op) {
+        case "set":
+          mount();
+          render(m);
+          break;
+        case "hide":
+          // Screenshots must not contain the indicator.
+          frame.classList.add("hidden");
+          dock.classList.add("hidden");
+          cursor.el.classList.add("hidden");
+          break;
+        case "show":
+          frame.classList.remove("hidden");
+          dock.classList.remove("hidden");
+          cursor.el.classList.remove("hidden");
+          break;
+        case "interactive":
+          dock.classList.toggle("locked", m.interactive === false);
+          break;
+        case "cursor":
+          // Not while the user has the tab or Vixi was stopped.
+          if (state === "takeover" || state === "stopped") return { ms: 0 };
+          mount();
+          return { ms: cursor.show(m) };
+        case "cursor-hide":
+          cursor.hide();
+          break;
+        case "handoff":
+          mount();
+          handoffText.textContent = m.message
+            ? th("yourTurnMsg", m.message.slice(0, 300))
+            : th("yourTurn");
+          handoff.hidden = m.open === false;
+          break;
+        case "remove":
+          if (compactTimer) clearTimeout(compactTimer);
+          cursor.hide();
+          host.remove();
+          mounted = false;
+          break;
+      }
+    },
+  };
+
+  /** The AI cursor layer: arrow + label pill + click ripple / hover halo / typing dots, moved with transform only. */
+  function buildCursor(svgNs: string) {
+    const el = document.createElement("div");
+    el.className = "cur";
+    el.setAttribute("aria-hidden", "true");
+    el.setAttribute("dir", RTL.has(loc) ? "rtl" : "ltr");
+    const halo = document.createElement("span");
+    halo.className = "cur-halo";
+    const ripple = document.createElement("span");
+    ripple.className = "cur-ripple";
+    const arrow = document.createElementNS(svgNs, "svg");
+    arrow.setAttribute("viewBox", "0 0 24 24");
+    arrow.setAttribute("class", "cur-arrow");
+    const defs = document.createElementNS(svgNs, "defs");
+    const grad = document.createElementNS(svgNs, "linearGradient");
+    for (const [k, v] of Object.entries({
+      id: "vx-g",
+      x1: "3",
+      y1: "3",
+      x2: "19",
+      y2: "20",
+      gradientUnits: "userSpaceOnUse",
+    }))
+      grad.setAttribute(k, v);
+    for (const [off, col] of [
+      ["0", "#00b8aa"],
+      [".45", "#5b4ff5"],
+      ["1", "#9d90ff"],
+    ] as const) {
+      const stop = document.createElementNS(svgNs, "stop");
+      stop.setAttribute("offset", off);
+      stop.setAttribute("stop-color", col);
+      grad.append(stop);
+    }
+    defs.append(grad);
+    const shape = document.createElementNS(svgNs, "path");
+    shape.setAttribute("d", ARROW);
+    shape.setAttribute("fill", "url(#vx-g)");
+    shape.setAttribute("stroke", "#fff");
+    shape.setAttribute("stroke-width", "1.8");
+    shape.setAttribute("stroke-linejoin", "round");
+    arrow.append(defs, shape);
+    const tag = document.createElement("span");
+    tag.className = "cur-tag";
+    const dir = document.createElementNS(svgNs, "svg");
+    dir.setAttribute("viewBox", "0 0 12 12");
+    dir.setAttribute("class", "cur-dir");
+    const chev = document.createElementNS(svgNs, "path");
+    chev.setAttribute("d", "M2.5 4.5 6 8l3.5-3.5");
+    chev.setAttribute("fill", "none");
+    chev.setAttribute("stroke", "currentColor");
+    chev.setAttribute("stroke-width", "1.8");
+    chev.setAttribute("stroke-linecap", "round");
+    chev.setAttribute("stroke-linejoin", "round");
+    dir.append(chev);
+    const text = document.createElement("span");
+    text.className = "cur-text";
+    const typing = document.createElement("span");
+    typing.className = "cur-typing";
+    typing.append(
+      document.createElement("i"),
+      document.createElement("i"),
+      document.createElement("i"),
+    );
+    tag.append(dir, text, typing);
+    el.append(halo, ripple, arrow, tag);
+
+    let cx = -1; // where the cursor is now (-1: it has not been shown yet)
+    let cy = -1;
+    let fade: ReturnType<typeof setTimeout> | null = null;
+    let later: ReturnType<typeof setTimeout>[] = [];
+    let statusKey = ""; // the status step in progress (its label), and since when: a long one says "Still working…"
+    let statusSince = 0;
+    let statusAt = 0;
+    let statusMsg: OverlayMsg | null = null; // what to say again once an action is done and the cursor is back at rest
+    const reduced = () => !!globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+    const size = () => ({
+      w: window.innerWidth || document.documentElement.clientWidth,
+      h: window.innerHeight || document.documentElement.clientHeight,
+    });
+    const place = (x: number, y: number, ms: number) => {
+      el.style.setProperty("--dur", `${ms}ms`);
+      el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      cx = x;
+      cy = y;
+    };
+    /** The resting spot: the bottom-right corner (clear of the bar on a narrow viewport). */
+    const rest = () => {
+      const { w, h } = size();
+      return {
+        x: Math.max(0, w - REST_INSET - ARROW_REACH),
+        y: Math.max(0, h - REST_INSET - ARROW_REACH - (w < NARROW ? BAR_CLEAR : 0)),
+      };
+    };
+    /** At a target the label goes to the side with room: left of the cursor near the right edge, above it near the bottom. */
+    const flip = (x: number, y: number) => {
+      const { w: vw, h: vh } = size();
+      const w = tag.offsetWidth;
+      const h = tag.offsetHeight;
+      el.setAttribute("data-h", x + 14 + w + 8 > vw && x - 10 - w >= 4 ? "left" : "right");
+      el.setAttribute("data-v", y + 20 + h + 8 > vh && y - 14 - h >= 4 ? "up" : "down");
+    };
+    const wait = (fn: () => void, ms: number) => {
+      if (ms <= 0) fn();
+      else later.push(setTimeout(fn, ms));
+    };
+    const glideMs = (x: number, y: number) => {
+      const dist = cx < 0 ? 0 : Math.hypot(x - cx, y - cy);
+      return reduced() || dist < 2 ? 0 : Math.round(clamp(260 + dist * 0.35, 260, 450));
+    };
+    const glide = (x: number, y: number) => {
+      const ms = glideMs(x, y);
+      place(x, y, ms);
+      return ms;
+    };
+    const click = () => {
+      el.classList.remove("click");
+      void el.offsetWidth; // restart the ripple
+      el.classList.add("click");
+    };
+    const label = (m: OverlayMsg) => {
+      const raw = m.labelKey
+        ? tc(m.labelKey, m.labelArg == null ? undefined : String(m.labelArg).slice(0, 80))
+        : String(m.label ?? "");
+      return raw.trim().slice(0, 120);
+    };
+    const clear = () => {
+      if (fade) clearTimeout(fade);
+      fade = null;
+      for (const id of later) clearTimeout(id);
+      later = [];
+    };
+    const hide = () => {
+      clear();
+      statusKey = "";
+      statusMsg = null;
+      el.classList.remove("on", "click");
+    };
+    const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+    /** Sits at rest in the corner with `m`'s words (a status), or "Working…" when nothing was said yet. */
+    const settle = (m: OverlayMsg | null, ms: number) => {
+      const r = rest();
+      el.setAttribute("data-rest", "");
+      el.setAttribute(
+        "data-action",
+        m?.action === "type" || m?.action === "scroll" ? m.action : "move",
+      );
+      if (m?.dir) el.setAttribute("data-dir", m.dir);
+      else el.removeAttribute("data-dir");
+      text.textContent = m ? label(m) : tc("working");
+      place(r.x, r.y, ms);
+    };
+    const show = (m: OverlayMsg): number => {
+      const { w: vw, h: vh } = size();
+      const action: CursorAction = m.action ?? "move";
+      // Only a mouse action moves the cursor to a target; looking, scrolling, typing and keys are a status at rest.
+      const pointer = (POINTER.has(action) || action === "move") && finite(m.x) && finite(m.y);
+      clear();
+      el.classList.remove("click");
+      if (!el.classList.contains("on")) {
+        // First appearance (or back after fading out): at rest in the corner, then it glides from there.
+        const r = rest();
+        el.setAttribute("data-rest", "");
+        place(r.x, r.y, 0);
+        void el.offsetWidth;
+        el.classList.add("on");
+      }
+      if (!pointer) {
+        const now = Date.now();
+        const key = `${m.labelKey ?? ""}|${m.labelArg ?? ""}|${m.label ?? ""}`;
+        if (key !== statusKey || now - statusAt > STATUS_GAP) {
+          statusKey = key;
+          statusSince = now;
+        }
+        statusAt = now;
+        statusMsg = m;
+        const longRun = m.labelKey !== "waiting" && m.labelKey !== "stillWorking";
+        const say = (still: boolean) => {
+          settle(
+            still ? { ...m, labelKey: "stillWorking", labelArg: undefined, label: undefined } : m,
+            0,
+          );
+        };
+        const r = rest();
+        const ms = glideMs(r.x, r.y);
+        settle(m, ms);
+        if (longRun && now - statusSince >= STILL_MS) say(true);
+        else if (longRun) wait(() => say(true), STILL_MS - (now - statusSince));
+        fade = setTimeout(hide, ms + FADE_MS);
+        return ms;
+      }
+      const x = clamp(m.x!, 0, Math.max(0, vw - 2));
+      const y = clamp(m.y!, 0, Math.max(0, vh - 2));
+      el.removeAttribute("data-rest");
+      text.textContent = label(m);
+      el.setAttribute("data-action", action);
+      if (m.dir) el.setAttribute("data-dir", m.dir);
+      else el.removeAttribute("data-dir");
+      el.setAttribute("data-btn", action === "rightclick" ? "right" : "left");
+      let total = glide(x, y);
+      flip(x, y);
+      if (action === "click" || action === "dblclick" || action === "rightclick")
+        wait(click, total);
+      if (action === "dblclick") wait(click, total + (reduced() ? 0 : 170));
+      if (action === "drag" && m.to && finite(m.to.x) && finite(m.to.y)) {
+        const to = m.to;
+        const hold = reduced() ? 0 : 140;
+        wait(
+          () =>
+            void glide(clamp(to.x, 0, Math.max(0, vw - 2)), clamp(to.y, 0, Math.max(0, vh - 2))),
+          total + hold,
+        );
+        const d2 = reduced()
+          ? 0
+          : Math.round(clamp(260 + Math.hypot(to.x - x, to.y - y) * 0.35, 260, 450));
+        total += hold + d2;
+      }
+      // Then back to rest in the corner (with the status it had before, or "Working…"), and fade a few quiet seconds later.
+      const back =
+        total + (reduced() ? 0 : BACK_MS) + (action === "dblclick" && !reduced() ? 170 : 0);
+      wait(() => {
+        const r = rest();
+        const ms = glideMs(r.x, r.y);
+        el.classList.remove("click");
+        settle(statusMsg, ms);
+        fade = setTimeout(hide, ms + FADE_MS);
+      }, back);
+      return total;
+    };
+    window.addEventListener("resize", () => {
+      if (el.hasAttribute("data-rest") && el.classList.contains("on")) {
+        const r = rest();
+        place(r.x, r.y, 0);
+      }
+    });
+    return { el, show, hide };
+  }
+}
+
+if (!g.__vixiOverlay || g.__vixiOverlay.version !== VERSION) {
+  const api = build();
+  Object.defineProperty(g, "__vixiOverlay", {
+    value: api,
+    configurable: true,
+    enumerable: false,
+    writable: false,
+  });
+  chrome.runtime.onMessage.addListener((m: OverlayMsg, _sender, respond) => {
+    if (!m || m.type !== "vixi:overlay") return false;
+    const r = g.__vixiOverlay?.apply(m);
+    respond({ ok: true, ...(r ?? {}) });
+    return false;
+  });
+  // A document that loads while Vixi is driving the tab asks the extension for the current state.
+  chrome.runtime
+    .sendMessage({ type: "vixi:hello" })
+    .then((st: OverlayMsg | null) => {
+      if (st && st.type === "vixi:overlay") g.__vixiOverlay?.apply(st);
+    })
+    .catch(() => undefined);
+}
+
+void LOCALES;

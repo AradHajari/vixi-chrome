@@ -1,0 +1,250 @@
+// Iframes: the page agent runs in every frame; this stitches their outlines into the top frame's, and works out where a
+// frame sits in the top viewport (so a trusted click on `f3:e12` lands on the right pixel).
+//
+// How a frame is matched to its <iframe> element without webNavigation: the agent in each frame answers a postMessage
+// ping from its parent with a random key (frames()), and the parent matches `event.source` with each iframe's
+// contentWindow. Each frame reports its own key and its children's (key, ref, rect), which gives the tree and offsets.
+import { agentCall, agentCallAll } from "./page";
+
+export interface ChildInfo {
+  key: string | null;
+  ref: string;
+  src: string;
+  name: string;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  hidden: boolean;
+}
+export interface FrameInfo {
+  frameId: number;
+  key: string;
+  url: string;
+  title: string;
+  top: boolean;
+  children: ChildInfo[];
+}
+
+export async function listFrames(tabId: number): Promise<FrameInfo[]> {
+  const rows = await agentCallAll<{
+    key: string;
+    url: string;
+    title: string;
+    top: boolean;
+    children: ChildInfo[];
+  }>(tabId, "frames", { wait_ms: 160 });
+  return rows.map((r) => ({ frameId: r.frameId, ...r.result }));
+}
+
+interface Link {
+  parent: FrameInfo;
+  child: ChildInfo;
+  frame: FrameInfo;
+}
+
+/** child frame key -> (parent frame, its <iframe> info). Frames whose handshake failed are matched by URL as a fallback. */
+function links(frames: FrameInfo[]): Map<number, Link> {
+  const byKey = new Map(frames.map((f) => [f.key, f]));
+  const out = new Map<number, Link>();
+  const taken = new Set<number>();
+  for (const p of frames) {
+    for (const c of p.children) {
+      const f = c.key ? byKey.get(c.key) : undefined;
+      if (f) {
+        out.set(f.frameId, { parent: p, child: c, frame: f });
+        taken.add(f.frameId);
+      }
+    }
+  }
+  for (const p of frames) {
+    for (const c of p.children) {
+      if (c.key) continue;
+      let abs = "";
+      try {
+        abs = c.src ? new URL(c.src, p.url).toString() : "";
+      } catch {
+        /* odd src */
+      }
+      const f = frames.find((x) => !x.top && !taken.has(x.frameId) && abs && x.url === abs);
+      if (f) {
+        out.set(f.frameId, { parent: p, child: c, frame: f });
+        taken.add(f.frameId);
+      }
+    }
+  }
+  return out;
+}
+
+/** Top-viewport position of a frame's content origin; null when the frame cannot be placed. */
+export function offsetOf(
+  frames: FrameInfo[],
+  frameId: number,
+): { x: number; y: number; chain: Link[] } | null {
+  if (frameId === 0) return { x: 0, y: 0, chain: [] };
+  const l = links(frames);
+  let x = 0;
+  let y = 0;
+  const chain: Link[] = [];
+  let cur = frameId;
+  for (let guard = 0; guard < 8 && cur !== 0; guard++) {
+    const link = l.get(cur);
+    if (!link) return null;
+    x += link.child.x;
+    y += link.child.y;
+    chain.push(link);
+    cur = link.parent.frameId;
+  }
+  return cur === 0 ? { x, y, chain } : null;
+}
+
+/**
+ * Coordinates for a trusted click on an element of a sub-frame: scroll the iframe(s) into view in their parents, then add
+ * the frame offsets to the element's frame-relative centre.
+ */
+export async function toTopCoords(
+  tabId: number,
+  frameId: number,
+  x: number,
+  y: number,
+): Promise<{ x: number; y: number }> {
+  let frames = await listFrames(tabId);
+  let off = offsetOf(frames, frameId);
+  if (!off) throw new Error(`frame f${frameId} is not reachable from the top page`);
+  // Bring each iframe into its parent's viewport, outermost last, then measure again.
+  for (const link of off.chain) {
+    await agentCall(tabId, "scroll", { ref: link.child.ref }, link.parent.frameId).catch(
+      () => undefined,
+    );
+  }
+  if (off.chain.length) {
+    frames = await listFrames(tabId);
+    off = offsetOf(frames, frameId) ?? off;
+  }
+  return { x: Math.round((off.x + x) * 100) / 100, y: Math.round((off.y + y) * 100) / 100 };
+}
+
+const IFRAME_LINE = /^(\s*)- iframe\b.*\[ref=(e\d+)\] \(contents not included\)\s*$/;
+
+/** Prefix every ref in a sub-frame's outline with `f<id>:` and indent it under its iframe line. */
+function indentFrame(lines: string[], frameId: number, pad: string): string[] {
+  return lines.map((l) => pad + l.replace(/\[ref=(e\d+)\]/g, `[ref=f${frameId}:$1]`));
+}
+
+/** Top-frame snapshot with each readable iframe's outline inlined below its `- iframe` line. */
+export async function snapshotWithFrames(
+  tabId: number,
+  top: { snapshot: string; truncated: boolean; iframes?: number },
+  maxChars: number,
+): Promise<{ snapshot: string; truncated: boolean; frames: number }> {
+  if (
+    !top.iframes ||
+    !IFRAME_LINE.test(top.snapshot.split("\n").find((l) => /- iframe\b/.test(l)) ?? "")
+  ) {
+    return { snapshot: top.snapshot, truncated: top.truncated, frames: 0 };
+  }
+  const frames = await listFrames(tabId);
+  const topInfo = frames.find((f) => f.top) ?? frames.find((f) => f.frameId === 0);
+  if (!topInfo) return { snapshot: top.snapshot, truncated: top.truncated, frames: 0 };
+  let budget = Math.max(2000, maxChars - top.snapshot.length);
+  let used = 0;
+  let truncated = top.truncated;
+
+  const expand = async (snapshot: string, owner: FrameInfo, depth: number): Promise<string[]> => {
+    const out: string[] = [];
+    for (const line of snapshot.split("\n")) {
+      const m = IFRAME_LINE.exec(line);
+      if (!m) {
+        out.push(line);
+        continue;
+      }
+      const child = owner.children.find((c) => c.ref === m[2]);
+      const link = child
+        ? [...links(frames).values()].find(
+            (l) => l.parent.frameId === owner.frameId && l.child.ref === child.ref,
+          )
+        : undefined;
+      if (!child || !link || child.hidden || depth >= 3 || budget < 400) {
+        out.push(
+          line.replace(
+            "(contents not included)",
+            child?.hidden
+              ? "(hidden or empty frame)"
+              : depth >= 3
+                ? "(nested too deep)"
+                : budget < 400
+                  ? "(skipped: output limit)"
+                  : "(contents not readable)",
+          ),
+        );
+        continue;
+      }
+      let sub: { snapshot: string; truncated: boolean };
+      try {
+        sub = await agentCall(
+          tabId,
+          "snapshot",
+          { max_chars: Math.min(budget, 12_000) },
+          link.frame.frameId,
+        );
+      } catch {
+        out.push(line.replace("(contents not included)", "(contents not readable)"));
+        continue;
+      }
+      const inner = (await expand(sub.snapshot, link.frame, depth + 1)).filter((l) => l.trim());
+      if (!inner.length) {
+        out.push(line.replace("(contents not included)", "(empty frame)"));
+        continue;
+      }
+      used += inner.join("\n").length;
+      budget -= inner.join("\n").length;
+      truncated = truncated || sub.truncated;
+      out.push(
+        line.replace(
+          "(contents not included)",
+          `[frame=f${link.frame.frameId}] ${link.frame.url.split("?")[0]}`,
+        ),
+      );
+      out.push(...indentFrame(inner, link.frame.frameId, m[1]! + "  "));
+    }
+    return out;
+  };
+  const lines = await expand(top.snapshot, topInfo, 0);
+  return { snapshot: lines.join("\n"), truncated, frames: used > 0 ? 1 : 0 };
+}
+
+/** Page text plus the text of each visible sub-frame, under `--- frame f3 (url) ---` headers. Frames get their own share of the budget. */
+export async function textWithFrames(
+  tabId: number,
+  topText: string,
+  maxChars: number,
+): Promise<{ text: string; truncated: boolean }> {
+  const frames = await listFrames(tabId);
+  const subs = frames.filter((f) => f.frameId !== 0 && !f.top);
+  const parts: string[] = [];
+  let used = 0;
+  const share = Math.max(1500, Math.min(12_000, Math.floor(maxChars * 0.3)));
+  for (const f of subs) {
+    const link = links(frames).get(f.frameId);
+    if (!link || link.child.hidden || link.child.width * link.child.height < 400) continue;
+    if (used >= share) break;
+    try {
+      const t = await agentCall<{ text: string }>(
+        tabId,
+        "text",
+        { max_chars: Math.min(4000, share - used) },
+        f.frameId,
+      );
+      if (!t.text.trim()) continue;
+      const block = `\n\n--- frame f${f.frameId} (${f.url.split("?")[0]}) ---\n${t.text}`;
+      parts.push(block);
+      used += block.length;
+    } catch {
+      /* unreadable frame */
+    }
+  }
+  if (!parts.length) return { text: topText, truncated: false };
+  const room = Math.max(1000, maxChars - used);
+  return { text: topText.slice(0, room) + parts.join(""), truncated: topText.length > room };
+}

@@ -1,0 +1,229 @@
+// HNP dispatcher (JSON-RPC 2.0) for the browser node. Mirrors python/hermes_node/src/hermes_node/hnp.py:
+//   tool.invoke{call_id, tool, args, timeout_s} -> {call_id, ok, result, truncated}
+//       (also sent as a `tool.result` notification when the invoke was itself a notification)
+//   tool.cancel{call_id} -> {call_id, cancelled}
+//   policy.get{} -> {}   node.info{} -> the node.register payload   node.ping{} -> {ok:true}
+
+export class ToolError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface ToolContext {
+  callId: string;
+  tool: string;
+  signal: AbortSignal;
+}
+
+export type ToolArgs = Record<string, unknown>;
+export type ToolFn = (args: ToolArgs, ctx: ToolContext) => Promise<unknown>;
+
+export interface InvokeResult {
+  call_id: string;
+  ok: boolean;
+  result: unknown;
+  truncated: boolean;
+}
+
+export interface Activity {
+  phase: "start" | "end";
+  callId: string;
+  tool: string;
+  args: ToolArgs;
+  ok?: boolean;
+  code?: string;
+}
+
+export interface DispatcherOptions {
+  tools: Record<string, ToolFn>;
+  registerParams: () => Record<string, unknown>;
+  notify: (method: string, params: unknown) => void;
+  isPaused?: () => boolean | Promise<boolean>;
+  onActivity?: (a: Activity) => void;
+  defaultTimeoutS?: number;
+  maxTimeoutS?: number;
+  policy?: () => Record<string, unknown>;
+  /** Extra JSON-RPC methods (stream.*); a ToolError becomes a -32000 error with its code in the message. */
+  methods?: Record<string, (params: Json) => unknown>;
+}
+
+const INVALID_REQUEST = -32600;
+const METHOD_NOT_FOUND = -32601;
+const INVALID_PARAMS = -32602;
+const INTERNAL = -32603;
+
+class RpcError extends Error {
+  constructor(
+    public code: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+type Json = Record<string, unknown>;
+
+/** How long a finished call's result is remembered, and how many (Contract B: a repeated call_id gets the same result). */
+export const RESULT_TTL_MS = 120_000;
+export const RESULT_MAX = 32;
+
+export class Dispatcher {
+  readonly running = new Map<string, AbortController>();
+  private runningTool = new Map<string, string>();
+  private inflight = new Map<string, Promise<InvokeResult>>();
+  private finished = new Map<string, { at: number; out: InvokeResult }>();
+  constructor(private o: DispatcherOptions) {}
+
+  /** Cancels running calls (all, or those whose tool name matches). Returns how many were cancelled. */
+  cancelRunning(reason: string, match?: (tool: string) => boolean): number {
+    let n = 0;
+    for (const [id, ac] of this.running) {
+      if (match && !match(this.runningTool.get(id) ?? "")) continue;
+      ac.abort(new ToolError("cancelled", reason));
+      n++;
+    }
+    return n;
+  }
+
+  private remember(out: InvokeResult) {
+    const now = Date.now();
+    for (const [id, f] of this.finished) if (now - f.at > RESULT_TTL_MS) this.finished.delete(id);
+    this.finished.set(out.call_id, { at: now, out });
+    while (this.finished.size > RESULT_MAX)
+      this.finished.delete(this.finished.keys().next().value as string);
+  }
+
+  async handle(msg: unknown): Promise<Json | null> {
+    const m = msg as Json;
+    if (!m || typeof m !== "object" || m.jsonrpc !== "2.0" || typeof m.method !== "string") {
+      if (m && typeof m === "object" && "id" in m)
+        return err(m.id, INVALID_REQUEST, "invalid request");
+      return null;
+    }
+    const isNote = !("id" in m);
+    const params = m.params ?? {};
+    try {
+      if (typeof params !== "object" || Array.isArray(params))
+        throw new RpcError(INVALID_PARAMS, "params must be an object");
+      const result = await this.call(m.method, params as Json, isNote);
+      return isNote ? null : { jsonrpc: "2.0", id: m.id, result };
+    } catch (e) {
+      if (isNote) return null;
+      if (e instanceof RpcError) return err(m.id, e.code, e.message);
+      return err(m.id, INTERNAL, `internal error: ${(e as Error)?.name ?? "Error"}`);
+    }
+  }
+
+  private async call(method: string, p: Json, isNote: boolean): Promise<unknown> {
+    switch (method) {
+      case "tool.invoke": {
+        const res = await this.invoke(p);
+        if (isNote) this.o.notify("tool.result", res);
+        return res;
+      }
+      case "tool.cancel": {
+        const cid = p.call_id;
+        const ac = typeof cid === "string" ? this.running.get(cid) : undefined;
+        if (ac) ac.abort(new ToolError("cancelled", "the call was cancelled"));
+        return { call_id: cid, cancelled: !!ac };
+      }
+      case "policy.get":
+        return this.o.policy?.() ?? {};
+      case "node.info":
+        return this.o.registerParams();
+      case "node.ping":
+        return { ok: true };
+      default: {
+        const extra = this.o.methods?.[method];
+        if (!extra) throw new RpcError(METHOD_NOT_FOUND, `method not found: ${method}`);
+        try {
+          return await extra(p);
+        } catch (e) {
+          if (e instanceof ToolError) throw new RpcError(-32000, `${e.code}: ${e.message}`);
+          throw e;
+        }
+      }
+    }
+  }
+
+  /** Runs a tool once per call_id: a repeat while it runs joins that run, a repeat within the TTL gets the stored result. */
+  async invoke(p: Json): Promise<InvokeResult> {
+    const callId = p.call_id;
+    if (typeof callId !== "string" || !callId || typeof p.tool !== "string")
+      throw new RpcError(INVALID_PARAMS, "tool.invoke needs call_id and tool");
+    const same = this.inflight.get(callId);
+    if (same) return same;
+    const done = this.finished.get(callId);
+    if (done && Date.now() - done.at <= RESULT_TTL_MS) return done.out;
+    const run = this.run(callId, p.tool, p);
+    this.inflight.set(callId, run);
+    try {
+      const out = await run;
+      this.remember(out);
+      return out;
+    } finally {
+      this.inflight.delete(callId);
+    }
+  }
+
+  private async run(callId: string, tool: string, p: Json): Promise<InvokeResult> {
+    const args = (p.args ?? {}) as ToolArgs;
+    if (typeof args !== "object" || Array.isArray(args))
+      throw new RpcError(INVALID_PARAMS, "args must be an object");
+
+    const fail = (code: string, message: string): InvokeResult => ({
+      call_id: callId,
+      ok: false,
+      result: { error: { code, message } },
+      truncated: false,
+    });
+    const fn = this.o.tools[tool];
+    if (!fn) return fail("unknown_tool", `this node does not provide tool ${JSON.stringify(tool)}`);
+    if (await this.o.isPaused?.())
+      return fail("paused", "Vixi is paused in this browser (the user paused it in the extension)");
+
+    const def = this.o.defaultTimeoutS ?? 60;
+    const max = this.o.maxTimeoutS ?? 300;
+    const t = typeof p.timeout_s === "number" && p.timeout_s > 0 ? Math.min(p.timeout_s, max) : def;
+    const ac = new AbortController();
+    this.running.set(callId, ac);
+    this.runningTool.set(callId, tool);
+    this.o.onActivity?.({ phase: "start", callId, tool, args });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let out: InvokeResult;
+    try {
+      const aborted = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => ac.abort(new ToolError("timeout", `${tool} did not finish within ${t} s`)),
+          t * 1000,
+        );
+        ac.signal.addEventListener("abort", () => reject(ac.signal.reason), { once: true });
+      });
+      const result = await Promise.race([fn(args, { callId, tool, signal: ac.signal }), aborted]);
+      const truncated = !!(
+        result &&
+        typeof result === "object" &&
+        (result as { truncated?: unknown }).truncated === true
+      );
+      out = { call_id: callId, ok: true, result, truncated };
+    } catch (e) {
+      if (e instanceof ToolError) out = fail(e.code, e.message);
+      else out = fail("invalid", (e as Error)?.message ?? String(e));
+    } finally {
+      clearTimeout(timer);
+      this.running.delete(callId);
+      this.runningTool.delete(callId);
+    }
+    const code = out.ok ? undefined : (out.result as { error: { code: string } }).error.code;
+    this.o.onActivity?.({ phase: "end", callId, tool, args, ok: out.ok, code });
+    return out;
+  }
+}
+
+function err(id: unknown, code: number, message: string): Json {
+  return { jsonrpc: "2.0", id, error: { code, message } };
+}

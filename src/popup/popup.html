@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vixi</title>
+    <link rel="stylesheet" href="ui.css" />
+    <style>
+      body {
+        width: 360px;
+      }
+      main {
+        padding: 16px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        min-height: 20px;
+        margin-bottom: 16px;
+        padding-inline: 4px;
+      }
+      footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 12px;
+        padding-inline-start: 4px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header id="header">
+        <svg
+          class="logo"
+          viewBox="0 0 1320 416"
+          width="57.12"
+          height="18"
+          role="img"
+          aria-label="Vixi AI"
+          focusable="false"
+        >
+          <path
+            class="logo-ink"
+            d="M0 4L116 4L252 326.6L388 4L504 4L332 412L172 412ZM568 4L672 4L672 412L568 412ZM1216 4L1320 4L1320 412L1216 412Z"
+          />
+          <g transform="translate(736 0)">
+            <path
+              class="logo-ink"
+              d="M30 0H94A30 30 0 0 1 124 30V94A30 30 0 0 1 94 124H30A30 30 0 0 1 0 94V30A30 30 0 0 1 30 0ZM322 0H386A30 30 0 0 1 416 30V94A30 30 0 0 1 386 124H322A30 30 0 0 1 292 94V30A30 30 0 0 1 322 0ZM30 292H94A30 30 0 0 1 124 322V386A30 30 0 0 1 94 416H30A30 30 0 0 1 0 386V322A30 30 0 0 1 30 292ZM322 292H386A30 30 0 0 1 416 322V386A30 30 0 0 1 386 416H322A30 30 0 0 1 292 386V322A30 30 0 0 1 322 292Z"
+            />
+            <path
+              class="logo-star"
+              d="M145 21L197.58 177.06A11 11 0 0 0 218.42 177.06L271 21L271 94A51 51 0 0 0 322 145L395 145L238.94 197.58A11 11 0 0 0 238.94 218.42L395 271L322 271A51 51 0 0 0 271 322L271 395L218.42 238.94A11 11 0 0 0 197.58 238.94L145 395L145 322A51 51 0 0 0 94 271L21 271L177.06 218.42A11 11 0 0 0 177.06 197.58L21 145L94 145A51 51 0 0 0 145 94L145 21Z"
+            />
+          </g>
+        </svg>
+        <p class="status-line">&nbsp;</p>
+      </header>
+      <section id="status" class="stack" aria-live="polite"></section>
+      <footer>
+        <span class="caption">Vixi only uses this browser when you ask.</span
+        ><a class="btn btn-ghost btn-sm" href="options.html" target="_blank" id="options-link"
+          >Options</a
+        >
+      </footer>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

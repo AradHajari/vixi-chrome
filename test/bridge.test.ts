@@ -1,0 +1,383 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { normalizeOrigin, validateOffer } from "../src/background/config";
+import type { WsCtor } from "../src/background/connection";
+import { ToolError, type ToolFn } from "../src/background/hnp";
+import { BrowserNode } from "../src/background/node";
+import { memoryKV } from "../src/background/store";
+import { assertNotCovered } from "../src/background/tools/common";
+import { drawPath, handoffs, runBatch, waitForHandoff } from "../src/background/tools/extra";
+import { FakeWebSocket, fakeFetch, flush } from "./helpers";
+
+const ctx = () => ({ callId: "c1", tool: "browser.batch", signal: new AbortController().signal });
+
+describe("browser.batch", () => {
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  const tools: Record<string, ToolFn> = {
+    "browser.click": async (a) => {
+      calls.push(["click", a]);
+      return { clicked: true };
+    },
+    "browser.type": async (a) => {
+      calls.push(["type", a]);
+      throw new ToolError("covered", "covered by div");
+    },
+    "browser.snapshot": async (a) => ({
+      snapshot: "- button [ref=e1]",
+      interactive: a.interactiveOnly,
+    }),
+  };
+  beforeEach(() => {
+    calls.length = 0;
+  });
+  const steps = [
+    { tool: "browser.type", args: { ref: "e2", text: "x" } },
+    { tool: "browser.click", args: { ref: "e1", tab: "9" } },
+  ];
+
+  it("stops at the first failure by default and passes the tab through", async () => {
+    const r = await runBatch(tools, { tab: "5", steps }, ctx());
+    expect(r.ok).toBe(false);
+    expect(r.results).toEqual([
+      { tool: "browser.type", ok: false, error: { code: "covered", message: "covered by div" } },
+    ]);
+    expect(calls).toEqual([["type", { tab: "5", ref: "e2", text: "x" }]]);
+  });
+
+  it("continueOnError runs every step (a step may override the tab) and can end with a snapshot", async () => {
+    const r = await runBatch(
+      tools,
+      { tab: "5", steps, continueOnError: true, snapshot: true, interactiveOnly: true },
+      ctx(),
+    );
+    expect(r.results.map((x) => x.ok)).toEqual([false, true]);
+    expect(calls[1]).toEqual(["click", { tab: "9", ref: "e1" }]);
+    expect(r.snapshot).toEqual({ snapshot: "- button [ref=e1]", interactive: true });
+  });
+
+  it("accepts short tool names and echoes the batch tab", async () => {
+    const r = await runBatch(tools, { tab: "5", steps: [{ tool: "click", args: {} }] }, ctx());
+    expect(r).toMatchObject({ ok: true, tab: "5", results: [{ tool: "browser.click", ok: true }] });
+  });
+
+  it("refuses nested batches", async () => {
+    const r = await runBatch(
+      { ...tools, "browser.batch": async () => ({}) },
+      { steps: [{ tool: "browser.batch", args: {} }] },
+      ctx(),
+    );
+    expect(r.results[0]).toMatchObject({ ok: false, error: { code: "invalid" } });
+    const short = await runBatch(tools, { steps: [{ tool: "batch" }] }, ctx());
+    expect(short.results[0]).toMatchObject({ ok: false, error: { code: "invalid" } });
+  });
+});
+
+describe("browser.handoff wait", () => {
+  function fakeTabs() {
+    const ev = <F extends (...a: never[]) => void>() => {
+      const fns = new Set<F>();
+      return {
+        fns,
+        addListener: (f: F) => void fns.add(f),
+        removeListener: (f: F) => void fns.delete(f),
+        fire: (...a: Parameters<F>) => fns.forEach((f) => f(...a)),
+      };
+    };
+    return {
+      onUpdated: ev<(id: number, info: { status?: string }) => void>(),
+      onRemoved: ev<(id: number) => void>(),
+    };
+  }
+  const asTabs = (t: ReturnType<typeof fakeTabs>) =>
+    t as unknown as Parameters<typeof waitForHandoff>[4];
+
+  it("re-shows the banner after the tab reloads and resolves on Continue from the new page", async () => {
+    const tabs = fakeTabs();
+    let shown = 0;
+    const p = waitForHandoff(
+      3,
+      60_000,
+      new AbortController().signal,
+      async () => shown++,
+      asTabs(tabs),
+    );
+    tabs.onUpdated.fire(3, { status: "loading" });
+    tabs.onUpdated.fire(4, { status: "complete" });
+    tabs.onUpdated.fire(3, { status: "complete" });
+    expect(shown).toBe(1);
+    handoffs.get(3)!();
+    await expect(p).resolves.toBe("continue");
+    expect(handoffs.has(3)).toBe(false);
+    expect(tabs.onUpdated.fns.size + tabs.onRemoved.fns.size).toBe(0);
+  });
+
+  it("ends with tab_closed when the tab closes, and abort cleans up too", async () => {
+    const tabs = fakeTabs();
+    const p = waitForHandoff(3, 60_000, new AbortController().signal, async () => 0, asTabs(tabs));
+    tabs.onRemoved.fire(3);
+    await expect(p).resolves.toBe("tab_closed");
+    const ac = new AbortController();
+    const q = waitForHandoff(3, 60_000, ac.signal, async () => 0, asTabs(tabs));
+    ac.abort();
+    await expect(q).resolves.toBe("abort");
+    expect(handoffs.has(3)).toBe(false);
+    expect(tabs.onUpdated.fns.size + tabs.onRemoved.fns.size).toBe(0);
+  });
+});
+
+describe("browser.draw path", () => {
+  it("interpolates straight segments, first and last points exact", () => {
+    const p = drawPath(
+      [
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+        { x: 10, y: 10 },
+      ],
+      { steps: 4 },
+    );
+    expect(p).toEqual([
+      { x: 0, y: 0 },
+      { x: 5, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 5 },
+      { x: 10, y: 10 },
+    ]);
+  });
+
+  it("smooth paths pass through every control point", () => {
+    const pts = [
+      { x: 0, y: 0 },
+      { x: 50, y: 40 },
+      { x: 100, y: 0 },
+    ];
+    const p = drawPath(pts, { smooth: true, steps: 20 });
+    expect(p[0]).toEqual(pts[0]);
+    expect(p.at(-1)).toEqual(pts[2]);
+    expect(p).toContainEqual(pts[1]);
+    expect(p.length).toBe(21);
+    const straight = drawPath(pts, { steps: 20 });
+    expect(p[5]!.y).toBeGreaterThan(straight[5]!.y); // bends out between control points where a polyline stays straight
+  });
+});
+
+describe("covered targets", () => {
+  it("names what covers the target unless force is set", () => {
+    expect(() =>
+      assertNotCovered('div#consent role="dialog" "Cookie settings"', undefined),
+    ).toThrow(/covered by div#consent role="dialog" "Cookie settings"/);
+    try {
+      assertNotCovered("div", false);
+    } catch (e) {
+      expect((e as ToolError).code).toBe("covered");
+    }
+    expect(() => assertNotCovered("div", true)).not.toThrow();
+    expect(() => assertNotCovered(null, undefined)).not.toThrow();
+  });
+});
+
+describe("pair offers", () => {
+  it("normalizes a typed server address (http for loopback, https otherwise)", () => {
+    expect(normalizeOrigin("localhost:3773/")).toBe("http://localhost:3773");
+    expect(normalizeOrigin("127.0.0.1:4100")).toBe("http://127.0.0.1:4100");
+    expect(normalizeOrigin("vixi.example.com/")).toBe("https://vixi.example.com");
+    expect(normalizeOrigin("http://vixi.example.com/app")).toBe("http://vixi.example.com");
+    expect(normalizeOrigin("localhost.evil.com")).toBe("https://localhost.evil.com");
+  });
+
+  it("accepts a loopback MCP server's /pair page for its own origin", () => {
+    expect(
+      validateOffer(
+        { code: "ABCD-EFGH", server: "http://127.0.0.1:4100" },
+        "http://127.0.0.1:4100",
+      ),
+    ).toEqual({ code: "ABCD-EFGH", server: "http://127.0.0.1:4100" });
+    expect(
+      validateOffer(
+        { code: "ABCD-EFGH", server: "http://127.0.0.1:4100" },
+        "http://127.0.0.1:4101",
+      ),
+    ).toBeNull();
+  });
+
+  it("accepts only the page's own origin", () => {
+    expect(
+      validateOffer(
+        { code: "VX7-K2Q9", server: "https://vixi.example.com/" },
+        "https://vixi.example.com",
+      ),
+    ).toEqual({ code: "VX7-K2Q9", server: "https://vixi.example.com" });
+    expect(
+      validateOffer(
+        { code: "VX7-K2Q9", server: "https://evil.example" },
+        "https://vixi.example.com",
+      ),
+    ).toBeNull();
+    expect(
+      validateOffer(
+        { code: "VX7-K2Q9", server: "http://vixi.example.com" },
+        "https://vixi.example.com",
+      ),
+    ).toBeNull();
+    expect(
+      validateOffer(
+        { code: "<script>", server: "https://vixi.example.com" },
+        "https://vixi.example.com",
+      ),
+    ).toBeNull();
+    expect(
+      validateOffer({ code: 1, server: "https://vixi.example.com" }, "https://vixi.example.com"),
+    ).toBeNull();
+  });
+});
+
+describe("pairing and connecting", () => {
+  beforeEach(() => FakeWebSocket.reset());
+  afterEach(() => FakeWebSocket.reset());
+
+  function makeNode(
+    ff = fakeFetch({
+      "POST /api/browser-extension/pair": () => ({ json: { deviceId: "dev-1", token: "tok-1" } }),
+    }),
+  ) {
+    const local = memoryKV();
+    const node = new BrowserNode({
+      local,
+      session: memoryKV(),
+      tools: { "browser.tabs": async () => ({}), "browser.click": async () => ({}) },
+      fetch: ff.fetch,
+      WebSocket: FakeWebSocket as unknown as WsCtor,
+      setBadge: () => undefined,
+      version: "1.2.3",
+      browser: "chrome",
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131",
+      heartbeatMs: 60_000,
+    });
+    return { node, local, ff };
+  }
+
+  it("pairs with the code, stores the token and registers over the vixi-browser subprotocol", async () => {
+    const { node, local, ff } = makeNode();
+    await node.init();
+    await node.pair("localhost:3773", " vx7-k2q9 ");
+    expect(ff.calls[0]).toMatchObject({
+      method: "POST",
+      url: "http://localhost:3773/api/browser-extension/pair",
+      body: {
+        code: "VX7-K2Q9",
+        label: "Chrome on macOS",
+        browser: "chrome",
+        extensionVersion: "1.2.3",
+      },
+    });
+    expect(local.data.paired).toEqual({
+      server: "http://localhost:3773",
+      deviceId: "dev-1",
+      token: "tok-1",
+    });
+    await flush();
+    const ws = FakeWebSocket.last();
+    expect(ws.url).toBe("ws://localhost:3773/ws/browser-extension");
+    expect(ws.protocols).toEqual(["vixi-browser", "tok-1"]);
+    expect(ws.sent[0]).toMatchObject({
+      jsonrpc: "2.0",
+      method: "node.register",
+      params: {
+        deviceId: "dev-1",
+        label: "Chrome on macOS",
+        browser: "chrome",
+        extensionVersion: "1.2.3",
+        tools: ["browser.click", "browser.tabs"],
+      },
+    });
+    expect(node.status.phase).toBe("online");
+  });
+
+  it("a 4401 close forgets the token and shows revoked", async () => {
+    const { node, local } = makeNode();
+    await node.init();
+    await node.pair("http://localhost:3773", "CODE1234");
+    await flush();
+    FakeWebSocket.last().serverClose(4401, "revoked");
+    await flush();
+    expect(node.status.phase).toBe("revoked");
+    expect(local.data.paired).toBeUndefined();
+  });
+
+  it("a 4409 close (replaced by a newer socket) does not reconnect until the user asks", async () => {
+    const { node, local } = makeNode();
+    await node.init();
+    await node.pair("http://localhost:3773", "CODE1234");
+    await flush();
+    FakeWebSocket.last().serverClose(4409, "replaced");
+    await flush();
+    expect(node.status.phase).toBe("offline");
+    expect(local.data.paired).toBeDefined();
+    await node.watchdog();
+    await node.nudge();
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    await node.reconnect();
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(node.status.phase).toBe("online");
+  });
+
+  it("disconnecting while a connect is starting never opens a socket with the old token", async () => {
+    const { node, local } = makeNode();
+    await local.set("paired", { server: "http://localhost:3773", deviceId: "d", token: "t" });
+    const init = node.init();
+    await node.disconnect();
+    await init;
+    await flush();
+    expect(FakeWebSocket.instances.filter((w) => w.readyState !== 3)).toHaveLength(0);
+    expect(node.status.phase).toBe("unpaired");
+  });
+
+  it("a failed re-pair keeps the existing pairing", async () => {
+    const { node, local } = makeNode(
+      fakeFetch({ "POST /api/browser-extension/pair": () => ({ status: 410, json: {} }) }),
+    );
+    const paired = { server: "http://localhost:3773", deviceId: "d", token: "t" };
+    await local.set("paired", paired);
+    await node.init();
+    await node.pair("http://localhost:3773", "BADCODE1");
+    expect(local.data.paired).toEqual(paired);
+  });
+
+  it("drops an expired pairing offer instead of pairing with it", async () => {
+    let now = 1_000;
+    const ff = fakeFetch({
+      "POST /api/browser-extension/pair": () => ({ json: { deviceId: "d", token: "t" } }),
+    });
+    const node = new BrowserNode({
+      local: memoryKV(),
+      session: memoryKV(),
+      tools: {},
+      fetch: ff.fetch,
+      WebSocket: FakeWebSocket as unknown as WsCtor,
+      setBadge: () => undefined,
+      version: "1",
+      browser: "chrome",
+      userAgent: "Chrome",
+      now: () => now,
+    });
+    await node.init();
+    expect(
+      await node.offer({ code: "ABCD-EFGH", server: "http://127.0.0.1:9" }, "http://127.0.0.1:9"),
+    ).not.toBeNull();
+    now += 11 * 60_000;
+    await node.acceptOffer();
+    expect(ff.calls).toHaveLength(0);
+    expect(node.status.offer).toBeNull();
+  });
+
+  it("a wrong code stays unpaired with a plain message", async () => {
+    const { node } = makeNode(
+      fakeFetch({ "POST /api/browser-extension/pair": () => ({ status: 404, json: {} }) }),
+    );
+    await node.init();
+    await node.pair("http://localhost:3773", "BADCODE1");
+    expect(node.status.phase).toBe("unpaired");
+    expect(node.status.error).toMatch(/wrong or expired/);
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
+});
