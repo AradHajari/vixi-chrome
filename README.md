@@ -16,6 +16,22 @@ group. Vixi never selects them on your screen, so you keep working while it work
 - **Built to be safe on your real browser:** the server proves its identity to the extension before getting the
   token, page content is treated as untrusted, secrets are masked, uploads are sandboxed. See [SECURITY.md](SECURITY.md).
 
+## See it work
+
+Both recorded with [`scripts/demo.mjs`](scripts/demo.mjs) (a clean browser paired as its own device; 3× timelapse,
+with the model's thinking time cut short). Everything happens in background tabs.
+
+**Paint a picture by hand.** Opens a reference image and [jspaint](https://jspaint.app), then paints Van Gogh's
+*The Starry Night* with the mouse: palette, brush sizes, fill bucket and about 500 strokes.
+
+![An agent paints The Starry Night in jspaint with Vixi for Chrome](docs/media/paint-demo.gif)
+
+**Research, then build a spreadsheet.** Reads five cities' population and area from Wikipedia in parallel tabs, then
+builds a Google Sheet with density formulas, totals, number formats, a sort and a titled chart, and reads the formulas
+back to check them.
+
+![An agent researches five cities and builds a Google Sheet with formulas and a chart](docs/media/sheets-demo.gif)
+
 ## Quick start
 
 Requirements: Chrome 116+ (or another Chromium browser), Node.js 20+.
