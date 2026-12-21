@@ -598,7 +598,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           }),
         );
       } finally {
-        created = await watch.collect(500).catch(() => []);
+        created = await watch.collect(300).catch(() => []);
       }
       return {
         clicked: true,

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { aim, clipName, cursorLabel, hostLabel, safeName } from "../src/background/tools/cursor";
 import { CURSOR_STRINGS, LOCALES, STRINGS } from "../src/page/overlay-i18n";
 import type { OverlayMsg } from "../src/page/overlay";
@@ -159,7 +159,9 @@ describe("cursor strings", () => {
 });
 
 describe("aim (the message flow of a tool call)", () => {
-  function deps(state: "active" | "takeover" = "active", ms = 0) {
+  afterEach(() => vi.unstubAllGlobals());
+  function deps(state: "active" | "takeover" = "active", ms = 0, shown = true) {
+    vi.stubGlobal("chrome", { tabs: { get: async () => ({ active: shown }) } });
     const sent: Array<Omit<OverlayMsg, "type" | "op">> = [];
     const session = {
       get: () => ({ state }),
@@ -177,6 +179,14 @@ describe("aim (the message flow of a tool call)", () => {
     await aim(d, 1, "click", { x: 120, y: 80 });
     expect(Date.now() - t0).toBeGreaterThanOrEqual(25);
     expect(sent).toEqual([{ action: "click", labelKey: "clickAny", x: 120, y: 80 }]);
+  });
+
+  it("does not wait for a glide nobody sees in a background tab", async () => {
+    const { sent, d } = deps("active", 5000, false);
+    const t0 = Date.now();
+    await aim(d, 1, "click", { x: 120, y: 80 });
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(sent).toHaveLength(1);
   });
 
   it("does not wait when asked not to, and sends no point for a call without a target", async () => {

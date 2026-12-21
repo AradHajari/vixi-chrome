@@ -233,7 +233,9 @@ export async function aim(
       ...(at && ACTION[kind] !== "type" && ACTION[kind] !== "scroll" ? { x: at.x, y: at.y } : {}),
       ...(to ? { to: { x: to.x, y: to.y } } : {}),
     });
-    if (ms > 0 && o.wait !== false) await sleep(Math.min(ms, MAX_GLIDE_MS), o.signal);
+    // The glide is for a user watching; nobody sees it in a background tab, so the action does not wait for it.
+    const shown = ms > 0 && (await chrome.tabs.get(tabId).then((t) => t.active, () => false));
+    if (shown && o.wait !== false) await sleep(Math.min(ms, MAX_GLIDE_MS), o.signal);
   } catch (e) {
     if (o.signal?.aborted) throw e; // Stop / Take over while waiting: the call ends
   }
