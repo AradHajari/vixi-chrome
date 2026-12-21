@@ -2,7 +2,6 @@
 // browser.mouse (raw pointer primitives) and browser.handoff (hand the tab to the user until they press Continue).
 import { type ToolArgs, type ToolContext, ToolError, type ToolFn } from "../hnp";
 import {
-  activateForMouseInput,
   type ToolDeps,
   num,
   str,
@@ -279,7 +278,6 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
           cdp,
           id,
           async () => {
-            await activateForMouseInput(id);
             for (const path of paths) {
               const pause = duration / Math.max(1, path.length - 1);
               await mouse(id, "mouseMoved", path[0]!, "none", 0, modifiers);
@@ -346,7 +344,6 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
           cdp,
           id,
           async () => {
-            await activateForMouseInput(id);
             return mouse(
               id,
               type,

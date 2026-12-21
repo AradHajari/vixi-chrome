@@ -13,7 +13,6 @@ import {
   type Scope,
   type ToolDeps,
   MAX_SCREENSHOT_B64,
-  activateForMouseInput,
   assertNotCovered,
   capJson,
   cdpClick,
@@ -78,33 +77,21 @@ export interface Rect {
   height: number;
 }
 
-/** A Vixi worker window can be reused only while every tab in it belongs to this Vixi session. */
-export function selectWorkerWindow(
+/** Agent tabs open in the user's own window (last focused, never incognito); a window is created only when none is open. */
+export function selectAgentWindow(
   windows: chrome.windows.Window[],
-  mine: Set<number>,
+  lastFocusedId: number | undefined,
 ): chrome.windows.Window | undefined {
-  return windows.find(
-    (w) =>
-      w.type === "normal" &&
-      !w.incognito &&
-      (w.tabs?.length ?? 0) > 0 &&
-      w.tabs!.every((tab) => tab.id != null && mine.has(tab.id)),
-  );
+  const normal = windows.filter((w) => w.type === "normal" && !w.incognito);
+  return normal.find((w) => w.id === lastFocusedId) ?? normal[0];
 }
 
-export const workerWindowCreateOptions = (url: string): chrome.windows.CreateData => ({
-  url,
-  focused: false,
-});
-
-export const workerTabCreateOptions = (
+/** A background tab by default: the user keeps their visible tab; `foreground` selects it. */
+export const agentTabCreateOptions = (
   url: string,
   windowId: number,
-): chrome.tabs.CreateProperties => ({
-  url,
-  windowId,
-  active: true,
-});
+  foreground: boolean,
+): chrome.tabs.CreateProperties => ({ url, windowId, active: foreground });
 
 /** `rect` is in viewport CSS pixels (as the page agent reports boxes); `fullPage` captures the whole document. */
 export async function cdpScreenshot(
@@ -322,54 +309,37 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
 
     "browser.open": async (args, ctx) => {
       const url = normalizeUrl(args.url);
+      const foreground = args.inCurrentWindow === true || args.foreground === true;
       let windowId = parseTabId(args.window) ?? undefined;
-      const inCurrentWindow = args.inCurrentWindow === true || args.foreground === true;
-      let workerWindow = false;
-      let createWorkerWindow = false;
-      if (windowId == null && inCurrentWindow) {
-        const w = await chrome.windows
-          .getLastFocused({ windowTypes: ["normal"] })
-          .catch(() => null);
-        windowId = w?.id;
-      } else if (windowId == null) {
-        const [windows, mine] = await Promise.all([
-          chrome.windows.getAll({ populate: true }).catch(() => []),
-          agentTabs.ids(),
+      if (windowId == null) {
+        const [windows, focused] = await Promise.all([
+          chrome.windows.getAll().catch(() => []),
+          chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null),
         ]);
-        const existingWorker = selectWorkerWindow(windows, mine);
-        if (existingWorker?.id != null) {
-          windowId = existingWorker.id;
-          workerWindow = true;
-        } else if (windows.some((w) => w.type === "normal" && !w.incognito)) {
-          createWorkerWindow = typeof chrome.windows.create === "function";
-          workerWindow = createWorkerWindow;
-        }
+        windowId = selectAgentWindow(windows, focused?.id)?.id;
       }
-      const background = !inCurrentWindow;
-      const activeInWindow = inCurrentWindow || workerWindow || createWorkerWindow;
+      const group = str(args.group) || GROUP_TITLE;
       let created: chrome.tabs.Tab | null = null;
       const t = await navigateAndWait(
         async () => {
           try {
-            if (createWorkerWindow) {
-              const w = await chrome.windows.create(workerWindowCreateOptions(url));
+            if (windowId == null) {
+              const w = await chrome.windows.create({ url, focused: false });
               created = w?.tabs?.[0] ?? null;
               if (created?.id == null) throw new Error("Chrome did not return the new window tab");
-            } else {
-              created = await chrome.tabs.create(
-                workerWindow && windowId != null
-                  ? workerTabCreateOptions(url, windowId)
-                  : { url, active: activeInWindow, ...(windowId != null ? { windowId } : {}) },
-              );
-            }
+            } else created = await chrome.tabs.create(agentTabCreateOptions(url, windowId, foreground));
           } catch (e) {
             throw new ToolError("invalid", `could not open ${url}: ${(e as Error).message}`);
           }
           await agentTabs.add(created.id!);
           await agentTabs.setCurrent(created.id!);
+          // Grouped as soon as it exists, so it never sits loose in the user's tab strip while loading.
+          await joinGroup([created.id!], group, group === GROUP_TITLE ? "red" : undefined).catch(
+            () => undefined,
+          );
           await session.enter(created.id!, "browser.open", {
             opened: true,
-            focus: inCurrentWindow,
+            focus: foreground,
           });
           return created.id!;
         },
@@ -389,15 +359,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         );
       }
       await session.pushOverlay(id);
-      const group = str(args.group);
-      if (workerWindow && id >= 0) await joinGroup([id], GROUP_TITLE, "red").catch(() => undefined);
-      else if (group && group !== GROUP_TITLE && id >= 0)
-        await joinGroup([id], group).catch(() => undefined); // like tab_action group: the named group
-      return {
-        ...tabInfo(t, id),
-        opened: true,
-        ...(workerWindow ? { group: GROUP_TITLE } : group ? { group } : {}),
-      };
+      return { ...tabInfo(t, id), opened: true, group };
     },
 
     "browser.close": tabTool(
@@ -620,7 +582,6 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
                   if (frameId) ({ x, y } = await toTopCoords(id, frameId, x, y));
                 }
                 recorder.noteClick(id, x, y);
-                await activateForMouseInput(id);
                 await cdpClick(cdp, id, x, y, button, double, clicks, modifiers);
               },
               async () => {

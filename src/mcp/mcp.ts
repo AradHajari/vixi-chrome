@@ -95,6 +95,18 @@ export function createMcpHandler(o: {
         const args = (
           params.arguments && typeof params.arguments === "object" ? params.arguments : {}
         ) as Json;
+        const required = tool.inputSchema.required;
+        const missing = Array.isArray(required)
+          ? required.filter((k) => args[k as string] == null || args[k as string] === "")
+          : [];
+        // A missing required argument is an error, never a silent default (a close without `tab` must not pick one).
+        if (missing.length)
+          return isNote
+            ? null
+            : ok({
+                content: [{ type: "text", text: `Missing required argument: ${missing.join(", ")}` }],
+                isError: true,
+              });
         const ac = new AbortController();
         if (!isNote) inflight.set(m.id, ac);
         try {

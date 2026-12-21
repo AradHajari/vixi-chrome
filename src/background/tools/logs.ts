@@ -456,6 +456,9 @@ export const ENABLE_COMMANDS: Array<[string, Record<string, unknown>]> = [
   ["Runtime.enable", {}],
   ["Log.enable", {}],
   ["Network.enable", { maxTotalBufferSize: 10_000_000, maxResourceBufferSize: 5_000_000 }],
+  // A background tab is hidden: no animation frames, throttled timers. Focus emulation makes it render and run
+  // like the visible tab, so trusted input and screenshots work without selecting it on the user's screen.
+  ["Emulation.setFocusEmulationEnabled", { enabled: true }],
 ];
 
 /** A model-given regular expression (case-insensitive), or an `invalid` error that says what is wrong. */

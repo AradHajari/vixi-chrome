@@ -362,14 +362,14 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       name: "chrome_open",
       title: "Open a tab",
       description:
-        "Opens a URL in a background Vixi window that never takes the user's screen, and makes it your current tab. Returns its id as `tab`. inCurrentWindow:true only when the user asks for it in their window.",
+        "Opens a URL in a background tab of the user's window (in the red Vixi tab group), without switching the tab they are looking at, and makes it your current tab. Returns its id as `tab`. foreground:true only when the user asks to see it.",
       inputSchema: schema(
-        { ...common, url: { type: "string" }, inCurrentWindow: { type: "boolean" } },
+        { ...common, url: { type: "string" }, foreground: { type: "boolean" } },
         ["url"],
       ),
       annotations: ACT,
       run: (args, signal) =>
-        call("browser.open", args, signal, pick(args, ["url", "inCurrentWindow"]), { tabArg: false }),
+        call("browser.open", args, signal, pick(args, ["url", "foreground"]), { tabArg: false }),
     },
     {
       name: "chrome_close",

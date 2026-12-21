@@ -1,95 +1,37 @@
 // The built extension in a real Chromium, paired with the real MCP server over the real socket, driving local pages.
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer as createHttpServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { type BrowserContext, type Worker, chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
-import { createServer } from "../src/mcp/server";
+import { fixtures, startSite, startVixi, textOf, until } from "./harness";
 
-const root = fileURLToPath(new URL("..", import.meta.url));
-const fixtures = join(root, "e2e/fixtures");
-const work = mkdtempSync(join(tmpdir(), "vixi-e2e-"));
-const dist = join(work, "dist");
-
-type Result = { content: Array<{ type: string; text?: string; data?: string }>; isError?: boolean };
-let srv: ReturnType<typeof createServer>;
-let ctx: BrowserContext;
-let worker: Worker;
-let site: Server;
+let vixi: Awaited<ReturnType<typeof startVixi>>;
+let site: Awaited<ReturnType<typeof startSite>>;
 let siteOrigin = "";
-let ids = 0;
-
-const call = async (name: string, args: Record<string, unknown> = {}) =>
-  (await srv.handle({ jsonrpc: "2.0", id: ++ids, method: "tools/call", params: { name, arguments: args } }))!
-    .result as Result;
-const textOf = (r: Result) => r.content.find((c) => c.type === "text")?.text ?? "";
-const ok = async (name: string, args: Record<string, unknown> = {}) => {
-  const r = await call(name, args);
-  if (r.isError) throw new Error(`${name} failed: ${textOf(r)}`);
-  return r;
-};
-const until = async (f: () => Promise<boolean>, ms = 20_000) => {
-  const end = Date.now() + ms;
-  while (!(await f())) {
-    if (Date.now() > end) throw new Error("timed out");
-    await new Promise((r) => setTimeout(r, 100));
-  }
-};
+const call = (name: string, args: Record<string, unknown> = {}) => vixi.call(name, args);
+const ok = (name: string, args: Record<string, unknown> = {}) => vixi.ok(name, args);
 
 beforeAll(async () => {
-  execFileSync(process.execPath, [join(root, "scripts/build.mjs"), `--outdir=${dist}`], { stdio: "ignore" });
-  site = createHttpServer((req, res) => {
-    const file = req.url === "/" || req.url === "/form" ? "form.html" : null;
-    if (!file) return void res.writeHead(404).end("not found");
-    res.writeHead(200, { "content-type": "text/html" }).end(readFileSync(join(fixtures, file)));
-  });
-  await new Promise<void>((r) => site.listen(0, "127.0.0.1", r));
-  siteOrigin = `http://localhost:${(site.address() as { port: number }).port}`;
-
-  process.env.VIXI_CHROME_UPLOAD_ROOTS = fixtures;
-  srv = createServer({ env: { VIXI_CHROME_HOME: join(work, "home") }, port: 0, distPath: dist });
-  await srv.start();
-
-  ctx = await chromium.launchPersistentContext(join(work, "profile"), {
-    channel: "chromium",
-    headless: true,
-    args: [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`],
-  });
-  worker = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent("serviceworker"));
-  const id = new URL(worker.url()).host;
-
-  // Pair the way the popup does, with a code from chrome_connect.
-  const { code } = JSON.parse(textOf(await ok("chrome_connect"))) as { code: string };
-  const popup = await ctx.newPage();
-  await popup.goto(`chrome-extension://${id}/popup.html`);
-  await popup.evaluate(
-    ([server, c]) => chrome.runtime.sendMessage({ type: "pair", server, code: c }),
-    [srv.bridge.origin, code] as const,
-  );
-  await popup.close();
-  await until(async () => srv.bridge.devices().some((d) => d.online));
+  site = await startSite();
+  siteOrigin = site.origin;
+  vixi = await startVixi();
 });
 
 afterAll(async () => {
-  await ctx?.close();
-  await srv?.close();
-  await new Promise((r) => site?.close(r));
-  rmSync(work, { recursive: true, force: true });
+  await vixi?.close();
+  await site?.close();
 });
 
 describe("a real browser", () => {
   it("pins the server's key at pairing", async () => {
-    const paired = (await worker.evaluate(() => chrome.storage.local.get("paired"))) as {
+    const paired = (await vixi.worker.evaluate(() => chrome.storage.local.get("paired"))) as {
       paired: { serverKey?: { crv: string } };
     };
     expect(paired.paired.serverKey?.crv).toBe("P-256");
   });
 
   it("opens, reads, types, clicks, waits and reads back", async () => {
+    const windowsBefore = await vixi.worker.evaluate(async () => (await chrome.windows.getAll()).length);
     const opened = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/form` }))) as { tab: string };
     const tab = opened.tab;
     const snap = textOf(await ok("chrome_snapshot", { tab }));
@@ -100,6 +42,13 @@ describe("a real browser", () => {
     await ok("chrome_act", { kind: "type", ref: ref("textbox \"Name\""), text: "Ada" });
     await ok("chrome_act", { kind: "click", ref: ref("button \"Greet\"") });
     await ok("chrome_wait", { text: "Hello, Ada" });
+    // It opened in the user's window, and acting on it never selected it on their screen.
+    const placed = await vixi.worker.evaluate(async (id) => {
+      const t = await chrome.tabs.get(Number(id));
+      const g = await chrome.tabGroups.get(t.groupId);
+      return { windows: (await chrome.windows.getAll()).length, active: t.active, group: g.title };
+    }, tab);
+    expect(placed).toEqual({ windows: windowsBefore, active: false, group: "Vixi" });
     // No tab: the current tab is the one just used, not whatever else is open.
     expect(textOf(await ok("chrome_read", { kind: "text" }))).toContain("Hello, Ada");
 
@@ -130,7 +79,7 @@ describe("a real browser", () => {
   });
 
   it("refuses what it must refuse", async () => {
-    const own = await call("chrome_open", { url: `${srv.bridge.origin}/pair` });
+    const own = await call("chrome_open", { url: `${vixi.srv.bridge.origin}/pair` });
     expect(own.isError).toBe(true);
     expect(textOf(own)).toContain("blocked_url");
     const meta = await call("chrome_open", { url: "http://169.254.169.254/latest/meta-data" });
@@ -150,11 +99,11 @@ describe("a real browser", () => {
   });
 
   it("gives a process squatting the port neither the token nor control", async () => {
-    const port = srv.bridge.port;
+    const port = vixi.srv.bridge.port;
     const token = JSON.stringify(
-      await worker.evaluate(() => chrome.storage.local.get("paired")),
+      await vixi.worker.evaluate(() => chrome.storage.local.get("paired")),
     ).match(/"token":"([^"]+)"/)![1]!;
-    await srv.close();
+    await vixi.srv.close();
     const seen: string[] = [];
     const squatter = new WebSocketServer({ host: "127.0.0.1", port, handleProtocols: (p) => [...p][0] ?? false });
     squatter.on("connection", (ws, req) => {
@@ -170,7 +119,7 @@ describe("a real browser", () => {
       expect(seen.join("\n")).not.toContain(token);
       expect(seen.join("\n")).not.toContain('"call_id":"x"'); // no answer to its tool call
       // And it could not unpair the browser.
-      const still = (await worker.evaluate(() => chrome.storage.local.get("paired"))) as { paired?: unknown };
+      const still = (await vixi.worker.evaluate(() => chrome.storage.local.get("paired"))) as { paired?: unknown };
       expect(still.paired).toBeTruthy();
     } finally {
       await new Promise((r) => squatter.close(r));

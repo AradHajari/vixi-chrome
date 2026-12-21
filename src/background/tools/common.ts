@@ -21,15 +21,6 @@ export interface ToolDeps {
   browserName: string;
 }
 
-/** CDP pointer input is ignored by Chrome for background tabs; select the tab without focusing its OS window. */
-export async function activateForMouseInput(
-  tabId: number,
-  tabs: Pick<typeof chrome.tabs, "get" | "update"> = chrome.tabs,
-): Promise<void> {
-  const tab = await tabs.get(tabId);
-  if (!tab.active) await tabs.update(tabId, { active: true });
-}
-
 export const str = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
 export const num = (v: unknown): number | undefined =>
   typeof v === "number" && Number.isFinite(v) ? v : undefined;

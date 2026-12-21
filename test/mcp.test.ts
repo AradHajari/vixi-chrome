@@ -260,6 +260,16 @@ describe("vixi-chrome MCP bridge", () => {
     expect(ext.invokes).toHaveLength(0);
   });
 
+  it("rejects a close without a tab instead of closing a default one", async () => {
+    const res = await pair(await mintCode());
+    const { token } = (await res.json()) as { token: string };
+    const ext = await connectExtension(token, () => ({ ok: true, result: {}, truncated: false }));
+    const r = await callTool("chrome_close", {});
+    expect(r.isError).toBe(true);
+    expect(JSON.stringify(r.content)).toMatch(/Missing required argument: tab/);
+    expect(ext.invokes).toHaveLength(0);
+  });
+
   it("closes a bad token with 4401 and replaces an older connection with 4409", async () => {
     const bad = new WebSocket(`ws://127.0.0.1:${srv.bridge.port}/ws/browser-extension`, [
       "vixi-browser",

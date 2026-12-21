@@ -3,7 +3,6 @@
 import { type ToolArgs, ToolError, type ToolFn } from "../hnp";
 import { CdpDialogOpen, type CdpManager } from "./cdp";
 import {
-  activateForMouseInput,
   type Scope,
   type ToolDeps,
   num,
@@ -138,7 +137,6 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
           cdp,
           id,
           async () => {
-            await activateForMouseInput(id);
             const p = await pointFor(id, hasTarget ? args : { x: args.x, y: args.y }, "target");
             // A real pointer: move near, then onto the point (mouseenter/mouseover/:hover/tooltips all fire from trusted moves).
             await cdp.send(id, "Input.dispatchMouseEvent", {
@@ -422,7 +420,6 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
       const id = s.t.id;
       const steps = Math.max(2, Math.min(num(args.steps) ?? 10, 40));
       const run = async () => {
-        await activateForMouseInput(id);
         const a = await pointFor(id, args.from, "from");
         let b: { x: number; y: number };
         if (args.to) b = await pointFor(id, args.to, "to");
