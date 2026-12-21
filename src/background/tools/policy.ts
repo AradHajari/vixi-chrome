@@ -48,7 +48,14 @@ export function setOwnOrigins(urls: Array<string | null | undefined>): void {
     if (!raw) continue;
     try {
       const u = new URL(raw);
-      if (u.host) out.add(`${esc(u.host.toLowerCase())}`);
+      if (!u.host) continue;
+      const host = u.hostname.toLowerCase();
+      // A server on loopback is the same server under every loopback name: block them all on its port.
+      if (/^(localhost|127(\.\d{1,3}){3}|\[::1\])$/.test(host)) {
+        const port = u.port ? `:${u.port}` : "";
+        for (const alias of ["localhost", "127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}", "\\[::1\\]"])
+          out.add(`${alias}${esc(port)}`);
+      } else out.add(esc(u.host.toLowerCase()));
     } catch {
       /* not a URL */
     }
@@ -72,7 +79,10 @@ export const PAGE_GUARD_ERROR = "vixi_blocked_origin";
 
 /** A statement to put in front of a script run with Runtime.evaluate: it throws inside a blocked document. */
 export function pageGuardPrefix(): string {
-  return `if((location.protocol&&!/^(?:https?|about):$/i.test(location.protocol))||new RegExp(${JSON.stringify(pageGuardPattern())},"i").test((location.host||location.origin).replace(/\\.(?=:|$)/,"")))throw new Error(${JSON.stringify(PAGE_GUARD_ERROR)});`;
+  // Regex literals, not `new RegExp`: the expression that follows runs in the same script, and a hoisted
+  // `function RegExp(){}` in it would replace the global before this line runs. A literal uses the built-in.
+  const literal = `/${pageGuardPattern().replace(/\//g, "\\/")}/i`;
+  return `if((location.protocol&&!/^(?:https?|about):$/i.test(location.protocol))||${literal}.test((location.host||location.origin).replace(/\\.(?=:|$)/,"")))throw new Error(${JSON.stringify(PAGE_GUARD_ERROR)});`;
 }
 
 export type BlockReason = "own" | "metadata";

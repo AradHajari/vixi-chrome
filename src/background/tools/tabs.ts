@@ -4,7 +4,7 @@ import type { KV } from "../store";
 import { assertAllowedUrl } from "./policy";
 
 const RESTRICTED_SCHEMES =
-  /^(chrome|chrome-untrusted|chrome-search|edge|brave|opera|vivaldi|arc|about|chrome-extension|extension|moz-extension|safari-web-extension|devtools|view-source|data|javascript):/i;
+  /^(chrome|chrome-untrusted|chrome-search|edge|brave|opera|vivaldi|arc|about|chrome-extension|extension|moz-extension|safari-web-extension|devtools|view-source|data|javascript|file|filesystem):/i;
 const STORE_HOSTS = [
   /^https?:\/\/chromewebstore\.google\.com(\/|$)/i,
   /^https?:\/\/chrome\.google\.com\/webstore(\/|$)/i,

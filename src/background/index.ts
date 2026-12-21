@@ -63,7 +63,7 @@ async function refreshOwnOrigins(): Promise<void> {
   const st = await chrome.storage.local.get("paired").catch(() => ({}) as Record<string, unknown>);
   setOwnOrigins([(st.paired as { server?: string } | undefined)?.server]);
 }
-void refreshOwnOrigins();
+const ownOriginsReady = refreshOwnOrigins();
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && "paired" in changes) void refreshOwnOrigins();
 });
@@ -178,7 +178,8 @@ chrome.tabs.onUpdated.addListener((_id, info) => {
     tabsChanged();
 });
 
-const ready = node.init();
+// No tool runs before the paired server's own origin is known to the policy.
+const ready = ownOriginsReady.then(() => node.init());
 
 // Re-creating an alarm resets its schedule, so only create the watchdog when it is missing.
 const ensureWatchdog = () =>

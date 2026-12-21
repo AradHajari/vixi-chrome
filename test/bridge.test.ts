@@ -198,33 +198,39 @@ describe("pair offers", () => {
     ).toBeNull();
   });
 
-  it("accepts only the page's own origin", () => {
-    expect(
-      validateOffer(
-        { code: "VX7-K2Q9", server: "https://vixi.example.com/" },
-        "https://vixi.example.com",
-      ),
-    ).toEqual({ code: "VX7-K2Q9", server: "https://vixi.example.com" });
+  it("accepts only a loopback page's own origin", () => {
     expect(
       validateOffer(
         { code: "VX7-K2Q9", server: "https://evil.example" },
-        "https://vixi.example.com",
+        "https://evil.example",
       ),
     ).toBeNull();
     expect(
       validateOffer(
-        { code: "VX7-K2Q9", server: "http://vixi.example.com" },
-        "https://vixi.example.com",
+        { code: "VX7-K2Q9", server: "http://127.0.0.1:19989/" },
+        "http://127.0.0.1:19989",
+      ),
+    ).toEqual({ code: "VX7-K2Q9", server: "http://127.0.0.1:19989" });
+    expect(
+      validateOffer(
+        { code: "VX7-K2Q9", server: "http://localhost:4000" },
+        "http://127.0.0.1:19989",
       ),
     ).toBeNull();
     expect(
       validateOffer(
-        { code: "<script>", server: "https://vixi.example.com" },
-        "https://vixi.example.com",
+        { code: "VX7-K2Q9", server: "https://127.0.0.1:19989" },
+        "http://127.0.0.1:19989",
       ),
     ).toBeNull();
     expect(
-      validateOffer({ code: 1, server: "https://vixi.example.com" }, "https://vixi.example.com"),
+      validateOffer(
+        { code: "<script>", server: "http://127.0.0.1:19989" },
+        "http://127.0.0.1:19989",
+      ),
+    ).toBeNull();
+    expect(
+      validateOffer({ code: 1, server: "http://127.0.0.1:19989" }, "http://127.0.0.1:19989"),
     ).toBeNull();
   });
 });

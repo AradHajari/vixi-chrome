@@ -274,6 +274,8 @@ export class BrowserNode {
     if (!valid) return null;
     const offer: PairOffer = { ...valid, expiresAt: this.now() + OFFER_TTL_MS };
     if (this.paired?.server === offer.server && this.conn?.isOpen) return null; // already connected there
+    // A page cannot pull a paired browser over to another server: switching is done by hand in the popup.
+    if (this.paired && this.paired.server !== offer.server) return null;
     await this.d.session.set(OFFER_KEY, offer);
     await this.setStatus({ offer });
     return offer;

@@ -96,7 +96,7 @@ async function exec(
     target: { tabId, frameIds: [frameId] },
     world: "ISOLATED",
     func: (name: string, a: string, want: string, guard: string) => {
-      if (new RegExp(guard).test(location.host || location.origin)) return { __blocked: true }; // policy.ts, checked inside the document
+      if (new RegExp(guard, "i").test((location.host || location.origin).replace(/\.(?=:|$)/, ""))) return { __blocked: true }; // policy.ts, checked inside the document
       const ag = (
         globalThis as unknown as { __hermesAgent?: Record<string, unknown> & { version?: string } }
       ).__hermesAgent;
@@ -165,7 +165,7 @@ export async function agentCallAll<T = Record<string, unknown>>(
       target: { tabId, allFrames: true },
       world: "ISOLATED",
       func: (name: string, a: string, want: string, guard: string) => {
-        if (new RegExp(guard).test(location.host || location.origin)) return { __blocked: true }; // policy.ts, checked inside the document
+        if (new RegExp(guard, "i").test((location.host || location.origin).replace(/\.(?=:|$)/, ""))) return { __blocked: true }; // policy.ts, checked inside the document
         const ag = (
           globalThis as unknown as {
             __hermesAgent?: Record<string, unknown> & { version?: string };

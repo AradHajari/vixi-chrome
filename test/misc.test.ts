@@ -16,11 +16,11 @@ describe("restricted URLs", () => {
     "https://chromewebstore.google.com/detail/x",
     "https://chrome.google.com/webstore/category",
     "devtools://devtools/x",
+    "file:///Users/me/.ssh/config",
   ])("%s is restricted", (u) => expect(isRestrictedUrl(u)).toBe(true));
   it.each([
     "https://example.com",
     "http://localhost:3000/a",
-    "file:///tmp/a.html",
     "https://google.com/webstorefront",
   ])("%s is allowed", (u) => expect(isRestrictedUrl(u)).toBe(false));
 });

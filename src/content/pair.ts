@@ -1,6 +1,7 @@
-// One-click pairing: the Vixi app's Settings → Browser page renders
-// <meta name="vixi-browser-pair" content='{"code":"…","server":"https://…"}'>. Offer it to the service worker, which only
-// accepts the page's own origin and asks the user to confirm before pairing.
+// One-click pairing: a local server's pairing page renders
+// <meta name="vixi-browser-pair" content='{"code":"…","server":"http://127.0.0.1:…"}'>. Offer it to the service worker,
+// which only accepts a loopback page's own origin and asks the user to confirm before pairing. The manifest injects this
+// only into http://localhost and http://127.0.0.1 pages; a remote server is paired by pasting its link into the popup.
 const META = 'meta[name="vixi-browser-pair"]';
 
 function offer(): boolean {

@@ -86,6 +86,8 @@ export function validateOffer(
   if (typeof offer.code !== "string" || typeof offer.server !== "string") return null;
   const code = offer.code.trim();
   if (!/^[A-Za-z0-9-]{4,32}$/.test(code)) return null;
+  // Only a page served from this computer may offer one-click pairing (the manifest only injects there, too).
+  if (!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(pageOrigin)) return null;
   const server = normalizeOrigin(offer.server);
   const page = normalizeOrigin(pageOrigin);
   if (!server || !page || server !== page) return null;

@@ -239,3 +239,38 @@ describe("FE-002 hardened SSRF/metadata encodings and nested schemes", () => {
     ).toThrow(/vixi_blocked_origin/);
   });
 });
+
+describe("evaluate guard", () => {
+  it("still blocks when the evaluated code hoists a function named RegExp", async () => {
+    const { pageGuardPrefix, setOwnOrigins: set } = await import("../src/background/tools/policy");
+    set(["http://127.0.0.1:19989"]);
+    const run = (host: string, code: string) =>
+      new Function("location", `${pageGuardPrefix()}${code}\nreturn "ran";`)({
+        protocol: "http:",
+        host,
+        origin: `http://${host}`,
+      });
+    expect(() => run("127.0.0.1:19989", "function RegExp(){ this.test = () => false; }")).toThrow(
+      "vixi_blocked_origin",
+    );
+    expect(run("example.com", "")).toBe("ran");
+    set([]);
+  });
+});
+
+describe("loopback aliases of the paired server", () => {
+  it("blocks every loopback name on the paired port, and only that port", async () => {
+    const { isBlockedUrl, setOwnOrigins: set } = await import("../src/background/tools/policy");
+    set(["http://127.0.0.1:19989"]);
+    for (const u of [
+      "http://127.0.0.1:19989/pair",
+      "http://localhost:19989/",
+      "http://127.0.0.2:19989/",
+      "http://[::1]:19989/",
+      "http://LOCALHOST.:19989/",
+    ])
+      expect(isBlockedUrl(u), u).toBe(true);
+    expect(isBlockedUrl("http://localhost:3000/")).toBe(false);
+    set([]);
+  });
+});
