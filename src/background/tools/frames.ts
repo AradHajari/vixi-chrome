@@ -204,11 +204,11 @@ export async function snapshotWithFrames(
       used += inner.join("\n").length;
       budget -= inner.join("\n").length;
       truncated = truncated || sub.truncated;
+      // The frame's address once, without its query: the iframe's own src= would repeat it.
       out.push(
-        line.replace(
-          "(contents not included)",
-          `[frame=f${link.frame.frameId}] ${redactUrl(link.frame.url)}`,
-        ),
+        line
+          .replace(/ src=\S+/, "")
+          .replace("(contents not included)", `[frame=f${link.frame.frameId}] ${frameAddress(link.frame.url)}`),
       );
       out.push(...indentFrame(inner, link.frame.frameId, m[1]! + "  "));
     }
@@ -252,4 +252,13 @@ export async function textWithFrames(
   if (!parts.length) return { text: topText, truncated: false };
   const room = Math.max(1000, maxChars - used);
   return { text: topText.slice(0, room) + parts.join(""), truncated: topText.length > room };
+}
+
+function frameAddress(url: string): string {
+  try {
+    const u = new URL(url);
+    return /^https?:$/.test(u.protocol) ? (u.origin + u.pathname).slice(0, 200) : u.protocol;
+  } catch {
+    return redactUrl(url).slice(0, 200);
+  }
 }

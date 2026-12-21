@@ -34,7 +34,7 @@ import {
 } from "./common";
 import { jpegSizeB64, pngSizeB64 } from "./jpeg";
 import { MOD, modMask, parseKey } from "./keymap";
-import { agentCall, frameOf } from "./page";
+import { agentCall, agentCallAll, frameOf } from "./page";
 import { snapshotWithFrames, textWithFrames, toTopCoords } from "./frames";
 import { aim, type Resolved } from "./cursor";
 import { devtoolsTools } from "./devtools";
@@ -983,8 +983,15 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           let ok = true;
           let detail: Record<string, unknown> = {};
           try {
-            if (a.text != null)
-              ok = ok && (await agentCall<{ found: boolean }>(id, "check", { text: a.text })).found;
+            if (a.text != null) {
+              // Text in a dialog or editor inside an iframe counts too.
+              const found =
+                (await agentCall<{ found: boolean }>(id, "check", { text: a.text })).found ||
+                (await agentCallAll<{ found: boolean }>(id, "check", { text: a.text }).catch(() => [])).some(
+                  (f) => f.result.found,
+                );
+              ok = ok && found;
+            }
             if (a.selector != null)
               ok =
                 ok &&
