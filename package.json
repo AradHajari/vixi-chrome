@@ -1,6 +1,6 @@
 {
   "name": "vixi-chrome",
-  "version": "0.9.9",
+  "version": "1.0.0",
   "description": "Vixi for Chrome: lets Vixi agents see and use your browser tabs, with your logins.",
   "license": "Apache-2.0",
   "type": "module",
