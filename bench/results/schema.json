@@ -1,0 +1,26 @@
+[
+  {
+    "server": "vixi-chrome (this repo)",
+    "tools": 19,
+    "tokens": 3297,
+    "annotated": 19
+  },
+  {
+    "server": "@playwright/mcp@0.0.88",
+    "tools": 25,
+    "tokens": 4073,
+    "annotated": 25
+  },
+  {
+    "server": "chrome-devtools-mcp@1.17.0",
+    "tools": 38,
+    "tokens": 7934,
+    "annotated": 38
+  },
+  {
+    "server": "@browsermcp/mcp@2.5.0",
+    "tools": 1,
+    "tokens": 392,
+    "annotated": 1
+  }
+]
