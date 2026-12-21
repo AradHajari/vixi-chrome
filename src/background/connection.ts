@@ -135,6 +135,8 @@ export class Connection {
   /** False until the server has signed our nonce; a close code from an unproven server means nothing. */
   verified = false;
   private nonce = "";
+  /** Verified and logged in: `opened` resolved. */
+  private ready = false;
 
   constructor(
     url: string,
@@ -159,7 +161,8 @@ export class Connection {
       this.finish = (info) => {
         if (this.isClosed) return;
         this.teardown();
-        if (!this.didOpen) openReject(new Error(`socket closed before opening (${info.code})`));
+        // Until the handshake is done the socket is not open for us: a close before then must settle `opened`.
+        if (!this.ready) openReject(new Error(`socket closed before opening (${info.code})`));
         resolve(info);
       };
       this.ws.onopen = () => {
@@ -168,6 +171,7 @@ export class Connection {
         this.openedAt = this.lastInbound = Date.now();
         this.heartbeat = setInterval(() => this.beat(), this.heartbeatMs);
         this.authOpen = () => {
+          this.ready = true;
           this.ev.onOpen?.();
           void this.register();
           openResolve();
@@ -196,7 +200,7 @@ export class Connection {
   }
 
   get isOpen(): boolean {
-    return this.didOpen && this.verified && !this.isClosed;
+    return this.ready && !this.isClosed;
   }
 
   private authOpen: (() => void) | null = null;
@@ -218,7 +222,9 @@ export class Connection {
     try {
       await this.request("auth.login", { token: this.auth.token });
     } catch {
-      return; // the server closes the socket when it refuses the token
+      // Refused (the server closes the socket) or no answer: never sit half-open.
+      if (!this.isClosed) this.abandon(CLOSE_NO_PONG, "login failed");
+      return;
     }
     this.authOpen?.();
   }

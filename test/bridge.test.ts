@@ -353,6 +353,19 @@ describe("pairing and connecting", () => {
     expect(node.status.phase).toBe("unpaired");
   });
 
+  it("after a squatter fails the handshake, the next attempt still connects", async () => {
+    FakeWebSocket.squatter = true;
+    const { node } = makeNode();
+    await node.init();
+    await node.pair("http://localhost:3773", "CODE1234");
+    for (let i = 0; i < 200 && FakeWebSocket.instances[0]?.readyState !== 3; i++)
+      await new Promise((r) => setTimeout(r, 5));
+    expect(node.status.phase).not.toBe("online");
+    FakeWebSocket.squatter = false;
+    await node.reconnect();
+    await online(node);
+  });
+
   it("drops a pairing made before server keys and asks to pair again", async () => {
     const { node, local } = makeNode();
     await local.set("paired", { server: "http://localhost:3773", deviceId: "d", token: "t" });

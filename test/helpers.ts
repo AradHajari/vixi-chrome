@@ -4,6 +4,7 @@ import { serverHelloText } from "../src/mcp/store";
 
 /** A server identity for fakes: its public JWK (what pairing pins) and a signer for `auth.hello`. */
 const pair = generateKeyPairSync("ec", { namedCurve: "P-256" });
+const other = generateKeyPairSync("ec", { namedCurve: "P-256" });
 export const TEST_SERVER_KEY = (({ kty, crv, x, y }) => ({ kty, crv, x, y }))(
   pair.publicKey.export({ format: "jwk" }) as { kty: string; crv: string; x: string; y: string },
 );
@@ -84,6 +85,7 @@ export class FakeWebSocket {
     FakeWebSocket.instances = [];
     FakeWebSocket.autoOpen = true;
     FakeWebSocket.handshake = true;
+    FakeWebSocket.squatter = false;
   }
 
   static last(): FakeWebSocket {
@@ -94,13 +96,19 @@ export class FakeWebSocket {
 
   /** Plays the server's side of the signed handshake; off to script it by hand. */
   static handshake = true;
+  /** Sign the next hellos with a key other than the pinned one (a squatter on the port). */
+  static squatter = false;
 
   open() {
     this.readyState = 1;
     this.onopen?.();
     const nonce = Array.isArray(this.protocols) ? this.protocols[1]?.replace(/^n\./, "") : undefined;
     if (FakeWebSocket.handshake && nonce)
-      this.receive({ jsonrpc: "2.0", method: "auth.hello", params: { sig: signHello(nonce) } });
+      this.receive({
+        jsonrpc: "2.0",
+        method: "auth.hello",
+        params: { sig: FakeWebSocket.squatter ? signHello(nonce, other.privateKey) : signHello(nonce) },
+      });
   }
 
   send(s: string) {

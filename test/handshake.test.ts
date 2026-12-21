@@ -110,6 +110,8 @@ describe("pinned server key", () => {
     const port = (squatter.address() as { port: number }).port;
     const { conn, events } = connect(port, { token, serverKey });
     await until(() => events.includes("rejected"));
+    // `opened` settles, so the extension's connect loop moves on to a retry instead of waiting forever.
+    await expect(conn.opened).rejects.toThrow(/closed before opening/);
     await new Promise((r) => setTimeout(r, 50));
     expect(conn.verified).toBe(false);
     expect(seenProtocols.join(" ")).not.toContain(token);
