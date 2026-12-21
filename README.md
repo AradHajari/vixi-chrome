@@ -9,6 +9,8 @@ group. Vixi never selects them on your screen, so you keep working while it work
 
 - **Your session, not a fresh browser:** sites you are signed in to just work. No credentials pass through the agent.
 - **Background tabs:** clicks, typing, drags and screenshots work in tabs you are not looking at.
+- **You can always see what it touches:** only the agent's tabs get the red border and the "Vixi is using this
+  tab" bar (with Take control and Stop), and they sit in the Vixi group. Your other tabs show nothing.
 - **Token-lean:** by default a page read is a compact outline of what can be acted on, with `[ref=…]` handles: 2.5–7×
   fewer tokens than Playwright MCP's snapshot on the same pages ([benchmarks and caveats](docs/COMPARISON.md)).
 - **Built to be safe on your real browser:** the server proves its identity to the extension before getting the
