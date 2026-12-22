@@ -12,6 +12,7 @@ import type { CdpManager } from "./tools/cdp";
 import { isBlockedUrl } from "./tools/policy";
 import { parseTabId, sleep, tabUrl } from "./tools/tabs";
 import type { Area, OverlayMsg, OverlayState } from "../page/overlay";
+import type { Edge } from "../shared/edge";
 
 export const GROUP_TITLE = "Vixi";
 export const GROUP_COLOR = "red" as const;
@@ -849,6 +850,17 @@ export class Workspace {
   async hide(tabId: number, hidden: boolean): Promise<void> {
     if (!this.recs.get(tabId)?.attached) return;
     await this.sendOverlay(tabId, { type: "vixi:overlay", op: hidden ? "hide" : "show" });
+  }
+
+  /**
+   * Has the bar and the cursor make way for a screenshot, until `hide(tabId, false)`. The red edge stays on the screen:
+   * the answer says where it is, to take it out of the picture. Null if the picture has to be taken without it (`hide`).
+   */
+  async still(tabId: number, watched: boolean): Promise<Edge | null> {
+    if (!this.recs.get(tabId)?.attached) return null;
+    const r = (await this.sendOverlay(tabId, { type: "vixi:overlay", op: "still", watched })) as
+      { edge?: Edge | null } | undefined;
+    return r?.edge ?? null;
   }
 
   /** A page that is busy or shows a JavaScript dialog does not answer: never hold a tool call for it. */

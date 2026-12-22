@@ -1,6 +1,6 @@
 {
   "name": "vixi-chrome",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "private": true,
   "description": "Let coding agents work in your own signed-in Chrome, in background tabs. Chrome extension and MCP server.",
   "license": "Apache-2.0",

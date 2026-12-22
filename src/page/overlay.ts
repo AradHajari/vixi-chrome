@@ -23,6 +23,7 @@ import {
   type HandoffKey,
   type Key,
 } from "./overlay-i18n";
+import { EDGE_GLOW_CSS, EDGE_LINE_CSS, type Edge } from "../shared/edge";
 
 export type OverlayState = "active" | "idle" | "takeover" | "stopped";
 export type CursorAction =
@@ -36,7 +37,9 @@ export interface Area {
 }
 export interface OverlayMsg {
   type: "vixi:overlay";
-  op: "set" | "hide" | "show" | "interactive" | "remove" | "cursor" | "handoff";
+  op: "set" | "still" | "hide" | "show" | "interactive" | "remove" | "cursor" | "handoff";
+  /** still: someone is looking at the tab, so the bar and the cursor fade out and do not vanish. */
+  watched?: boolean;
   /** cursor: target in viewport CSS px (omitted: stay where the cursor is, or the middle of the viewport). */
   x?: number;
   y?: number;
@@ -63,11 +66,14 @@ export interface OverlayMsg {
 
 interface Api {
   version: number;
-  /** "cursor" answers how long the glide takes, so the extension can time the real input after it. */
-  apply: (m: OverlayMsg) => { ms: number } | void;
+  /**
+   * "cursor" answers how long the glide takes, so the extension can time the real input after it. "still" answers when a
+   * picture can be taken, and with the red edge that will be in it.
+   */
+  apply: (m: OverlayMsg) => { ms: number } | Promise<{ edge: Edge | null }> | void;
 }
 
-const VERSION = 1;
+const VERSION = 2;
 // The AI cursor's behaviour: it RESTS in the bottom-right corner
 // with a status label; a mouse action (click, double click, right click, hover, drag) glides it to the target and, about BACK_MS
 // after the action, back to rest; a few quiet seconds (FADE_MS) after the last message it fades out.
@@ -84,6 +90,9 @@ const FADE_MS = 3000;
 const STILL_MS = 4000; // a status that lasts this long says "Still working…"
 const STATUS_GAP = 2800; // the same status repeated within this gap is one long step (the extension repeats it every 1.5 s)
 const ORPHAN_CHECK_MS = 2000;
+const STILL_FADE_MS = 90; // the bar and the cursor making way for a screenshot
+const PAINT_MS = 80; // two frames, or this long in a tab that draws none
+const STILL_MAX_MS = 10_000; // they come back by themselves if nobody says that the picture was taken
 const BAR_MAX_WIDTH = 560;
 const BAR_REACH = 72; // the bar's height and distance from the bottom edge, with a margin
 const POINTER = new Set<CursorAction>([
@@ -115,11 +124,11 @@ const CSS = `
   --e-2: 0 0 0 1px var(--hairline), 0 12px 32px -8px rgb(0 0 0 / 0.7);
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1); --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1); --t-1: 120ms; --t-2: 200ms; --t-3: 320ms; }
 * { box-sizing: border-box; }
-/* The red edge: a steady line plus a soft glow while Vixi is acting. It does not animate, and nothing blurs
+/* The red edge: a steady line plus a soft glow while Vixi is acting (shared/edge.ts). It does not animate, and nothing blurs
    the page behind it: over heavy pages (Word, Docs, canvases) both make Chrome repaint the whole tab, which flashes. */
 .frame, .frame::after { position: fixed; inset: 0; pointer-events: none; }
-.frame { z-index: 2147483646; box-shadow: inset 0 0 0 3px var(--logo-star); transition: opacity var(--t-3) var(--ease-out); }
-.frame::after { content: ""; box-shadow: inset 0 0 28px 4px color-mix(in srgb, var(--logo-star) 40%, transparent); }
+.frame { z-index: 2147483646; ${EDGE_LINE_CSS} transition: opacity var(--t-3) var(--ease-out); }
+.frame::after { content: ""; ${EDGE_GLOW_CSS} }
 .frame.idle { opacity: .45; }
 .frame.idle::after { opacity: 0; }
 .frame.takeover, .frame.stopped { opacity: 0; }
@@ -170,6 +179,12 @@ button.danger:hover, button.danger:focus-visible { background: color-mix(in okla
 .cur.on { opacity: 1; }
 .cur.live { transition: transform var(--dur, 40ms) linear, opacity 260ms var(--ease-out); }
 .frame.off, .dock.off { display: none; }
+/* While a screenshot is taken: the bar and the cursor are out of the picture, the red edge stays and holds still. */
+.dock, .handoff { transition: opacity 160ms var(--ease-out); }
+.dock[data-still], .handoff[data-still] { opacity: 0; transition-duration: ${STILL_FADE_MS}ms; }
+.cur[data-still] { opacity: 0; transition-duration: var(--dur, 380ms), ${STILL_FADE_MS}ms; }
+[data-still=now] { transition: none !important; }
+.frame[data-still] { transition: none; }
 .cur-arrow { position: absolute; left: -3px; top: -3px; width: 24px; height: 24px; overflow: visible; transform-origin: 3px 3px;
   filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.4)) drop-shadow(0 5px 10px rgb(0 0 0 / 0.28)); }
 .cur-tag { position: absolute; top: 20px; left: 14px; display: inline-flex; align-items: center; gap: 5px; max-width: 280px; white-space: nowrap;
@@ -367,6 +382,29 @@ function build(): Api {
       compactTimer = setTimeout(() => dock.classList.add("compact"), 9000);
   };
 
+  let stillTimer: ReturnType<typeof setTimeout> | null = null;
+  const parts = [frame, dock, cursor.el, handoff];
+  const moveOn = () => {
+    if (stillTimer) clearTimeout(stillTimer);
+    stillTimer = null;
+    for (const p of parts) p.removeAttribute("data-still");
+  };
+  /** Holds still for a screenshot. Resolves once the page is drawn without the bar and the cursor. */
+  const still = async (watched: boolean): Promise<{ edge: Edge | null }> => {
+    if (!mounted) return { edge: null };
+    moveOn();
+    for (const p of parts) p.setAttribute("data-still", watched ? "" : "now");
+    stillTimer = setTimeout(moveOn, STILL_MAX_MS);
+    if (watched) await new Promise((r) => setTimeout(r, STILL_FADE_MS));
+    await new Promise<void>((r) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => r()));
+      setTimeout(r, PAINT_MS);
+    });
+    // At another strength (Vixi was idle), or in a page zoomed with two fingers, it is not where the sums expect it.
+    const drawn = state === "active" && (window.visualViewport?.scale ?? 1) === 1;
+    return { edge: drawn ? { width: frame.clientWidth, height: frame.clientHeight } : null };
+  };
+
   /** Whether `a` reaches the bar at its widest (it opens when the pointer is over it). */
   const touchesBar = (a: Area) => {
     const half = Math.min(window.innerWidth * 0.92, BAR_MAX_WIDTH) / 2;
@@ -386,12 +424,15 @@ function build(): Api {
           mount();
           render(m);
           break;
+        case "still":
+          return still(m.watched === true);
         case "hide":
-          // Screenshots must not contain the indicator. visibility keeps its layers and animations as they are, so
+          // For pictures the red edge cannot be taken out of. visibility keeps its layers and animations as they are, so
           // showing it again repaints nothing else on the page (display: none rebuilt them, and the page flashed).
           host.style.setProperty("visibility", "hidden", "important");
           break;
         case "show":
+          moveOn();
           host.style.setProperty("visibility", "visible", "important");
           break;
         case "interactive":
@@ -669,7 +710,7 @@ if (!g.__vixiOverlay || g.__vixiOverlay.version !== VERSION) {
   const api: Api = {
     version: VERSION,
     apply(m) {
-      if (!built && (m.op === "remove" || m.op === "show")) return;
+      if (!built && (m.op === "remove" || m.op === "show" || m.op === "still")) return;
       built ??= build();
       return built.apply(m);
     },
@@ -683,6 +724,10 @@ if (!g.__vixiOverlay || g.__vixiOverlay.version !== VERSION) {
   chrome.runtime.onMessage.addListener((m: OverlayMsg, _sender, respond) => {
     if (!m || m.type !== "vixi:overlay") return false;
     const r = g.__vixiOverlay?.apply(m);
+    if (r instanceof Promise) {
+      void r.then((v) => respond({ ok: true, ...v }));
+      return true; // answered later
+    }
     respond({ ok: true, ...(r ?? {}) });
     return false;
   });

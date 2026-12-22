@@ -305,6 +305,34 @@ describe("overlay cursor", () => {
     expect(host.style.visibility).toBe("visible");
   });
 
+  it("makes way for a screenshot with the red edge left on, and comes back even if nobody says the picture was taken", async () => {
+    const still = async (watched: boolean) => {
+      let out: unknown;
+      const later = listener({ type: "vixi:overlay", op: "still", watched }, {}, (r) => (out = r));
+      expect(later).toBe(true); // Chrome keeps the channel open for an answer that takes a moment
+      await vi.advanceTimersByTimeAsync(200);
+      return out as { edge: unknown };
+    };
+    const away = () =>
+      [".frame", ".dock", ".cur"].map((s) => shadow.querySelector(s)!.getAttribute("data-still"));
+    const host = document.querySelector("[data-vixi-overlay]") as HTMLElement;
+    send({ op: "cursor", x: 300, y: 300, action: "move", labelKey: "clickAny" });
+
+    expect(await still(true)).toEqual({ ok: true, edge: { width: 0, height: 0 } }); // happy-dom has no layout
+    expect(away()).toEqual(["", "", ""]);
+    expect(host.style.visibility).not.toBe("hidden");
+    send({ op: "show" });
+    expect(away()).toEqual([null, null, null]);
+
+    await still(false);
+    expect(away()).toEqual(["now", "now", "now"]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(away()).toEqual([null, null, null]);
+
+    send({ op: "set", state: "takeover" });
+    expect((await still(true)).edge).toBeNull(); // no edge on the screen: nothing to take out
+  });
+
   it("live: follows a stroke point by point at an even pace, and goes back to rest only once the updates stop", () => {
     send({ op: "cursor", x: 100, y: 100, action: "drag", labelKey: "dragAny" });
     vi.advanceTimersByTime(500);

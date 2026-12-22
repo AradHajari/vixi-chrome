@@ -203,6 +203,95 @@ describe("a real browser", () => {
     await ok("chrome_close", { tab });
   });
 
+  it("leaves the red edge on the screen during a screenshot, and out of the picture", async () => {
+    const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/edge` }))) as {
+      tab: string;
+    };
+    const lab = await vixi.ctx.newPage(); // decodes pictures
+    const page = vixi.ctx.pages().find((p) => p.url().endsWith("/edge"))!;
+    await page.bringToFront(); // the user is looking at it
+    await ok("chrome_screenshot", { tab });
+    const watcher = await vixi.ctx.newCDPSession(page);
+    const frames: string[] = [];
+    watcher.on("Page.screencastFrame", (f) => {
+      frames.push(f.data);
+      void watcher
+        .send("Page.screencastFrameAck", { sessionId: f.sessionId })
+        .catch(() => undefined);
+    });
+    /** Colours at points of a picture, given in CSS px from the left / top, or from the right / bottom if negative. */
+    const colours = (data: string, at: number[][]) =>
+      lab.evaluate(
+        async ([src, points]) => {
+          const img = await createImageBitmap(await (await fetch(src)).blob());
+          const g = new OffscreenCanvas(img.width, img.height).getContext("2d")!;
+          g.drawImage(img, 0, 0);
+          return points.map(([x, y]) => [
+            ...g.getImageData(x! < 0 ? img.width + x! : x!, y! < 0 ? img.height + y! : y!, 1, 1)
+              .data,
+          ]);
+        },
+        [`data:image/jpeg;base64,${data}`, at] as const,
+      );
+    const picture = async () =>
+      (
+        (await ok("chrome_screenshot", { tab })).content as Array<{ type: string; data?: string }>
+      ).find((c) => c.type === "image")!.data!;
+
+    await watcher.send("Page.startScreencast", { format: "jpeg", quality: 90 });
+    const shot = await picture();
+    await new Promise((r) => setTimeout(r, 300));
+    await watcher.send("Page.stopScreencast");
+    expect(frames.length).toBeGreaterThan(3);
+    for (const frame of frames) {
+      const [[r, g, b]] = (await colours(frame, [[1, 300]])) as [[number, number, number]];
+      expect(r - Math.max(g, b)).toBeGreaterThan(80);
+    }
+
+    // The same picture without any indicator on the page, to compare with: along each side, and across the glow.
+    const bare = async (on: boolean) =>
+      page.evaluate(
+        (v) =>
+          document
+            .querySelector<HTMLElement>("[data-vixi-overlay]")!
+            .style.setProperty("visibility", v, "important"),
+        on ? "hidden" : "visible",
+      );
+    await bare(true);
+    const [width, height] = await page.evaluate(() => {
+      const { clientWidth, clientHeight } = document.documentElement;
+      return [clientWidth, clientHeight] as const;
+    });
+    const plain = (
+      await page.screenshot({
+        type: "jpeg",
+        quality: 92,
+        scale: "css",
+        clip: { x: 0, y: 0, width, height }, // without the scrollbar
+      })
+    ).toString("base64");
+    await bare(false);
+    const points = [1, 5, 9, 14, 20, 30].flatMap((d) => [
+      [d, 300],
+      [-d, 300],
+      [600, d],
+      [600, -d],
+      [d, d],
+      [d, -d],
+    ]);
+    points.push([-135, 300], [-125, 300], [-115, 300]); // beside and on a mark: everything is where the page has it
+    const differ = (a: number[][], b: number[][]) =>
+      Math.max(...a.flatMap((p, i) => p.slice(0, 3).map((v, c) => Math.abs(v - b[i]![c]!))));
+    expect(differ(await colours(shot, points), await colours(plain, points))).toBeLessThan(12);
+
+    // A modal's backdrop lies over the edge, so it cannot be worked out: the picture is taken without it.
+    await page.evaluate(() => document.querySelector<HTMLDialogElement>("#modal")!.showModal());
+    const [[r, g]] = (await colours(await picture(), [[1, 300]])) as [[number, number]];
+    expect(r - g).toBeLessThan(30);
+    await lab.close();
+    await ok("chrome_close", { tab });
+  });
+
   it("draws a stroke in the time asked for, and a quick circle still comes out round", async () => {
     const { tab } = JSON.parse(
       textOf(await ok("chrome_open", { url: `${siteOrigin}/form`, foreground: true })),

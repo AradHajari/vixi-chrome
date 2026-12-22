@@ -66,11 +66,14 @@ export async function startVixi() {
   const ctx = await chromium.launchPersistentContext(join(work, "profile"), {
     channel: "chromium",
     headless: true,
+    ignoreDefaultArgs: ["--hide-scrollbars"],
+    viewport: null, // the window's own, as for a user: an emulated one can be larger than what is drawn
     // A Retina-like pixel ratio, natively (not emulated): screenshots must not make the page change it.
     args: [
       `--disable-extensions-except=${dist}`,
       `--load-extension=${dist}`,
       "--force-device-scale-factor=2",
+      "--window-size=1280,860",
     ],
   });
   const worker = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent("serviceworker"));

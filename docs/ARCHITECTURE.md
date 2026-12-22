@@ -267,7 +267,16 @@ another pixel ratio for one frame, and a heavy page visibly flashes. Vixi asks f
 crops and scales the picture in the extension on an `OffscreenCanvas`. One pixel of the result is one CSS pixel, so a point
 read off the picture is a point to click. Only a full-page picture that reaches past the screen makes the page redraw.
 
-An end-to-end test watches every frame Chrome draws during a capture and fails if one has a different size.
+The red edge that marks a page Vixi works in must not be in the picture. Hiding it for the capture made the whole page seem
+to flicker for the user, so it stays on the screen, and the extension takes it out of the picture afterwards. The edge is one
+colour at a known strength for each distance from the side, so the page's own colour under the glow follows from
+`pixel = page × (1 − alpha) + red × alpha`. Only the solid line hides anything: the pixels beside it stand in for its 3 px.
+The bar and the cursor cannot be worked out this way. They fade out for the capture itself and are back before the picture is
+encoded. If the edge is not where the sums expect it, because a dialog of the page lies over it, for example, the picture is
+taken again with everything hidden.
+
+End-to-end tests watch every frame Chrome draws during a capture. They fail if a frame has a different size or lacks the red
+edge, or if the picture differs from one taken without the overlay.
 
 ## Security
 
@@ -297,7 +306,7 @@ scripts, uploads or closing tabs, so a client that asks the user before those to
   address policy, redaction, the page agent and the overlay in a simulated DOM.
 - **End-to-end tests** run the built extension in a real Chromium, paired with the real server. They check what only a browser
   can show: that the user's tabs get no script, that a popup gives the tab back, that Stop works in the middle of a batch,
-  that a screenshot does not resize the page, and that a program squatting on the port gets nothing.
+  that a screenshot neither resizes the page nor makes it flicker, and that a program squatting on the port gets nothing.
 - **Benchmarks** ([`bench/`](../bench)) do the same tasks and reads with other browser MCP servers, at pinned versions, and
   check on the page whether each task was done. They find our mistakes too: the first run showed that `find` left out the
   value next to a match in a table, and that an empty column could not be named as a place to drop a card.

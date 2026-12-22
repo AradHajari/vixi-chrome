@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Edge</title>
+    <style>
+      /* A scrollbar that takes room, as on Windows and Linux, and colours up to every side of the page. */
+      ::-webkit-scrollbar {
+        width: 16px;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: #888;
+      }
+      body {
+        margin: 0;
+        height: 3000px;
+        background: linear-gradient(120deg, #fff, #7fd1ae 30%, #2b59c3 60%, #111);
+      }
+      #tick {
+        position: fixed;
+        left: 200px;
+        top: 200px;
+      }
+      #mark {
+        position: fixed;
+        right: 120px;
+        top: 100px;
+        width: 10px;
+        height: 400px;
+        background: #000;
+      }
+    </style>
+  </head>
+  <body>
+    <p id="tick">0</p>
+    <div id="mark"></div>
+    <dialog id="modal">Over everything</dialog>
+    <script>
+      const paint = () => {
+        tick.textContent = String(+tick.textContent + 1);
+        requestAnimationFrame(paint);
+      };
+      paint();
+    </script>
+  </body>
+</html>

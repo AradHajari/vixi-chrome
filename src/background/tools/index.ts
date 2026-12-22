@@ -44,6 +44,7 @@ import { aim, type Resolved } from "./cursor";
 import { devtoolsTools } from "./devtools";
 import { extraTools } from "./extra";
 import { normalizeUrl } from "./url";
+import { type Edge, takeOutEdge } from "../../shared/edge";
 import { PAGE_GUARD_ERROR, assertAllowedUrl, blockedError, pageGuardPrefix } from "./policy";
 import {
   groupList,
@@ -81,6 +82,8 @@ export async function cdpScreenshot(
     viewport?: { w: number; h: number };
     out?: { scale: number };
     highRes?: boolean;
+    /** The indicator, seen from here: the red edge that is in the picture, and how to take the rest off the screen and back. */
+    indicator?: { edge: Edge | null; clear: () => Promise<void>; restore: () => void };
   },
   signal: AbortSignal,
 ) {
@@ -88,10 +91,9 @@ export async function cdpScreenshot(
   const vv = m.cssVisualViewport ?? { pageX: 0, pageY: 0, clientWidth: 1280, clientHeight: 800 };
   const content = m.cssContentSize ??
     m.contentSize ?? { width: vv.clientWidth, height: vv.clientHeight };
-  const dpr =
-    m.visualViewport && vv.clientWidth
-      ? Math.max(1, m.visualViewport.clientWidth / vv.clientWidth)
-      : 1;
+  const ratio =
+    m.visualViewport && vv.clientWidth ? m.visualViewport.clientWidth / vv.clientWidth : undefined;
+  const dpr = Math.max(1, ratio ?? 1);
   const clip = o.fullPage
     ? {
         x: 0,
@@ -126,17 +128,31 @@ export async function cdpScreenshot(
     typeof OffscreenCanvas !== "undefined" &&
     typeof createImageBitmap !== "undefined"
   ) {
-    const raw = await cdp.send<{ data: string }>(tabId, "Page.captureScreenshot", {
-      format: o.highRes ? "png" : "jpeg",
-      ...(!o.highRes ? { quality: 92 } : {}),
-      fromSurface: true,
-    });
     const type = o.highRes ? "image/png" : "image/jpeg";
-    const shot = await createImageBitmap(
-      await (await fetch(`data:${type};base64,${raw.data}`)).blob(),
-    );
+    const take = async () => {
+      const raw = await cdp.send<{ data: string }>(tabId, "Page.captureScreenshot", {
+        format: o.highRes ? "png" : "jpeg",
+        ...(!o.highRes ? { quality: 92 } : {}),
+        fromSurface: true,
+      });
+      o.indicator?.restore(); // now, and not after the picture has been worked on
+      return createImageBitmap(await (await fetch(`data:${type};base64,${raw.data}`)).blob());
+    };
+    let shot: ImageBitmap | OffscreenCanvas = await take();
     try {
-      const k = shot.width / Math.max(1, vv.clientWidth); // captured pixels per CSS pixel
+      // Captured pixels per CSS pixel. The picture's width says it only without a scrollbar, which is in the picture too.
+      const k = ratio ? ratio * (vv.scale ?? 1) : shot.width / Math.max(1, vv.clientWidth);
+      if (o.indicator?.edge) {
+        const all = new OffscreenCanvas(shot.width, shot.height);
+        const g = all.getContext("2d", { willReadFrequently: true })!;
+        g.drawImage(shot, 0, 0);
+        shot.close();
+        shot = all;
+        if (!takeOutEdge(g, o.indicator.edge, k)) {
+          await o.indicator.clear();
+          shot = await take();
+        }
+      }
       const crop = {
         x: (clip.x - vv.pageX) * k,
         y: (clip.y - vv.pageY) * k,
@@ -165,7 +181,7 @@ export async function cdpScreenshot(
       if (o.out) o.out.scale = Math.round(scale * dpr * 100) / 100;
       return data;
     } finally {
-      shot.close();
+      if ("close" in shot) shot.close();
     }
   }
   let data = "";
@@ -788,12 +804,25 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
     "browser.screenshot": tabTool(d, "browser.screenshot", {}, async (args, s) => {
       const id = s.t.id;
       const fullPage = args.full_page === true;
-      // The indicator must not be in the picture: hide it, let the page paint, capture, show it again.
+      // The indicator must not be in the picture, and the user must not see the page flicker for it: only the bar and the
+      // cursor make way, for as long as the capture takes.
       const viewport = { w: 0, h: 0 };
       const scaleOut = { scale: 0 };
-      await workspace.hide(id, true);
+      let restored = false;
+      const indicator = {
+        edge: fullPage ? null : await workspace.still(id, s.t.active),
+        clear: async () => {
+          restored = false;
+          await workspace.hide(id, true);
+          await sleep(80, s.signal); // let the page paint
+        },
+        restore: () => {
+          restored = true;
+          void workspace.hide(id, false);
+        },
+      };
       try {
-        await sleep(80, s.signal);
+        if (!indicator.edge) await indicator.clear();
         const data = await withCdp(
           cdp,
           id,
@@ -805,6 +834,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
                 fullPage,
                 viewport,
                 out: scaleOut,
+                indicator,
                 highRes: args.highRes === true,
                 // Claude's own image limit (1568 px): wider pictures are resized again by the client, and their pixels stop
                 // matching viewport coordinates without anyone saying so. Most viewports fit at scale 1.
@@ -812,7 +842,10 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
               },
               s.signal,
             ),
-          () => visibleTabScreenshot(s.t, args.highRes === true, scaleOut),
+          async () => {
+            if (indicator.edge) await indicator.clear();
+            return visibleTabScreenshot(s.t, args.highRes === true, scaleOut);
+          },
         );
         const size = (args.highRes === true ? pngSizeB64(data) : jpegSizeB64(data)) ?? {
           width: 0,
@@ -827,7 +860,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           ...(scaleOut.scale ? { scale: scaleOut.scale } : {}),
         };
       } finally {
-        await workspace.hide(id, false);
+        if (!restored) await workspace.hide(id, false);
       }
     }),
 
