@@ -190,9 +190,9 @@ describe("redaction of hostile text", () => {
     ];
     for (const unit of hostile) {
       const text = unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
-      const t0 = performance.now();
+      const started = process.cpuUsage(); // CPU time: a busy machine does not make it slower
       redactBody(text);
-      expect(performance.now() - t0, unit).toBeLessThan(1000);
+      expect(process.cpuUsage(started).user / 1000, unit).toBeLessThan(1000);
     }
   });
 

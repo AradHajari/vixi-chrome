@@ -177,6 +177,23 @@ describe("a real browser", () => {
     await ok("chrome_close", { tab });
   });
 
+  it("draws a stroke in the time asked for, through enough points to keep its shape", async () => {
+    const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/form` })));
+    const evaluate = async (expression: string) =>
+      JSON.parse(textOf(await ok("chrome_evaluate", { tab, expression }))).value as number;
+    await evaluate("window.moves = 0; addEventListener('pointermove', () => moves++); 0");
+    const points = Array.from({ length: 12 }, (_, i) => ({
+      x: 100 + i * 50,
+      y: 300 + (i % 2) * 60,
+    }));
+    const started = Date.now();
+    await ok("chrome_draw", { tab, points, smooth: true, durationMs: 400 });
+    // One frame per point, as before, took 2.4 s.
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(await evaluate("moves")).toBeGreaterThan(20);
+    await ok("chrome_close", { tab });
+  });
+
   it("says when a drag moved nothing, finds split menu items, and reads one iframe", async () => {
     const { tab } = JSON.parse(
       textOf(await ok("chrome_open", { url: `${siteOrigin}/objects` })),
@@ -298,6 +315,11 @@ describe("a real browser", () => {
     const batch = JSON.parse(textOf(await ok("chrome_batch", { tab, steps })));
     expect(batch.ok).toBe(true);
     expect(batch.results[2].result.found).toBe(true);
+    // Names read as they look: an underlined letter does not split a word, separate boxes do.
+    const names = textOf(await ok("chrome_snapshot", { tab }));
+    expect(names).toContain('button "Rename"');
+    expect(names).toContain('button "Inbox 3 new"');
+    expect(names).toMatch(/- canvas \[ref=e\d+\] 300x200 at 40,120/);
     await ok("chrome_close", { tab });
   });
 

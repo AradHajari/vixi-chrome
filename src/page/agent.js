@@ -22,7 +22,7 @@
  */
 (function () {
   "use strict";
-  var VERSION = "13";
+  var VERSION = "14";
   var root = typeof window !== "undefined" ? window : globalThis;
   if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
@@ -307,10 +307,17 @@
       if (t) return t;
     }
     var s = "";
+    // Inline elements are part of the word around them ("So<u>r</u>t range"); anything laid out as a box starts a new one.
+    var descend = function (c) {
+      var gap = tagOf(c) === "br" || (styleOf(c) || {}).display !== "inline" ? " " : "";
+      s += gap;
+      walk(c.shadowRoot || c);
+      s += gap;
+    };
     var walk = function (n) {
       if (s.length > 200) return;
       for (var c = n.firstChild; c; c = c.nextSibling) {
-        if (c.nodeType === 3) s += " " + c.nodeValue;
+        if (c.nodeType === 3) s += c.nodeValue;
         else if (c.nodeType === 1) {
           var tg = tagOf(c);
           if (tg === "script" || tg === "style" || tg === "template") continue;
@@ -319,18 +326,19 @@
             var an = c.assignedNodes({ flatten: true });
             if (an.length) {
               for (var k = 0; k < an.length; k++) {
-                if (an[k].nodeType === 3) s += " " + an[k].nodeValue;
-                else if (an[k].nodeType === 1) walk(an[k]);
+                if (an[k].nodeType === 3) s += an[k].nodeValue;
+                else if (an[k].nodeType === 1) descend(an[k]);
               }
               continue;
             }
           }
-          if (tg === "img") s += " " + (c.getAttribute("alt") || "");
+          if (tg === "img") s += " " + (c.getAttribute("alt") || "") + " ";
           else if (tg === "svg")
             s +=
               " " +
-              (c.getAttribute("aria-label") || (c.querySelector("title") || {}).textContent || "");
-          else walk(c.shadowRoot || c);
+              (c.getAttribute("aria-label") || (c.querySelector("title") || {}).textContent || "") +
+              " ";
+          else descend(c);
         }
       }
     };
@@ -499,6 +507,11 @@
     if (t === "section" && (el.getAttribute("aria-label") || el.getAttribute("aria-labelledby")))
       return { role: "region", kind: "landmark" };
     if (t === "table") return { role: "table", kind: "landmark" };
+    // What a canvas shows is not in the DOM: say where it is, for a screenshot and coordinates to take over.
+    if (t === "canvas") {
+      var box = el.getBoundingClientRect();
+      if (box.width >= 64 && box.height >= 64) return { role: "canvas", kind: "action" };
+    }
     // Generic clickables: inline handlers, focusable via tabindex, or a pointer cursor that starts here.
     var tabindex = el.getAttribute("tabindex");
     if (
@@ -587,6 +600,14 @@
       var tx = clip(el.innerText != null ? el.innerText : el.textContent, 120);
       if (tx) bits.push("value=" + q(tx));
       bits.push("editable");
+    } else if (role === "canvas") {
+      name = squash(el.getAttribute("aria-label") || "");
+      var cb = el.getBoundingClientRect();
+      var size = Math.round(cb.width) + "x" + Math.round(cb.height);
+      // In a frame these would be the frame's own coordinates, not the page's.
+      bits.push(
+        root.top === root ? size + " at " + Math.round(cb.x) + "," + Math.round(cb.y) : size,
+      );
     } else {
       name = contentName(el);
       var ac = el.getAttribute("aria-checked");

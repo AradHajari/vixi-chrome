@@ -1,153 +1,166 @@
 # Vixi for Chrome
 
-Let coding agents drive **your real, signed-in Chrome** through MCP — in isolated background tabs, without stealing your
-focus or disturbing your own tabs.
+Let coding agents work in **your own Chrome**, signed in as you, in tabs you are not looking at.
 
-It consists of a Manifest V3 Chrome extension and a zero-config local MCP server. Any MCP client (Claude Code, Codex,
-Cursor, VS Code, Gemini CLI, …) receives `chrome_*` tools that read, click, type, draw, upload, and inspect DevTools
-logs inside your real browser profile. Agent-opened tabs stay grouped in one red **Vixi** tab group inside a single
-workspace window while you keep working uninterrupted. It is part of [Vixi](https://tavix.dev) and works standalone.
+Vixi for Chrome is a Chrome extension and a local [MCP](https://modelcontextprotocol.io) server. Any MCP client (Claude
+Code, Codex, Cursor, VS Code, Gemini CLI and others) gets 19 `chrome_*` tools to open, read and act on pages. It needs no
+second browser profile, no remote-debugging port and no restart of Chrome. It is part of [Vixi](https://tavix.dev) and works
+on its own.
 
-[![An agent researches five cities on Wikipedia and builds a formatted Google Sheet with formulas and a chart](docs/media/sheets-demo.gif)](https://tavix.dev/chrome)
+[![An agent looks up five cities on Wikipedia and builds a Google Sheet with formulas and a chart](docs/media/sheets-demo.gif)](https://tavix.dev/chrome)
 
-- **Your real session, zero setup flags.** No separate headless profile, no `--remote-debugging-port`, no passwords in
-  agent context.
-- **Strict workspace isolation.** Agent tabs open in the background inside one red **Vixi** tab group in Vixi's
-  workspace window. Your own tabs stay untouched — never yanked into groups, never injected with global content scripts,
-  and never stolen when background popups open.
-- **Multi-agent ready.** Several MCP clients share one detached daemon, while each session keeps its own isolated
-  current tab.
-- **Compact, token-efficient reads.** Compact accessibility outlines with `WeakRef` handles (`[ref=eN]`) and stitched
-  cross-origin iframes (`[ref=f3:e12]`) cut page reads by 1.8–4.5× vs. full-tree snapshots
-  ([benchmarks & methodology](docs/COMPARISON.md)).
-- **Defense-in-depth security.** Server-first ECDSA P-256 challenge-response bound to the loopback port, three-layer
-  SSRF/origin guards, universal secret redaction, and client-side upload sandboxing ([SECURITY.md](SECURITY.md)).
+- **Works in the background.** Real mouse and keyboard input, screenshots and drags in hidden tabs. When a click opens a
+  new tab, yours stays in front.
+- **Leaves your tabs alone.** The agent's tabs sit in one red **Vixi** group, and it never picks the tab you are looking at
+  on its own. Tabs it is not using get no script (only `localhost` pages get a small one, to find the pairing link).
+- **Shows what it does, and stops when told.** The tab in use has a red border, a cursor that says what it is doing, and a
+  bar with **Take over** and **Stop**.
+- **Costs few tokens.** Pages are read as a short outline with a handle for each control. Five public pages took 55,111
+  tokens in full, against 124,947 for Playwright MCP and 107,290 for Chrome DevTools MCP
+  ([results and caveats](docs/COMPARISON.md)).
+- **Treats pages and local programs as hostile.** The server proves its identity before it gets the browser's token,
+  secrets are masked in what the agent reads, and uploads come only from folders you allow ([SECURITY.md](SECURITY.md)).
+- **Several agents, one browser.** Each has its own current tab. The browser stays connected when a session ends.
 
-## Demos
+## See it work
 
-Full uncut videos at **1× original speed** (including model thinking time): **[tavix.dev/chrome](https://tavix.dev/chrome)**.
+Both videos are at **[tavix.dev/chrome](https://tavix.dev/chrome)**, uncut and at their original speed, so the time the model
+spends thinking is in them. The agent is Gemini Helium; the recorder is [`scripts/demo.mjs`](scripts/demo.mjs).
 
-- **Main demo — Multi-tab research → Google Sheet with formulas & chart** (9 min 6 s, uncut 1× original speed; preview GIF above at 8×):
-  reads five Wikipedia tabs in the background, builds a formatted Google Sheet with density formulas, totals, sorting,
-  and a titled column chart, and verifies every formula back through the formula bar.
-- **Hand-painting *The Starry Night* in jspaint** (14 min 31 s, uncut 1× original speed; preview GIF below at 12×): opens
-  a reference image and [jspaint](https://jspaint.app), then paints with palette picks, brush sizes, fill bucket, and
-  578 smooth pointer strokes.
+**Five cities, one spreadsheet** (@SHEETS_TIME@; the preview above plays at @SHEETS_GIF@×). The agent reads population and area
+from five Wikipedia tabs, types them into Google Sheets, adds density formulas and totals, formats and sorts the table, inserts
+a titled chart, and reads the formulas back to check them. The grid of a sheet is one canvas, so it works from pictures and
+coordinates there.
 
-![An agent paints The Starry Night in jspaint with Vixi for Chrome](docs/media/paint-demo.gif)
+**The Starry Night, by mouse** (@PAINT_TIME@; the preview below plays at @PAINT_GIF@×). It looks at Van Gogh's painting and
+paints it in [jspaint](https://jspaint.app) with the palette, the fill bucket and @PAINT_STROKES@ brush strokes.
 
-Recorded with [`scripts/demo.mjs`](scripts/demo.mjs) in an isolated headless Chromium paired as a separate device.
+![An agent paints The Starry Night in jspaint](docs/media/paint-demo.gif)
 
 ## Quick start
 
-Requirements: Chrome 116+ (or another Chromium browser), Node.js 22+.
+You need Chrome 116 or newer (or another Chromium browser) and Node.js 22 or newer.
 
 ```sh
 git clone https://github.com/AradHajari/vixi-chrome.git
 cd vixi-chrome
 npm ci
-npm run build:all          # dist/ (extension) and dist-mcp/cli.mjs (MCP server)
+npm run build:all          # dist/ (the extension) and dist-mcp/cli.mjs (the server)
 ```
 
-1. **Load the extension:** open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select
-   `dist/`.
-2. **Register the MCP server** with your client:
+Or download the built zip from the [latest release](https://github.com/AradHajari/vixi-chrome/releases/latest) and unpack it
+somewhere it can stay.
+
+1. **Load the extension.** Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick `dist/`.
+2. **Add the server to your agent.** It is one command that speaks MCP over stdio:
 
    ```sh
    # Claude Code
    claude mcp add vixi-chrome -- node /absolute/path/to/vixi-chrome/dist-mcp/cli.mjs
+   ```
 
-   # Codex (~/.codex/config.toml)
+   ```toml
+   # Codex: ~/.codex/config.toml
    [mcp_servers.vixi-chrome]
    command = "node"
    args = ["/absolute/path/to/vixi-chrome/dist-mcp/cli.mjs"]
    ```
 
-   Generic MCP JSON config: `{"command": "node", "args": ["/absolute/path/to/vixi-chrome/dist-mcp/cli.mjs"]}`.
-3. **Pair once:** ask your agent to *"connect my Chrome"*. It calls `chrome_connect` and returns a one-click pairing
-   link on `http://127.0.0.1:19989`. Open it in Chrome and click **Connect** in the Vixi popup. From then on, the
-   extension reconnects automatically with its pinned server key.
+   Other clients take the same command and argument in their own format.
+3. **Pair, once.** Ask your agent to *"connect my Chrome"*. Open the link it gives you and click **Connect** in the Vixi
+   popup. After that the browser reconnects by itself.
 
-### Controls & Chrome's Debugging Bar
+**Update:** `git pull && npm ci && npm run build:all`, then press the reload arrow on the extension's card in
+`chrome://extensions`. **Remove:** `node dist-mcp/cli.mjs unpair all`, `node dist-mcp/cli.mjs stop`, then delete the extension,
+the server entry in your client and `~/.vixi/chrome-extension`.
 
-- Every tab Vixi actively drives displays a subtle red border, an AI cursor with localized action labels, and a pill
-  with **Take over** and **Stop**. Your other tabs have **zero** scripts injected and show nothing.
-- Use **Pause** or **Disconnect** in the toolbar popup to halt all agents from any tab.
-- Chrome displays its own browser-wide `"Vixi for Chrome" started debugging this browser` infobar while any tab uses
-  `chrome.debugger`. Vixi keeps the debugger steady while an agent works (detaching 2 minutes after global inactivity,
-  or immediately on **Stop** / **Pause** / **Disconnect**). Dismissing Chrome's banner cools down debugger attachment
-  for 60 s without falsely interrupting your workflow. To hide Chrome's bar completely (for all extensions), launch
-  Chrome with:
+## Staying in control
 
-  ```sh
-  open -a "Google Chrome" --args --silent-debugger-extension-api   # macOS
-  ```
-
-**Update:** `git pull && npm ci && npm run build:all`, then click the reload icon on Vixi for Chrome in
-`chrome://extensions`.  
-**Uninstall:** `node dist-mcp/cli.mjs unpair all && node dist-mcp/cli.mjs stop`, remove the extension and MCP config
-entry, and delete `~/.vixi/chrome-extension`.
-
-## Tools (19)
-
-| Tool | Purpose |
+| To | Use |
 | --- | --- |
-| `chrome_status`, `chrome_connect`, `chrome_set_default` | Inspect paired browsers, mint one-click pairing links, pick default browser |
-| `chrome_tabs`, `chrome_open`, `chrome_close`, `chrome_navigate` | List tabs, open background tabs in the Vixi workspace, close, navigate |
-| `chrome_snapshot` | Compact semantic outline with `[ref=…]` handles (`interactiveOnly: false` for full outline; scopes by `ref`/`selector`) |
-| `chrome_read` | Readable text (`main: true` for article extraction + pagination), `find` by text/description, `dom` HTML/attributes/box |
-| `chrome_act` | `click`, `type`, `press`, `hover`, `select`, `scroll`, `drag`, `upload`, `form_input` via `ref`, `selector`, or viewport `(x, y)` |
-| `chrome_batch` | Up to 50 page steps in one round trip, with optional trailing `snapshot: true` |
-| `chrome_wait` | Wait for `text`, `selector`, `gone`, `url_contains`, `network_idle`, or fixed `ms` |
-| `chrome_screenshot` | Flicker-free viewport JPEG (≤ 1568 px, CSS-pixel aligned) or full-res PNG (`highRes: true`) / `fullPage: true` |
-| `chrome_devtools` | Redacted `console`, `network` (including response bodies), and combined `errors` |
-| `chrome_evaluate` | Run JavaScript in the page (`await` supported; toggleable in extension options) |
-| `chrome_dialog`, `chrome_mouse`, `chrome_draw` | Handle JS dialogs; raw pointer down/move/up; smooth Catmull-Rom strokes on canvases |
-| `chrome_handoff` | Hand the tab to the human (sign-ins, 2FA, CAPTCHAs, payments) with verified hostname display |
+| Stop the agent in one tab | **Stop** in the bar at the bottom of that tab |
+| Use a tab the agent is working in | **Take over**, and **Hand back** when you are done. You can also just click and type: the agent is told |
+| Stop everything | **Pause** or **Disconnect** in the extension's toolbar popup |
 
-All 19 tools carry MCP annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`) and strict JSON Schemas.
+Chrome adds a bar of its own, "Vixi for Chrome started debugging this browser", to every window while the agent works.
+Extensions cannot turn it off or limit it to one tab. It goes about two minutes after the agent's last call. Closing it
+with × does not stop the agent, but it has to do without the debugger for a minute. To run Chrome without that bar, quit
+Chrome and start it with a flag, each time:
 
-## Architecture & Documentation
-
-```
-MCP client ──stdio──▶ cli.mjs (session shim) ──HTTP──▶ daemon ──WS (ECDSA P-256)──▶ MV3 extension
-                                                                                      ├─ Workspace (isolation & UI)
-                                                                                      ├─ CdpManager (CDP 1.3)
-                                                                                      └─ page/agent.js (refs & frames)
+```sh
+open -a "Google Chrome" --args --silent-debugger-extension-api   # macOS
 ```
 
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — Full technical deep-dive: process topology, `Workspace` isolation,
-  2-signal popup attribution, flicker-free screenshots, `WeakRef` + cross-origin iframe stitching, and security design.
-- **[docs/PROTOCOL.md](docs/PROTOCOL.md)** — Loopback HTTP, `vixi-browser-2` WebSocket handshake, JSON-RPC frames,
-  error codes, and close codes.
-- **[docs/COMPARISON.md](docs/COMPARISON.md)** — Reproducible token and latency benchmarks against Playwright MCP,
-  Chrome DevTools MCP, and Browser MCP.
-- **[SECURITY.md](SECURITY.md)** — Threat model, cryptographic & sandboxing guarantees, and explicit non-goals.
+The flag hides the bar for every extension that uses the debugger, so use it only if you trust all of yours.
 
-## Configuration & CLI
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `chrome_status`, `chrome_connect`, `chrome_set_default` | Show the paired browsers, pair one, choose the default |
+| `chrome_tabs`, `chrome_open`, `chrome_close`, `chrome_navigate` | List, open and close tabs; go to an address, back, forward, reload |
+| `chrome_snapshot` | Read a page as an outline with a `ref` for each control; the whole page or one part of it |
+| `chrome_read` | Read the text (or just the article), find elements by words or description, get an element's HTML |
+| `chrome_act` | Click, type, press keys, hover, select, scroll, drag, upload, set a field; by `ref`, CSS selector or point |
+| `chrome_batch` | Run up to 50 steps in one call |
+| `chrome_wait` | Wait for text, an element, an address or a quiet network |
+| `chrome_screenshot` | Picture of the viewport whose pixels are click coordinates; full resolution or full page on request |
+| `chrome_devtools` | Console messages, network requests with bodies, errors |
+| `chrome_evaluate` | Run JavaScript in the page (can be turned off in the extension's options) |
+| `chrome_dialog`, `chrome_mouse`, `chrome_draw` | Answer alerts and prompts; move and press the mouse directly; draw strokes |
+| `chrome_handoff` | Give the tab to you for a sign-in, a code or a payment, and wait until you are done |
+
+Every tool has a strict JSON schema and MCP annotations, so clients can tell reading from acting.
+
+## How it works
+
+```
+ agent ──stdio──▶ cli.mjs ──HTTP──▶ daemon ──WebSocket──▶ extension ──▶ your tabs
+        MCP       one per           one per               service worker, debugger,
+                  session           computer              and a script in the page
+```
+
+The agent names a control by its `ref`. A script in the page finds that element and checks that nothing covers it, and the
+extension sends a real mouse event to it through the Chrome DevTools Protocol.
+
+- **[Architecture](docs/ARCHITECTURE.md)**: the design and its reasons. How two agents and a user share one browser, how a
+  popup is told from a tab you opened, how hidden tabs stay alive, when a batch waits.
+- **[Security](SECURITY.md)**: what is protected, how, and what is not.
+- **[Protocol](docs/PROTOCOL.md)**: the messages between the server and the extension.
+- **[Comparison](docs/COMPARISON.md)**: tokens and speed next to other browser MCP servers, with scripts to rerun.
+
+## Configuration
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `VIXI_CHROME_PORT` | `19989` | Loopback port for the daemon and `/pair` page |
-| `VIXI_CHROME_HOME` | `~/.vixi/chrome-extension` | Paired devices, P-256 server key, and `bridge.json` (mode `0700`) |
-| `VIXI_CHROME_UPLOAD_ROOTS` | `cwd`, `tmpdir`, `~/Downloads` | Path-delimited allowlist for `chrome_act(kind="upload")` |
+| `VIXI_CHROME_PORT` | `19989` | Port on `127.0.0.1`. Pair again after changing it |
+| `VIXI_CHROME_HOME` | `~/.vixi/chrome-extension` | Paired browsers, the server's key and the running daemon's address |
+| `VIXI_CHROME_UPLOAD_ROOTS` | working directory, temp folder, `~/Downloads` | Folders files may be uploaded from, separated as in `PATH` |
 
-Admin commands: `node dist-mcp/cli.mjs status`, `... unpair <id|label|all>`, `... stop`.
+`node dist-mcp/cli.mjs status` shows the daemon and the paired browsers; `unpair <id, label or all>` and `stop` do what they say.
 
-## Development & Verification
+### If something is wrong
+
+| You see | Do this |
+| --- | --- |
+| The agent says no Chrome is connected | Ask it to connect Chrome and open the new link. A code lasts 10 minutes |
+| The popup cannot reach the server | Any call by an agent starts it. `node dist-mcp/cli.mjs status` shows whether it runs |
+| "Port … is held by another program" | Set `VIXI_CHROME_PORT` to a free port for the server, then pair again |
+| `user_stopped` or `user_took_over` | You pressed **Stop** or **Take over**. Press **Let Vixi continue** or **Hand back** in the tab's bar |
+| "needs Chrome's debugger on this tab" | Chrome's bar was closed. The message says in how many seconds the debugger can be used again |
+
+## Development
 
 ```sh
-npm run typecheck        # strict TypeScript check (zero errors)
-npm run format:check     # Prettier formatting check
-npm test                 # Vitest unit & integration suite
-npm run build:all        # build extension (dist/) and MCP bundle (dist-mcp/cli.mjs)
-npm run test:e2e         # real built extension + real daemon in Playwright Chromium
-npm run bench:schema     # tool-schema token cost comparison
-npm run bench:pages      # page-read token and action-speed benchmarks
+npm run typecheck && npm run format:check
+npm test                   # unit tests
+npm run test:e2e           # the built extension in a real Chromium, with the real server
+npm run bench:schema       # tokens the tool list costs, next to other servers
+npm run bench:pages        # tokens and speed on real pages
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+[CONTRIBUTING.md](CONTRIBUTING.md) has the setup and what a pull request needs.
 
 ## License
 
-[Apache-2.0](LICENSE). The bundled MCP CLI includes [ws](https://github.com/websockets/ws) (MIT); see [NOTICE](NOTICE).
+[Apache-2.0](LICENSE). The server bundles [ws](https://github.com/websockets/ws) (MIT); see [NOTICE](NOTICE).

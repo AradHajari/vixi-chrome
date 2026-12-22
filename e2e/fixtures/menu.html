@@ -6,6 +6,11 @@
   </head>
   <body>
     <button id="open" type="button">Menu</button>
+    <button type="button">
+      <div>Inbox</div>
+      <div>3 new</div>
+    </button>
+    <canvas width="300" height="200" style="position: absolute; left: 40px; top: 120px"></canvas>
     <p id="out"></p>
     <script>
       // The menu takes a moment, as menus that load or animate do.
@@ -13,7 +18,7 @@
         setTimeout(() => {
           const item = document.createElement("button");
           item.id = "item";
-          item.textContent = "Rename";
+          item.innerHTML = "Re<u>n</u>ame"; // the shortcut letter underlined, as in Google's menus
           item.onclick = () => (document.getElementById("out").textContent = "renamed");
           document.body.append(item);
         }, 400);

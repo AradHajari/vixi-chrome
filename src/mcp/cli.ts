@@ -1,15 +1,17 @@
 // vixi-chrome: a stdio MCP server that drives the user's Chrome through the Vixi extension.
-// stdout carries only MCP frames; logs go to stderr.
-//   cli.mjs                 stdio MCP; proxies chrome_* to the daemon, starting it when none is running
-//   cli.mjs serve           the daemon: owns the bridge port (and the extension's socket) until stopped
-//   cli.mjs status          paired browsers and whether the daemon is running
-//   cli.mjs unpair <id|all> revokes paired browsers (their tokens stop working)
-//   cli.mjs stop            stops the daemon (the next agent call starts it again)
+// As an MCP server, stdout carries only MCP frames; logs go to stderr.
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { serveStdio } from "./mcp";
 import { SHUTDOWN, UNPAIR, VERSION, createServer, forward, readBridgeFile } from "./server";
 import { DeviceStore, homeDir } from "./store";
+
+const USAGE = `vixi-chrome ${VERSION}
+  cli.mjs                          the MCP server, for your agent to start (stdio)
+  cli.mjs status                   the paired browsers, and whether the daemon is running
+  cli.mjs unpair <id|label|all>    revoke a paired browser
+  cli.mjs stop                     stop the daemon (the next agent call starts it again)
+  cli.mjs serve                    run the daemon in the foreground`;
 
 const log = (m: string) => process.stderr.write(`[vixi-chrome] ${m}\n`);
 
@@ -138,8 +140,10 @@ async function admin(cmd: string, arg: string | undefined) {
 }
 
 const cmd = process.argv[2];
-void (cmd === "serve"
-  ? serve()
-  : cmd === "status" || cmd === "unpair" || cmd === "stop"
-    ? admin(cmd, process.argv[3])
-    : stdio());
+if (cmd === undefined) void stdio();
+else if (cmd === "serve") void serve();
+else if (cmd === "status" || cmd === "unpair" || cmd === "stop") void admin(cmd, process.argv[3]);
+else {
+  process.stdout.write(`${USAGE}\n`);
+  if (!/^(--?h(elp)?|help)$/.test(cmd)) process.exitCode = 1;
+}

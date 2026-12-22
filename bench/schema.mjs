@@ -16,7 +16,8 @@ export const SERVERS = [
     name: "vixi-chrome (this repo)",
     command: process.execPath,
     args: [cli],
-    env: { VIXI_CHROME_HOME: home, VIXI_CHROME_PORT: "0" },
+    // In this process: the daemon it would start otherwise outlives the benchmark.
+    env: { VIXI_CHROME_HOME: home, VIXI_CHROME_INPROCESS: "1" },
   },
   {
     name: "@playwright/mcp@0.0.88",

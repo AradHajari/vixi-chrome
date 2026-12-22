@@ -350,24 +350,25 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
             id,
             async () => {
               for (const path of paths) {
-                const pause = duration / Math.max(1, path.length - 1);
                 await mouse(id, "mouseMoved", path[0]!, "none", 0, modifiers);
                 follow(path[0]!, true);
                 await mouse(id, "mousePressed", path[0]!, button, BUTTONS[button]!, modifiers);
                 let at = path[0]!;
+                // Chrome answers a move when the page has drawn a frame. Waiting for each answer would cost a frame per
+                // point whatever the duration, so the moves go out by the clock and the answers are collected.
+                const started = performance.now();
+                const moves: Promise<unknown>[] = [];
                 try {
-                  let owed = 0;
-                  for (const p of path.slice(1)) {
-                    await mouse(id, "mouseMoved", p, button, BUTTONS[button]!, modifiers);
-                    follow(p);
-                    at = p;
-                    owed += pause;
-                    if (owed >= 8) {
-                      // sleep in >= 8 ms slices: timers are not finer than that
-                      await sleep(owed, s.signal);
-                      owed = 0;
-                    }
+                  for (let i = 1; i < path.length; i++) {
+                    at = path[i]!;
+                    const sent = mouse(id, "mouseMoved", at, button, BUTTONS[button]!, modifiers);
+                    sent.catch(() => undefined); // reported below
+                    moves.push(sent);
+                    follow(at);
+                    const early = started + (duration * i) / (path.length - 1) - performance.now();
+                    if (early >= 8) await sleep(early, s.signal); // timers are not finer than that
                   }
+                  await Promise.all(moves);
                 } finally {
                   // Also on abort / error: a button left down would turn the user's next move into a drag.
                   await mouse(id, "mouseReleased", at, button, 0, modifiers).catch(() => undefined);

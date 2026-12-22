@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Records a demo of Vixi for Chrome: a clean, headless Chromium with the extension, paired to a running vixi-chrome
 // server as its own browser ("Vixi Demo"), so an agent can drive it without touching anyone's real browser. Every tab is
-// recorded from what Chrome draws (DevTools screencast, so the agent cursor and indicator are in the picture) and
-// written when the script stops (Ctrl+C, or `touch <out>/stop`): one MP4 per tab, and a timelapse that follows the
-// agent from tab to tab. The timelapse is uncut: the model's thinking time is in it, and everything plays at one speed.
+// recorded from what Chrome draws (DevTools screencast, so the agent cursor and indicator are in the picture). When the
+// script stops (Ctrl+C, or `touch <out>/stop`) it writes one video that follows the agent from tab to tab. It is uncut: the
+// model's thinking time is in it, and everything plays at one speed. --per-tab also writes a video of each tab.
 //
 //   node scripts/demo.mjs --server http://127.0.0.1:19989 --code ABCD-1234 [--out demo-out] [--label "Vixi Demo"]
-//                         [--speed 8] [--gif] [--title "What the agent was asked"]
+//                         [--speed 8] [--gif] [--per-tab] [--title "What the agent was asked"]
 //
 // The code comes from chrome_connect on that server. Needs ffmpeg on PATH. Agents target the demo browser with
 // deviceId: "<label>" on every call (or make it the default with chrome_set_default while recording).
@@ -29,6 +29,7 @@ const { values: opt } = parseArgs({
     fps: { type: "string", default: "30" },
     speed: { type: "string", default: "8" },
     gif: { type: "boolean", default: false },
+    "per-tab": { type: "boolean", default: false },
     title: { type: "string" },
   },
 });
@@ -183,7 +184,7 @@ async function stop() {
       if (r.status === 0) console.log(`wrote ${gif}`);
     }
   }
-  for (const rec of shown) {
+  for (const rec of opt["per-tab"] ? shown : []) {
     // Frames come when the page changes: each one lasts until the next (the last one, a second).
     const clip = rec.shots.map((s, k) => ({
       file: s.file,

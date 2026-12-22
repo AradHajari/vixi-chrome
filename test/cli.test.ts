@@ -75,3 +75,8 @@ it("starts the daemon from an MCP session, keeps it, unpairs a browser and stops
   expect((await run(["stop"])).out).toContain("daemon stopped");
   expect(existsSync(join(home, "bridge.json"))).toBe(false);
 }, 30_000);
+
+it("prints its commands for help or a command it does not know, instead of waiting for MCP input", async () => {
+  expect(await run(["--help"])).toMatchObject({ code: 0, out: expect.stringContaining("unpair") });
+  expect(await run(["pair"])).toMatchObject({ code: 1, out: expect.stringContaining("unpair") });
+});

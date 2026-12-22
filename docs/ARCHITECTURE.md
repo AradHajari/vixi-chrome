@@ -1,345 +1,270 @@
-# Architecture & Technical Design
+# How Vixi for Chrome works
 
-Vixi for Chrome bridges any Model Context Protocol (MCP) coding agent to a user's **real, signed-in Chromium browser**
-without launching a disposable profile, exposing remote debugging ports, or stealing window/tab focus.
+Vixi for Chrome lets a coding agent work in the Chrome you are already using, in tabs you are not looking at. Doing that
+well comes down to four problems:
 
-This document explains the system topology, state machines, browser-engine edge cases, and security primitives in
-detail.
+1. The agent and the user share one browser, and neither may get in the other's way.
+2. Chrome slows down tabs nobody is looking at, and tells extensions little about what happens in them.
+3. A web page is far too large to hand to a language model as it is.
+4. The browser is signed in to real accounts, and web pages and other local programs are not to be trusted.
 
----
+This document explains how each one is solved, and why it is solved that way.
 
-## 1. System Topology
+- [The parts](#the-parts)
+- [One click, step by step](#one-click-step-by-step)
+- [The server: one daemon, many agents](#the-server-one-daemon-many-agents)
+- [The workspace: sharing a browser with its user](#the-workspace-sharing-a-browser-with-its-user)
+- [Tabs that open other tabs](#tabs-that-open-other-tabs)
+- [The debugger: real input in a background tab](#the-debugger-real-input-in-a-background-tab)
+- [Batches: when to wait](#batches-when-to-wait)
+- [Reading a page](#reading-a-page)
+- [Screenshots without a flash](#screenshots-without-a-flash)
+- [Security](#security)
+- [Tests](#tests)
+- [Where to start reading](#where-to-start-reading)
+
+## The parts
 
 ```
-┌──────────────────┐  stdio (NDJSON)   ┌───────────────────────────────┐
-│  MCP Client A    │◀─────────────────▶│ cli.mjs (session shim A)      │
-│  (Claude, Codex) │                   │  • local upload root check    │
-└──────────────────┘                   │  • unique sessionId           │
-                                       └──────────────┬────────────────┘
-┌──────────────────┐  stdio (NDJSON)   ┌──────────────┴────────────────┐
-│  MCP Client B    │◀─────────────────▶│ cli.mjs (session shim B)      │
-│  (Cursor, CLI)   │                   └──────────────┬────────────────┘
-└──────────────────┘                                  │ POST /mcp-rpc (127.0.0.1)
-                                                      │ Bearer <bridge.json secret>
-                                                      ▼
-                                       ┌───────────────────────────────┐
-                                       │ cli.mjs serve (singleton)     │
-                                       │  • owns loopback port 19989   │
-                                       │  • P-256 identity key         │
-                                       │  • per-session tab affinity   │
-                                       │  • WebSocket bridge           │
-                                       └──────────────┬────────────────┘
-                                                      │ ws://127.0.0.1:19989/ws/browser-extension
-                                                      │ vixi-browser-2 (ECDSA server-first auth)
-                                                      ▼
-                                       ┌───────────────────────────────┐
-                                       │ Chrome Extension (MV3 SW)     │
-                                       │  • BrowserNode + Connection   │
-                                       │  • Dispatcher (call_id dedup) │
-                                       │  • Workspace (tabs/focus/UI)  │
-                                       │  • CdpManager (CDP 1.3)       │
-                                       │  • Policy + Redaction         │
-                                       └───────┬───────────────┬───────┘
-                                               │               │
-                        chrome.debugger (CDP)  │               │ chrome.scripting (ISOLATED)
-                                               ▼               ▼
-                                       ┌──────────────┐ ┌─────────────────────────┐
-                                       │ Renderer /   │ │ Page Agent (agent.js)   │
-                                       │ Input / Logs │ │  • semantic outline     │
-                                       │ Focus Emul.  │ │  • WeakRef handles      │
-                                       └──────────────┘ │  • iframe postMessage   │
-                                                        │ Overlay (overlay.ts)    │
-                                                        │  • closed Shadow DOM    │
-                                                        └─────────────────────────┘
+ coding agent
+     │  MCP over stdio
+     ▼
+ cli.mjs ─────────── one per agent session
+     │  HTTP on 127.0.0.1, with a secret from a private file
+     ▼
+ daemon ──────────── one per computer; owns the port and the connection to the browser
+     │  WebSocket on 127.0.0.1; the daemon signs a challenge before the extension says anything
+     ▼
+ extension service worker
+     ├── chrome.tabs, tabGroups ──▶ where tabs open, and whose they are   (workspace.ts)
+     ├── chrome.debugger ─────────▶ mouse and keys, screenshots, logs     (tools/cdp.ts)
+     └── chrome.scripting ────────▶ page agent: outline, element lookup   (page/agent.js)
+                                    overlay: border, cursor, Stop         (page/overlay.ts)
 ```
 
-### Why a two-tier local server (`cli.mjs` shim + detached `serve` daemon)
+The extension is TypeScript on Manifest V3 with no runtime dependencies. The server is one bundled Node.js file whose only
+dependency is [`ws`](https://github.com/websockets/ws).
 
-MCP clients spawn one stdio server process per conversation and terminate it when the turn or editor closes. If that
-short-lived process held the Chrome WebSocket directly, every session end would drop the browser offline and multiple
-concurrent agents could not share one browser.
+## One click, step by step
 
-Instead:
-1. Each MCP client launches `dist-mcp/cli.mjs` over stdio.
-2. The shim checks `VIXI_CHROME_HOME/bridge.json` (mode `0600`) for a live daemon on the configured port. If none is
-   running, it spawns a detached `cli.mjs serve` process with a **scrubbed environment** (`HOME`, `PATH`, temp, locale,
-   and `VIXI_CHROME_*` only — never inheriting the coding agent's API keys or cloud credentials).
-3. If an older daemon is running after an upgrade (`bridge.json.version !== VERSION`), the shim sends an authenticated
-   `vixi.shutdown` RPC and replaces it transparently.
-4. Client-local operations — notably `chrome_act(kind="upload")` file reads — run inside the caller's own `cli.mjs`
-   shim via `ToolDef.prepare()` using the caller's `cwd`, never inside the shared daemon.
-5. Client cancellation (`notifications/cancelled`) aborts the HTTP request to `/mcp-rpc`; the daemon detects `res.on("close")`
-   and immediately sends `tool.cancel` over WebSocket to abort the in-flight extension call.
+The agent calls `chrome_act {kind: "click", ref: "e12"}`.
 
----
+1. **Check the arguments** ([`mcp/mcp.ts`](../src/mcp/mcp.ts)). Unknown fields, missing fields and values outside an enum
+   are refused before anything reaches the browser.
+2. **Choose the browser and tab** ([`mcp/tools.ts`](../src/mcp/tools.ts)). No tab was named, so it is the one this agent
+   used last. It is never another agent's tab, and never the tab the user is looking at.
+3. **Ask for permission** (`tabTool` in [`tools/common.ts`](../src/background/tools/common.ts)). The call is refused if the
+   user paused Vixi, pressed **Stop** or **Take over** on the tab, or if the address is one Vixi may not touch. Otherwise
+   the tab gets the red border, and the call is tied to it: pressing Stop from here on ends the call at once.
+4. **Find the element** ([`page/agent.js`](../src/page/agent.js)). `e12` is looked up, scrolled into view and measured.
+   Then the page is asked what is on top at that point. If it is something else, such as a cookie banner, the call fails
+   with `covered` and names it, rather than clicking the wrong thing.
+5. **Click** ([`tools/cdp.ts`](../src/background/tools/cdp.ts)). `Input.dispatchMouseEvent` goes through the Chrome
+   DevTools Protocol. The page receives events with `isTrusted: true`, as from a real mouse; events made by a script do not
+   have that, and many sites ignore them.
+6. **Report.** Vixi waits for the page to settle, then says what it clicked, whether the address changed, whether a dialog
+   or a new tab opened, and what the user did in the tab since the last call. The address is checked again, because the
+   click may have led somewhere forbidden, and secrets are removed as the result leaves the extension.
 
-## 2. Lifecycle of a Single Action
+## The server: one daemon, many agents
 
-Tracing `chrome_act { kind: "click", ref: "e12" }`:
+An MCP client starts its server as a child process and kills it when the session ends. If that process held the
+connection to Chrome, the browser would go offline with every session, and two agents could not use it together.
 
-1. **Schema validation (`src/mcp/mcp.ts`)**: `checkArgs()` rejects missing required parameters, unknown properties
-   (`additionalProperties: false`), invalid types, and out-of-enum values before any network hop.
-2. **Session & device routing (`src/mcp/tools.ts`)**: `resolveTarget()` picks the target browser (explicit `deviceId`,
-   default device, or sole online browser). Because `tab` was omitted, the daemon resolves this MCP client's own
-   `sessionId` tab affinity (`current` → newest live `owned` tab) rather than reading any global browser state.
-3. **Dispatch & idempotency (`src/background/dispatcher.ts`)**: The extension's `Dispatcher` enforces `paused` status,
-   deduplicates concurrent or retried `call_id`s (120 s result TTL), and binds a per-call `AbortController` timeout.
-4. **Workspace gate (`src/background/workspace.ts` + `tools/common.ts`)**: `tabTool` resolves the tab, verifies URL
-   policy (`assertAllowedTab` + `assertScriptable`), rejects if an unhandled JS dialog blocks the page, checks explicit
-   user holds (`Stop` / `Take over`), attaches the per-tab overlay, pins CDP, and links the call's `AbortSignal` to the
-   tab so clicking **Stop** or **Take over** mid-action aborts immediately.
-5. **Element resolution & hit-testing (`src/page/agent.js`)**: In the target frame's `ISOLATED` world, `agent.js`
-   dereferences `WeakRef` `e12`, scrolls it into view, computes viewport center coordinates (translating through iframe
-   offsets via `toTopCoords` for `f<id>:e<n>` refs), and checks `elementsFromPoint()` to verify nothing occludes the
-   target. Occluded elements fail with `covered` instead of clicking an overlay or modal behind them.
-6. **Trusted input & popup isolation (`src/background/tools/cdp.ts`, `workspace.ts`)**: `trusted()` tells `agent.js`
-   to suppress user-activity counting for the duration of the dispatch and sets the overlay pill `pointer-events: none`
-   so clicks underneath the pill reach the page. `CdpManager` dispatches `Input.dispatchMouseEvent` (`mouseMoved`,
-   `mousePressed`, `mouseReleased`), producing browser-level `isTrusted: true` events. Concurrently, `watchPopups()`
-   captures any `target="_blank"` or `window.open` tab without letting it steal the user's active tab or window focus.
-7. **Post-call checks & redaction**: `tabTool` waits briefly for navigation settle, re-checks URL policy (catching
-   redirects onto blocked origins), queries `agent.js` for any trusted user events that occurred between calls
-   (`user_activity`), and runs one universal `redactUrlFields()` pass over the entire JSON result before returning it.
+So `cli.mjs` is two programs. The one the client starts speaks MCP and nothing else. The first one to run starts a second,
+detached process, the daemon, which owns the port and the browser. The others find it through `bridge.json`, a file only
+the user can read, which holds the port and a secret that changes on every start. After an update, the first new `cli.mjs`
+sees the version in that file, shuts the old daemon down and starts its own.
 
----
+Two things stay out of the daemon on purpose:
 
-## 3. Workspace Isolation, Window Placement & Popup Attribution
+- **Files to upload** are read by the agent's own process. That one has the agent's working directory and permissions; the
+  shared daemon has neither.
+- **The environment.** The daemon starts with `HOME`, `PATH`, temp and locale variables and `VIXI_CHROME_*`. An agent's API
+  keys do not end up in a process that outlives it.
 
-A common failure mode in browser-automation extensions is leaking state into the user's workspace: popping tabs into
-whichever window the user just switched to, yanking the user's own tabs into groups, stealing active-tab focus on
-`target="_blank"` clicks, or injecting global scripts into every tab.
+Each `cli.mjs` has a session id. The daemon keeps the current tab per session and browser, so two agents calling
+`chrome_snapshot` without a tab each get their own. If an agent's tab is closed, its next most recent tab takes over; when
+none is left, the call fails and says so. It never falls back to a tab of someone else's.
 
-`src/background/workspace.ts` eliminates these failure modes by consolidating **all** tab ownership, window selection,
-grouping, popup capture, overlay delivery, and Stop/Takeover state into a single persisted state machine.
+## The workspace: sharing a browser with its user
 
-### Single Source of Truth (`TabRecord`)
+[`workspace.ts`](../src/background/workspace.ts) keeps one record per tab Vixi works in, and is the only file that changes
+them. It decides whose a tab is, whether Vixi may act on it, where new tabs open, and what the page shows.
 
-Each tab Vixi touches has one record persisted in `chrome.storage.session` (`vixiWorkspace`):
+**Whose tab it is.** A tab Vixi opened is `owned`: it opens in the background and joins one red tab group named "Vixi". A tab
+the user opened is worked in only if the agent names it. It is marked while in use, and it keeps its group and its place.
 
-- **`owned: true`** (tabs opened via `chrome_open` or popups spawned by an owned tab):
-  - Placed into one red **"Vixi"** tab group via a **per-window serialized promise queue** (`groupingByWindow`), so
-    parallel `chrome_open` calls never race to create duplicate groups.
-  - Stays in the `"Vixi"` group for its lifetime; after 90 s idle (`RELEASE_MS`), the overlay is removed (`attached: false`)
-    while ownership (`owned: true`) is retained so tab listings and default-tab resolution remain consistent.
-- **`owned: false`** (one of the user's own tabs, touched only when an agent explicitly passes its `tab` ID):
-  - **Never moved into or out of any tab group**, and its tab-strip index is never modified.
-  - Receives the in-page indicator strictly while active and is completely removed from `Workspace` on release.
+**Whether Vixi may act on it.**
 
-### Deterministic Window Selection (`pickWorkspaceWindow`)
+| State | Means | Ends |
+| --- | --- | --- |
+| `active` | A call is running, or ran in the last 15 seconds. Red border and cursor. | Goes `idle` |
+| `idle` | Quiet. The border is dimmed. | 90 seconds after the last call, everything is removed from the page |
+| `stopped` | The user pressed **Stop**. Running calls ended; new ones fail with `user_stopped`. | **Let Vixi continue**, or after 2 minutes |
+| `takeover` | The user pressed **Take over**. Calls fail with `user_took_over`; the debugger is gone. | **Hand back**, or after 15 minutes |
 
-When `chrome_open` opens a tab, `Workspace.openTab()` serializes window selection + tab creation (so parallel opens
-when Chrome has zero windows never spawn duplicate windows or groups) and picks among normal, non-incognito windows in
-strict priority order:
-1. **Existing Vixi workspace:** a normal window that already holds a `"Vixi"` tab group or an owned Vixi tab (preferring
-   the caller session's anchor window if multiple workspace windows exist). Switching to another Chrome window never
-   causes Vixi to spray tabs or duplicate groups into it.
-2. **Active session window:** the window of the tab the agent is currently working in (e.g. a user's YouTube tab the
-   agent was explicitly targeting), keeping companion tabs in the same window.
-3. **Fresh start:** the user's last-focused normal, non-incognito window, or any normal window — never an incognito,
-   popup, DevTools, or app window.
-4. **No normal window open:** creates one new normal window (`focused: foreground`, `false` by default).
+Two rules keep this right while many calls run at once:
 
-New tabs are inserted at `lastInGroup + 1` with `active: false` (unless `foreground: true`), so they never split the
-user's adjacent tabs or steal focus.
+- *State changes before the first `await`.* JavaScript does not interrupt a function between awaits, so a call that arrives
+  while a tab is being released, which takes several messages to Chrome, already sees the new state. The release checks
+  once more before it takes the border down, because the tab may have been claimed again meanwhile.
+- *Work that looks before it acts runs one at a time.* Opening a tab means "find the window and the group, else make them".
+  Two at once would each find nothing and make two. Opens go through one queue, and grouping through one per window.
 
-### Multi-Device & Per-Session Tab Affinity
+Chrome stops an extension's service worker after about 30 seconds without events. The records are written to
+`chrome.storage.session` and read back on the next event, and a one-minute alarm does what the lost timers would have done.
 
-Multiple MCP clients sharing one daemon each receive a unique `sessionId` (`randomUUID()` per `createServer` instance),
-forwarded over `/mcp-rpc`. `src/mcp/tools.ts` maintains per-`(sessionId, deviceId)` state (`current`, `owned[]`,
-`hadTabs`):
-- Agent A calling `chrome_snapshot` without `tab` targets Agent A's own current/owned tab — never Agent B's tab, never
-  another device's tab, and never the user's active tab.
-- When `chrome_open` runs, the session passes its `current` tab as `anchor_tab` so companion tabs open in the same
-  window.
-- If a session's current tab was manually closed by the user, `no_tab` prunes it and falls back only to that session's
-  next live owned tab; if none remain (or another session owns tabs), it returns `no_tab` cleanly.
-- Multi-device routing (`resolveTarget`) prefers the online device when duplicate labels exist after re-pairing and
-  reports explicit ambiguity rather than silently picking an arbitrary browser when two online devices share a label or
-  matching tab title.
+**Where a new tab opens**, in this order: a window that already has Vixi's tabs; a window Vixi is working in, such as the
+one with the user's tab the agent was asked to use; the window the user focused last. If the user moves to another window,
+the agent's tabs do not follow. Incognito, popup and app windows are never used.
 
-### Two-Signal Popup Attribution & Focus Protection
+**What the page shows.** The border, the cursor and the bar with **Take over** and **Stop** are one script, injected into
+the tabs in the list and into no other tab. It draws in a closed shadow root on `<html>`, outside `<body>`, so page styles do
+not reach it and page reads do not see it. A page that comes back from the back/forward cache, or that outlived a reload of the
+extension, missed the message to take the border down, so the script also checks for itself and removes itself.
 
-Chrome has a subtle quirk when a background tab opens a link or `window.open`:
-1. Chrome immediately activates the newly created tab (or focuses a new popup window), interrupting the user.
-2. When the click ran in a **background** tab, Chrome frequently sets `tab.openerTabId` to the window's **currently
-   selected (user) tab** instead of Vixi's background tab.
+A click meant for the page can land where the bar is. While input is being sent, the bar therefore lets clicks through. A
+long drawing would make Stop useless that way, so the extension also says where the strokes go, and the bar stays usable
+unless one passes under it.
 
-`Workspace.watchPopups(openerId)` solves both without ever touching tabs the user opens concurrently (`Cmd+T` or
-clicking a link in their own tab):
-- Before the action fires (`await watch.ready`), it snapshots the user's active tab in `openerWindow` and the currently
-  focused OS window.
-- It subscribes to both `chrome.tabs.onCreated` and CDP `Page.windowOpen` on `openerId`.
-- Attribution rules:
-  - Direct match: `tab.openerTabId === openerId` (consumes a matching `Page.windowOpen` credit regardless of arrival
-    order via `uncreditedDirect` accounting so a concurrent user tab cannot double-spend that credit).
-  - Background-tab mis-attribution or separate popup window: attributed **only** when a `Page.windowOpen` credit from
-    `openerId` is available (matching exact URL first, then oldest unused credit).
-- Restoration rules:
-  - If the popup activated inside an existing window, immediately restores `shown.get(windowId)` (which tracks live
-    `tabs.onActivated` changes so if the user switched tabs mid-call we never snap them back to an older tab).
-  - If a `window.open(..., "popup")` opened a separate window, immediately restores OS focus to `prevFocusedWindow`.
-- Outside `click`/`press`, a passive `onTabCreated` guard catches delayed JS popups whose `openerTabId` is an active
-  owned Vixi tab, restores the user's active tab, and adopts + groups the child tab.
+## Tabs that open other tabs
 
-### Zero-Pollution Per-Tab Overlay Delivery
+An agent's click on a link with `target="_blank"` opens a tab, and Chrome selects it: the user is typing, and suddenly
+looks at something else. Vixi has to notice the tab, decide that it is the agent's, and give the user theirs back.
 
-Older designs register a global `<all_urls>` content script, which injects JavaScript into every user tab on every
-navigation and wakes the service worker with IPC chatter.
+The second part is the hard one. This is what Chrome reports for a click in a background tab:
 
-Vixi injects `page/overlay.js` **strictly on demand** via `chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: "ISOLATED" })`
-only into tabs currently attached in `Workspace`:
-- `onTabUpdated` performs a synchronous `recs.get(tabId)?.attached` bailout, ignoring every user tab with zero storage
-  reads and zero script injections.
-- The overlay lives in a **closed Shadow DOM** attached to `<html>` (outside `<body>`, invisible to `agent.js`) with a
-  constructable `CSSStyleSheet` (immune to strict page CSPs) and `all: initial !important` inline host rules (preventing
-  page CSS from hiding or moving the bar).
-- A 2-second orphan check (`!chrome.runtime?.id`) and `pageshow`/`visibilitychange` resync ensure overlays self-unmount
-  after extension reloads or bfcache restores.
+```
+Page.windowOpen   url=/next                       (DevTools event, from the agent's tab)
+tabs.onCreated    openerTabId=<the user's tab>    url=""    active=true
+tabs.onActivated  <the new tab>
+```
 
----
+The opener is wrong: Chrome names the tab that was selected in the window, not the one that was clicked. The address is
+still empty. Going by `openerTabId`, a tab the agent opened would be the user's; going by "a tab appeared while the agent
+clicked", a tab the user opened at that moment would be the agent's.
 
-## 4. Dual-Plane Execution, Background Rendering & Flicker-Free Screenshots
+`watchPopups` matches the two events. Every `Page.windowOpen` from the agent's tab counts for one new tab, and a tab with the
+wrong opener is taken only against such an event, and only if its address, where there is one, is the same. The two can
+arrive in either order. A tab the user opens has no such event and is left alone. The tab the user goes back to is the one
+they selected last, even if that was during the click. For `window.open` with a size, which makes a window of its own, the
+user's window gets the focus back.
 
-### CDP 1.3 + `chrome.scripting` Fallback (`src/background/tools/cdp.ts`)
+## The debugger: real input in a background tab
 
-`CdpManager` attaches `chrome.debugger` lazily per tab (protocol 1.3) and enables `Page`, `Runtime`, `Log`, `Network`,
-and **`Emulation.setFocusEmulationEnabled(true)`**.
+`chrome.debugger` gives an extension the DevTools Protocol for one tab. Vixi uses it for mouse and keyboard input,
+screenshots, scripts, and the console and network logs.
 
-Why focus emulation matters: Chromium throttles background tabs (suspending `requestAnimationFrame`, clamping timers,
-and stalling compositor frames, which hangs `Page.captureScreenshot` and breaks focus-dependent UI). Enabling focus
-emulation lets background tabs render, animate, accept trusted input, and produce screenshots as if focused — while
-staying strictly in the background.
+It also solves the background problem. In a hidden tab Chrome stops animation frames, slows timers and may never finish a
+screenshot. `Emulation.setFocusEmulationEnabled` makes the page behave as though it were in front, while the tab stays where
+it is and the user's stays selected.
 
-### Handling `chrome.debugger.onDetach` Without False Interruptions
+**It has a price.** While any extension uses the debugger, Chrome shows "started debugging this browser" at the top of every
+window. An extension cannot limit it to one tab. The bar takes up space, so every page is resized when it comes and when it
+goes, and heavy pages visibly redraw. It should come once and go once. Vixi stays attached to a tab in use, including while
+the model thinks. It lets go of a tab it opened two minutes after its last call in any tab, and of the user's own sooner. Stop, Take over, Pause and Disconnect
+let go at once.
 
-In Chromium's `chrome.debugger` API, `DetachReason` has only two values: `"target_closed"` and `"canceled_by_user"`
-(which Chrome emits for infobar dismissal on *any* tab, DevTools replacement, and certain internal target shifts).
+**It can be taken away.** When the user presses Cancel or the × on that bar, Chrome detaches the debugger and reports
+`canceled_by_user` for both. Most people press the × to be rid of the bar, not to stop the work, so Vixi leaves the debugger
+alone for a minute instead of ending the call; Stop is in the tab's own bar. Meanwhile clicks, typing and reads go through
+`chrome.scripting`. What cannot, such as drawing or running a script, fails and says in how many seconds it can be used again.
 
-- **Explicit user stops** live solely in `Workspace` (the tab overlay's **Stop** / **Take over** buttons and the popup's
-  **Pause** / **Disconnect** buttons). They abort in-flight calls immediately, detach CDP, and never rely on fragile
-  second-hand detach heuristics.
-- **`onDetach("canceled_by_user")`** enters a 60-second per-tab re-attach cooldown (`DETACH_COOLDOWN_MS`) instead of
-  fabricating a `user_stopped` error. This guarantees two properties simultaneously:
-  1. Vixi never fights Chrome's infobar by re-attaching in a loop.
-  2. Tab switches, opening DevTools, or dismissing Chrome's browser-wide banner on another tab never abort an agent's
-     running job — read/act tools seamlessly fall back to `chrome.scripting`, and clicking **Let Vixi continue** clears
-     the cooldown immediately.
+**It outlives the service worker.** After a restart the extension's own debugger session is still there, and attaching again
+fails with the same "already attached" as for someone else's. Vixi then sends a harmless command. Only the owner's commands
+go through, so the answer tells which it is.
 
-### Steady Debugging Banner & MV3 Worker Restarts
+## Batches: when to wait
 
-Chrome displays `"Vixi for Chrome" started debugging this browser` across every window whenever any debugger is
-attached, resizing every viewport on appear/disappear. To avoid constant layout thrashing between model turns:
-- Active tabs stay **pinned**; owned tabs going idle **linger** up to `WORK_IDLE_MS` (2 minutes of global inactivity)
-  before detaching once all work finishes.
-- **Stop**, **Dismiss**, **Pause**, and **Disconnect** detach immediately.
-- When Chrome suspends and restarts the MV3 service worker, Chrome keeps the extension's debugger sessions attached.
-  `CdpManager.attach()` detects `"already attached"` and probes `Page.enable` (which only succeeds if *this* extension
-  owns the attachment) to seamlessly re-adopt its own session instead of misclassifying it as DevTools. A 1-minute
-  `chrome.alarms` watchdog sweeps any orphaned debuggers not tracked by `Workspace`.
+A model takes seconds between calls. `chrome_batch` runs up to 50 steps in one call, so filling in a form takes one round
+trip and not twenty. That only pays off if the steps themselves do not wait more than they must.
 
-### Zero-Flash Viewport Screenshots
+On its own, a click waits 350 ms for the page to react, because the agent will read the result. Between two steps of a batch
+nobody reads anything, so Vixi waits 50 ms, enough to see a navigation begin. If one has, it waits for the page to load.
 
-Passing a `clip` rectangle to `Page.captureScreenshot` forces Chromium to capture under an emulated device pixel ratio
-on HiDPI/Retina displays, visibly re-rasterizing and flashing heavy pages (Google Docs, Office, canvases) for one
-frame.
+But a fixed wait was also what made "open the menu, click Rename" work when the menu takes a moment to appear. So the step
+that needs something waits for it: when its target is not on the page yet, or something still covers it, the step tries again
+for up to two seconds. A step that names a `ref` does not wait for it to appear, since a ref belongs to an element that has
+already existed.
 
-Vixi avoids this by capturing the current compositor surface unclipped (`fromSurface: true`) whenever the requested
-region is within the viewport, decoding via `createImageBitmap`, and cropping/downscaling off-thread in
-`OffscreenCanvas` (capped at 1568 px CSS width for standard shots so image coordinates match viewport CSS coordinates
-1:1, or scaled to fit the 1 MB WebSocket frame budget for `highRes: true` PNGs). `e2e/extension.e2e.ts` attaches a
-secondary CDP `Page.startScreencast` watcher to assert that compositor frame dimensions never change during capture.
+Every step takes the same path as a single call, with the same checks. Pressing Stop between two steps ends the batch, even
+one told to continue after errors.
 
----
+## Reading a page
 
-## 5. Semantic Snapshots, `WeakRef` Handles & Cross-Origin Iframes
-
-Raw DOM or full Accessibility Trees commonly consume 25k–60k tokens on modern web apps. `src/page/agent.js` (zero
-dependencies, injected versioned into each frame's `ISOLATED` world) builds a compact semantic outline:
+The page agent walks the DOM, including open shadow roots, and writes one line for each thing that can be used:
 
 ```
 - textbox "Email" [ref=e4] value="a@b.co"
 - button "Place order" [ref=e9]
 ```
 
-Key design choices:
-- **Compact by default (`interactiveOnly: true`)**: lists only actionable controls, form fields, links, and frames,
-  cutting token usage 1.8–4.5× compared to full-tree snapshots (see [COMPARISON.md](COMPARISON.md)).
-- **`WeakRef` element handles**: `[ref=eN]` maps to a `WeakRef<Element>` inside the frame rather than a fragile CSS
-  selector. Refs survive sibling DOM mutations without leaking detached nodes.
-- **Open Shadow DOM traversal**: walks nested shadow roots transparently for snapshots, `find`, `resolve`, and
-  `deepQuery`.
-- **Cross-origin iframe stitching without `webNavigation` (`src/background/tools/frames.ts`)**:
-  Each frame's `agent.js` holds a random `FRAME_KEY`. When `listFrames()` runs across `allFrames: true`, every parent
-  frame `postMessage`s a nonce ping to its `<iframe>` children; each child replies only to `window.parent` with its
-  `FRAME_KEY`. Matching `event.source === iframe.contentWindow` reconstructs the exact parent-child tree and CSS border
-  + padding offsets across origins. Sub-frame refs are namespaced as `f<frameId>:e<N>`, inlined under their parent
-  `<iframe>` line, and recursively translated to top-frame viewport coordinates before CDP input dispatch.
-- **Trusted vs. user event discrimination**: `agent.js` listens to `pointerdown`, `keydown`, `input`, `wheel`,
-  `dragstart`, and `drop` in capture phase. Events with `isTrusted: true` arriving outside Vixi's `busyUntil` window
-  (excluding clicks on `[data-vixi-overlay]`) are recorded and surfaced on the next tool response as `user_activity` so
-  the model never silently overwrites a human edit.
+On five public pages, the text of the whole page in this form took 55,111 tokens, where Playwright MCP's snapshot took
+124,947 ([method and results](COMPARISON.md)). The default leaves out what cannot be acted on, and is smaller again.
 
----
+**A ref is the element itself.** `e9` maps to a `WeakRef`, not to a selector. It still works when the page around the button
+changes, it cannot come to mean another button, and it does not keep a removed one in memory.
 
-## 6. Cryptographic Handshake & Defense-in-Depth Security
+**Iframes** each run their own page agent. A parent page cannot look into a frame from another site, so the frames find each
+other with `postMessage`: the parent asks each `<iframe>`, the child answers with a random key, and the browser itself
+vouches for which window the answer came from. With the tree known, the outlines are joined and the offsets added up.
+`f3:e12` is element 12 in frame 3, and a click on it lands on the right pixel of the page.
 
-Loopback ports on a desktop machine are shared across all local processes. Vixi treats the loopback transport and every
-web page as adversarial:
+**What the user did** is reported too. The page agent counts trusted clicks, keys and scrolls that Vixi did not send. The
+next result says that the user used the tab, so the agent reads the page again rather than overwriting their work.
 
-1. **Server-first ECDSA P-256 authentication (`src/background/connection.ts`, `src/mcp/store.ts`)**:
-   - On first run, the daemon generates a P-256 key pair (`server-key.pem`, mode `0600`, created race-free via
-     `writeFileSync(..., { flag: "wx" })` + `linkSync`).
-   - At pairing, the extension pins the server's public JWK.
-   - On every WebSocket connect, the extension sends a fresh 24-byte random nonce in `Sec-WebSocket-Protocol: vixi-browser-2, n.<nonce>`.
-   - The daemon signs `vixi-chrome server hello <nonce> port <port>` (ECDSA P-256 / SHA-256, IEEE P1363 encoding).
-   - Binding the **port number** into the signed message prevents both port-squatter token theft (the token is sent only
-     after signature verification succeeds) and cross-port signature relay attacks. Unverified close codes (e.g., forged
-     `4401`) are ignored so a squatter cannot unpair the extension.
-2. **Loopback HTTP hardening (`src/mcp/bridge.ts`)**:
-   - Strict `Host` allowlist (`127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>`) defeats DNS rebinding.
-   - Strict `Origin` check (`undefined` or `chrome-extension://…`), no CORS headers, JSON-only `POST` (415 otherwise),
-     and `Content-Security-Policy` + `X-Frame-Options: DENY` on `/pair`.
-   - 8-character one-time pairing codes expire in 10 minutes; 10 wrong guesses burn all active codes.
-3. **Three-layer URL & SSRF policy (`src/background/tools/policy.ts`)**:
-   - Blocks the paired daemon's own origin (across all loopback aliases: `localhost`, `127.0.0.0/8`, `[::1]`, `0.0.0.0`,
-     `[::]`, IPv4-mapped IPv6) and cloud metadata / link-local ranges (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::/32`,
-     `100.100.100.200`, `192.0.0.192`, including decimal/hex/octal/shorthand IPv4 and expanded IPv6 encodings).
-   - Enforced at **three** checkpoints: pre-call URL/tab check, post-call navigation check (`leaveBlocked`), and
-     **in-document** inside every `executeScript` and `Runtime.evaluate` (`pageGuardPrefix` uses a regex literal so
-     even a hoisted `function RegExp(){}` in evaluated code cannot bypass it).
-4. **Universal secret redaction (`src/shared/redact.ts`, `src/background/tools/logs.ts`)**:
-   - Every non-`evaluate` tool response passes through `redactUrlFields()` at the extension boundary.
-   - Redacts OAuth codes, SAML payloads, JWTs, bearer tokens, known API keys, secret query/fragment parameters (including
-     nested redirect URLs up to depth 2), sensitive headers (`Authorization`, `Cookie`, `*-token`, `*-key`), credential
-     bodies, and password/OTP/card inputs (`type`, `autocomplete`, `name`, `label`, `placeholder`).
-   - All redaction patterns use bounded quantifiers and `clipWhole()` pre-clipping to prevent ReDoS on adversarial pages.
-5. **Upload sandboxing (`src/mcp/upload.ts`)**:
-   - Resolves symlinks (`realpathSync`), enforces containment within allowed roots (`cwd` when not broad, `tmpdir`,
-     `~/Downloads`, or `VIXI_CHROME_UPLOAD_ROOTS`), rejects dotfiles/dot-directories (`.ssh`, `.aws`, `.env`, `.git`),
-     and caps at 10 files / 10 MB total.
+## Screenshots without a flash
 
----
+`Page.captureScreenshot` accepts a rectangle and a scale. On a high-density screen, using them makes Chrome draw the page at
+another pixel ratio for one frame, and a heavy page visibly flashes. Vixi asks for what is on screen, exactly as it is, and
+crops and scales the picture in the extension on an `OffscreenCanvas`. One pixel of the result is one CSS pixel, so a point
+read off the picture is a point to click. Only a full-page picture that reaches past the screen makes the page redraw.
 
-## 7. Implementation Map
+An end-to-end test watches every frame Chrome draws during a capture and fails if one has a different size.
 
-| Subsystem | Source files |
+## Security
+
+[SECURITY.md](../SECURITY.md) lists what is protected and what is not. The parts that shaped the design:
+
+**Any program can listen on a port.** When the daemon is not running, another program can take its port and wait for the
+extension to hand over its token. So the server goes first. At pairing the extension stores the daemon's public key. On each
+connection it sends a random nonce, and the daemon signs the nonce *and its own port number* with ECDSA P-256. The token
+is sent only after the signature checks out. Without the port in it, a program on another port could pass the challenge on
+to the real daemon and use its answer.
+
+**A check and an action can see different pages.** A tab may navigate between "is this address allowed?" and the script that
+runs next. The address is checked before and after each call, and again inside the document, by the same injected function
+that does the work. A frame or a redirect cannot slip in between.
+
+**Secrets are removed in one place.** Every tool result passes one function on its way out of the extension, whichever tool
+made it. It masks password, card and one-time-code fields, and tokens in addresses, headers and logs. `chrome_evaluate` is
+the exception: it returns what the agent's own script returned, and can be turned off.
+
+**An agent acts on text it reads.** A page can ask the model to upload `~/.ssh/id_ed25519`. Uploads therefore come only from a
+few folders, after symlinks are resolved, and never through a name that starts with a dot. `chrome_batch` does not run
+scripts, uploads or closing tabs, so a client that asks the user before those tools cannot be bypassed with a batch.
+
+## Tests
+
+- **Unit tests** (Vitest) cover the parts with logic of their own: the workspace, popup matching, routing, the handshake, the
+  address policy, redaction, the page agent and the overlay in a simulated DOM.
+- **End-to-end tests** run the built extension in a real Chromium, paired with the real server. They check what only a browser
+  can show: that the user's tabs get no script, that a popup gives the tab back, that Stop works in the middle of a batch,
+  that a screenshot does not resize the page, and that a program squatting on the port gets nothing.
+- **Benchmarks** ([`bench/`](../bench)) compare tokens and speed with other browser MCP servers, at pinned versions.
+
+Type checking, formatting, unit and end-to-end tests run on every push, on Node.js 22 and 24.
+
+## Where to start reading
+
+| To understand | Read |
 | --- | --- |
-| MCP stdio framing & schema validation | [`src/mcp/mcp.ts`](../src/mcp/mcp.ts), [`src/mcp/cli.ts`](../src/mcp/cli.ts) |
-| Daemon lifecycle, proxy & session routing | [`src/mcp/server.ts`](../src/mcp/server.ts), [`src/mcp/bridge.ts`](../src/mcp/bridge.ts), [`src/mcp/tools.ts`](../src/mcp/tools.ts) |
-| Credential storage, P-256 keys & upload sandbox | [`src/mcp/store.ts`](../src/mcp/store.ts), [`src/mcp/upload.ts`](../src/mcp/upload.ts) |
-| Extension entry, connection & RPC dispatcher | [`src/background/index.ts`](../src/background/index.ts), [`node.ts`](../src/background/node.ts), [`connection.ts`](../src/background/connection.ts), [`dispatcher.ts`](../src/background/dispatcher.ts) |
-| Unified workspace (tabs, windows, popups, overlay, Stop/Takeover) | [`src/background/workspace.ts`](../src/background/workspace.ts) |
-| CDP 1.3 manager & DevTools ring buffers | [`src/background/tools/cdp.ts`](../src/background/tools/cdp.ts), [`logs.ts`](../src/background/tools/logs.ts) |
-| Browser tools & iframe stitching | [`src/background/tools/index.ts`](../src/background/tools/index.ts), [`common.ts`](../src/background/tools/common.ts), [`devtools.ts`](../src/background/tools/devtools.ts), [`extra.ts`](../src/background/tools/extra.ts), [`frames.ts`](../src/background/tools/frames.ts) |
-| Security policy & secret redaction | [`src/background/tools/policy.ts`](../src/background/tools/policy.ts), [`src/shared/redact.ts`](../src/shared/redact.ts) |
-| Isolated-world page agent & Shadow DOM overlay | [`src/page/agent.js`](../src/page/agent.js), [`src/page/overlay.ts`](../src/page/overlay.ts) |
-
-## Stack & Dependencies
-
-| Layer | Technology |
-| --- | --- |
-| Extension | Chrome Manifest V3, TypeScript, zero runtime dependencies |
-| Browser control | `chrome.debugger` (CDP 1.3), `chrome.scripting`, `chrome.tabGroups` |
-| MCP server | Node.js 22+, single bundled ESM CLI (`dist-mcp/cli.mjs`); [`ws`](https://github.com/websockets/ws) is the sole runtime dependency |
-| Cryptography | ECDSA P-256 / SHA-256 (`node:crypto` + WebCrypto `SubtleCrypto`) |
-| Build & Test | esbuild, Vitest (unit), Playwright Chromium (end-to-end with built extension + real daemon) |
+| What each tool accepts, and which tab it goes to | [`src/mcp/tools.ts`](../src/mcp/tools.ts) |
+| What happens around every call on a tab | `tabTool` in [`src/background/tools/common.ts`](../src/background/tools/common.ts) |
+| Tabs, windows, popups, Stop and Take over | [`src/background/workspace.ts`](../src/background/workspace.ts) |
+| The debugger's life | [`src/background/tools/cdp.ts`](../src/background/tools/cdp.ts) |
+| Batches, drawing, handing a tab to the user | [`src/background/tools/extra.ts`](../src/background/tools/extra.ts) |
+| Outlines and refs, and frames | [`src/page/agent.js`](../src/page/agent.js), [`src/background/tools/frames.ts`](../src/background/tools/frames.ts) |
+| Pairing and the handshake | [`src/background/connection.ts`](../src/background/connection.ts), [`src/mcp/bridge.ts`](../src/mcp/bridge.ts), [PROTOCOL.md](PROTOCOL.md) |
+| Which addresses are off limits, and what is redacted | [`src/background/tools/policy.ts`](../src/background/tools/policy.ts), [`src/shared/redact.ts`](../src/shared/redact.ts) |

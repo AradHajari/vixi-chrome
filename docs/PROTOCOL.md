@@ -81,16 +81,16 @@ When `ok: false`, `result` is `{ error: { code, message } }`:
 | `invalid` | Bad argument, script exception, or oversized payload |
 | `unknown_tool` | Extension does not expose the requested `browser.*` tool |
 | `no_tab` | Target tab does not exist, or no tab was given and this session has no open tab |
-| `no_element` | Stale `ref` or unmatched CSS selector |
-| `covered` | Another element occludes the click/type target (override with `force: true`) |
+| `no_element` | The `ref` is gone, or nothing matches the selector. In a batch, a selector is tried for 2 s first |
+| `covered` | Something is on top of the target (`force: true` acts anyway). In a batch, tried for 2 s first |
 | `dialog_open` | An open `alert`/`confirm`/`prompt` blocks the renderer; handle via `chrome_dialog` |
 | `page_load_failed` / `unreachable` | Chrome error page (DNS failure, refused connection, offline) |
 | `restricted_url` | Browser-protected scheme or Web Store page (`chrome://`, `file://`, etc.) |
 | `blocked_url` | Extension policy refusal (paired daemon origin or cloud metadata / link-local address) |
-| `not_allowed` | Feature disabled in options (`allowEvaluate`) or CDP-only operation while debugger is detached |
+| `not_allowed` | Turned off in the options (page scripts), or it needs the debugger while that is detached; the message says for how long |
 | `paused` | User paused Vixi in the extension toolbar popup |
-| `user_stopped` | User clicked **Stop** on the tab's in-page control bar |
-| `user_took_over` | User clicked **Take over** on the tab's in-page control bar |
+| `user_stopped` | The user pressed **Stop** on the tab. Ends a batch, `continueOnError` or not |
+| `user_took_over` | The user pressed **Take over** on the tab. Ends a batch too |
 | `timeout` / `cancelled` | Per-call deadline elapsed or client sent `notifications/cancelled` |
 | `disconnected` / `offline` | Browser socket closed mid-call or browser is not connected |
 
