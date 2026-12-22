@@ -6,8 +6,8 @@ import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, extname, isAbsolute, join, parse, relative, sep } from "node:path";
 
 export const MAX_FILES = 10;
-/** The extension socket carries the files base64-encoded (4/3 larger) in a 16 MiB frame. */
-export const MAX_TOTAL_BYTES = 10 * 1024 * 1024;
+/** The files travel base64-encoded (4/3 larger) in one message: bridge.ts, MAX_RPC_BODY. */
+export const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 
 const MIME: Record<string, string> = {
   ".png": "image/png",
@@ -88,7 +88,7 @@ export function readUploads(paths: unknown[], roots: string[]): UploadFile[] {
     const rel = roots.map((r) => within(r, real)).find((r) => r !== null);
     if (rel == null)
       throw new Error(
-        `${given} is outside the folders uploads may come from (${roots.join(", ")}). Ask the user to move the file there or to set VIXI_CHROME_UPLOAD_ROOTS.`,
+        `${given} is outside the folders uploads may come from (${roots.join(", ")}). If the user asked for exactly this file, copy it to ${roots[0]} and upload the copy; otherwise ask them.`,
       );
     if (rel.split(sep).some((part) => part.startsWith(".")))
       throw new Error(

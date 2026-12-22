@@ -13,6 +13,7 @@ import { setOwnOrigins } from "./tools/policy";
 import { Workspace } from "./workspace";
 
 const WATCHDOG = "vixi-watchdog";
+const UPDATED = "filesVersion";
 const local = chromeKV(chrome.storage.local);
 const sessionKV = chromeKV(chrome.storage.session);
 const cdp = new CdpManager(typeof chrome.debugger !== "undefined" ? chrome.debugger : undefined);
@@ -144,15 +145,41 @@ const tabsChanged = () => {
 // No tool runs before the paired server's own origin is loaded into policy.
 const ready = ownOriginsReady.then(() => node.init());
 
+const WATCHDOG_MIN = 0.5; // the shortest Chrome allows
 const ensureWatchdog = () =>
   chrome.alarms
     .get(WATCHDOG)
-    .then((a) => (a ? undefined : chrome.alarms.create(WATCHDOG, { periodInMinutes: 1 })))
+    .then((a) =>
+      a?.periodInMinutes === WATCHDOG_MIN
+        ? undefined
+        : chrome.alarms.create(WATCHDOG, { periodInMinutes: WATCHDOG_MIN }),
+    )
     .catch(() => undefined);
 void ensureWatchdog();
 chrome.alarms.onAlarm.addListener((a) => {
-  if (a.name === WATCHDOG) void ready.then(() => node.watchdog()).then(() => workspace.sweep());
+  if (a.name !== WATCHDOG) return;
+  void ready
+    .then(() => node.watchdog())
+    .then(() => workspace.sweep())
+    .then(restartIfUpdated);
 });
+
+/**
+ * An unpacked install is updated by replacing its files, and Chrome goes on running the old ones until the extension
+ * restarts. Once the files have been another version for two rounds (they are not still being copied) and no tab is in use,
+ * it restarts by itself.
+ */
+async function restartIfUpdated(): Promise<void> {
+  const manifest = chrome.runtime.getManifest();
+  if (manifest.update_url) return;
+  const files = await fetch(chrome.runtime.getURL("manifest.json"), { cache: "no-store" })
+    .then((r) => r.json() as Promise<{ version?: unknown }>)
+    .catch(() => null);
+  if (typeof files?.version !== "string" || files.version === manifest.version) return;
+  const seen = await sessionKV.get<string>(UPDATED).catch(() => undefined);
+  await sessionKV.set(UPDATED, files.version);
+  if (seen === files.version && !workspace.inUse) chrome.runtime.reload();
+}
 
 chrome.runtime.onStartup.addListener(() => {
   void ready.then(() => node.watchdog());

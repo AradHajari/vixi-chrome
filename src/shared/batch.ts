@@ -6,6 +6,7 @@ export const BATCH_STEPS: ReadonlySet<string> = new Set([
   "navigate",
   "click",
   "type",
+  "fill",
   "press",
   "hover",
   "select",
@@ -17,6 +18,7 @@ export const BATCH_STEPS: ReadonlySet<string> = new Set([
   "wait",
   "dialog",
   "snapshot",
+  "screenshot",
   "text",
   "find",
 ]);

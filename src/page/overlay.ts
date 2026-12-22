@@ -9,10 +9,9 @@
 // - Styles go through a constructable stylesheet (CSSOM), which strict page CSPs do not block.
 // - Brand: the Vixi symbol (four rounded squares + red eight-point star; white squares on the dark bar), colours
 //   #0B0B10 / #EF4036.
-// - The AI cursor (op "cursor"): a pointer-events:none arrow with a label pill ("Clicking Sign in") that glides to what
-//   Vixi is about to click / double click / right click / hover / drag, ripples on a click, and otherwise RESTS in the bottom-right
-//   corner with a status label ("Reading the page", "Typing", "Scrolling" ...), returning there after each mouse action; it fades
-//   out a few quiet seconds after the last message. It lives in the same closed shadow root, so it never takes a click.
+// - The AI cursor (op "cursor") is a mouse pointer: it glides to what Vixi acts on, says what it does there ("Clicking
+//   Sign in"), and stays until the next action. It goes only where input goes. A step that points nowhere, such as reading
+//   the page or waiting, is said in the bar (op "status") and leaves the cursor alone.
 import {
   CURSOR_STRINGS,
   HANDOFF_STRINGS,
@@ -37,7 +36,8 @@ export interface Area {
 }
 export interface OverlayMsg {
   type: "vixi:overlay";
-  op: "set" | "still" | "hide" | "show" | "interactive" | "remove" | "cursor" | "handoff";
+  op:
+    "set" | "still" | "hide" | "show" | "interactive" | "remove" | "cursor" | "status" | "handoff";
   /** still: someone is looking at the tab, so the bar and the cursor fade out and do not vanish. */
   watched?: boolean;
   /** cursor: target in viewport CSS px (omitted: stay where the cursor is, or the middle of the viewport). */
@@ -45,13 +45,14 @@ export interface OverlayMsg {
   y?: number;
   /** cursor: what Vixi is doing (default "move"). */
   action?: CursorAction;
-  /** cursor: the label as a table key + argument (localised here). */
+  /** cursor: where it was before this page loaded, to go on from there. */
+  from?: { x: number; y: number };
+  /** cursor, status: the words as a table key + argument (localised here). A status without them is over. */
   labelKey?: CursorKey;
   labelArg?: string;
   /** cursor, action "scroll": which way the chevron points. */
   dir?: "up" | "down";
-  /** cursor: the real pointer is moving (a stroke being drawn): follow it at an even pace, no glide or ripple, and go
-   * back to rest only once the updates stop. */
+  /** cursor: the real pointer is moving (a stroke being drawn): follow it at an even pace, no glide or ripple. */
   live?: boolean;
   /** cursor: get there quickly (a step of a batch, where the real click waits for it). */
   brief?: boolean;
@@ -73,37 +74,23 @@ interface Api {
   apply: (m: OverlayMsg) => { ms: number } | Promise<{ edge: Edge | null }> | void;
 }
 
-const VERSION = 2;
-// The AI cursor's behaviour: it RESTS in the bottom-right corner
-// with a status label; a mouse action (click, double click, right click, hover, drag) glides it to the target and, about BACK_MS
-// after the action, back to rest; a few quiet seconds (FADE_MS) after the last message it fades out.
-const REST_INSET = 24; // px from the viewport edge to the arrow's far corner
-const ARROW_REACH = 18; // the arrow's body reaches this far right of / below its tip
-const NARROW = 640; // below this width the bar spans the bottom: rest sits above it
-const BAR_CLEAR = 60;
-const BACK_MS = 600;
+const VERSION = 3;
 const SAME_SPOT_MS = 80;
+const CLICKED_MS = 150; // it stays on what it clicked this long, to be seen there
 const BRIEF_MS = 160;
 const LIVE_STEP_MS = 40; // a live update eases over about the time until the next one
-const LIVE_HOLD_MS = 900; // a live cursor stays on the stroke this long after the last update
-const FADE_MS = 3000;
-const STILL_MS = 4000; // a status that lasts this long says "Still working…"
-const STATUS_GAP = 2800; // the same status repeated within this gap is one long step (the extension repeats it every 1.5 s)
+const LABEL_MS = 1600; // the words go this long after the action they are about
+const APPEAR_PX = 60; // a cursor that was nowhere yet comes in from this close to its target
+const STATUS_GAP_MS = 500; // from one step's status to the next the bar does not go back to its usual words
+const STATUS_MAX_MS = 10_000; // the extension repeats a status while the step lasts; if it no longer does, the step is over
+const STILL_WORKING_MS = 4000;
+const COMPACT_MS = 9000;
 const ORPHAN_CHECK_MS = 2000;
 const STILL_FADE_MS = 90; // the bar and the cursor making way for a screenshot
 const PAINT_MS = 80; // two frames, or this long in a tab that draws none
 const STILL_MAX_MS = 10_000; // they come back by themselves if nobody says that the picture was taken
 const BAR_MAX_WIDTH = 560;
 const BAR_REACH = 72; // the bar's height and distance from the bottom edge, with a margin
-const POINTER = new Set<CursorAction>([
-  "click",
-  "dblclick",
-  "rightclick",
-  "hover",
-  "drag",
-  "type",
-  "scroll",
-]);
 const g = globalThis as unknown as { __vixiOverlay?: Api };
 
 // The pointer silhouette, 24 x 24, tip at (3, 3).
@@ -136,13 +123,16 @@ const CSS = `
 @keyframes vx-fade { from { opacity: 0; } }
 .dock { position: fixed; inset-inline: 0; bottom: 16px; display: flex; justify-content: center; z-index: 2147483647; pointer-events: none;
   font: 500 13px/18px "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif; }
-.bar { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 8px 8px 16px; max-width: min(92vw, ${BAR_MAX_WIDTH}px); white-space: nowrap;
+.bar { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 8px 8px 16px; max-width: min(92vw, ${BAR_MAX_WIDTH}px); white-space: nowrap;
   background: var(--stage-bg);
   color: var(--stage-fg); border-radius: var(--r-full); box-shadow: var(--e-2); }
 [dir=rtl] .bar { padding: 8px 16px 8px 8px; }
 .logo { width: 20px; height: 20px; flex: none; display: block; }
 .text { display: flex; flex-direction: column; min-width: 0; }
 .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+/* What Vixi is doing, under the title. As wide as the title at most, so the bar keeps its size. */
+.doing { width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: 11px; line-height: 14px; color: var(--muted); }
+.doing:empty { display: none; }
 .btns { display: flex; gap: 4px; }
 button { all: unset; box-sizing: border-box; cursor: pointer; pointer-events: auto; display: inline-flex; align-items: center; min-height: var(--h-sm);
   padding: 0 12px; border-radius: var(--r-full); font-weight: 500; background: var(--hover); color: var(--stage-fg);
@@ -153,7 +143,7 @@ button:focus-visible { outline: 2px solid var(--stage-fg); outline-offset: 1px; 
 button.danger { background: var(--danger-soft); color: var(--danger); }
 button.danger:hover, button.danger:focus-visible { background: color-mix(in oklab, var(--danger) 28%, transparent); }
 /* After a few quiet seconds the bar shrinks to the logo; hover or focus brings the words and buttons back. */
-.dock.compact .bar { padding: 12px; gap: 0; pointer-events: auto; }
+.dock.compact .bar { min-height: 44px; padding: 12px; gap: 0; pointer-events: auto; }
 .dock.compact .text, .dock.compact .btns { display: none; }
 .dock.compact:hover .bar, .dock.compact:focus-within .bar { padding: 8px 8px 8px 16px; gap: 12px; }
 [dir=rtl].dock.compact:hover .bar, [dir=rtl].dock.compact:focus-within .bar { padding: 8px 16px 8px 8px; }
@@ -192,8 +182,8 @@ button.danger:hover, button.danger:focus-visible { background: color-mix(in okla
   box-shadow: 0 0 0 1px rgb(255 255 255 / 0.3), 0 6px 18px -4px rgb(0 0 0 / 0.5); }
 .cur[data-h="left"] .cur-tag { left: auto; right: 10px; }
 .cur[data-v="up"] .cur-tag { top: auto; bottom: 14px; }
-/* At rest (bottom-right corner) the words sit to the left of the arrow, level with it. */
-.cur[data-rest] .cur-tag { left: auto; right: 10px; top: -2px; bottom: auto; }
+.cur-tag { transition: opacity 200ms var(--ease-out); }
+.cur.said .cur-tag { opacity: 0; }
 .cur[data-btn="right"] .cur-ripple { border-style: dashed; }
 .cur-text { overflow: hidden; text-overflow: ellipsis; }
 .cur-typing, .cur-dir { display: none; flex: none; }
@@ -288,7 +278,10 @@ function build(): Api {
   text.className = "text";
   const title = document.createElement("span");
   title.className = "title";
-  text.append(title);
+  const doing = document.createElement("span");
+  doing.className = "doing";
+  doing.setAttribute("aria-hidden", "true"); // a screen reader would read out every step
+  text.append(title, doing);
   const btns = document.createElement("div");
   btns.className = "btns";
   bar.append(logo, text, btns);
@@ -343,6 +336,7 @@ function build(): Api {
     orphanCheck = null;
     if (compactTimer) clearTimeout(compactTimer);
     cursor.hide();
+    status.end();
     handoff.hidden = true;
     host.remove();
     mounted = false;
@@ -361,7 +355,10 @@ function build(): Api {
     frame.className = `frame ${state}`;
     dock.classList.remove("off");
     // The user has the tab, or Vixi is waiting: the cursor goes away with the activity.
-    if (state !== "active") cursor.hide();
+    if (state !== "active") {
+      cursor.hide();
+      status.end();
+    }
     btns.textContent = "";
     if (state === "active" || state === "idle") {
       title.textContent = t("using");
@@ -374,13 +371,53 @@ function build(): Api {
       btns.append(button(t("resume"), "handback"), button(t("dismiss"), "dismiss"));
     }
     dock.setAttribute("aria-label", title.textContent);
-    // After a few quiet seconds the bar shrinks to the logo (hover or focus brings it back).
+    open();
+    if (state === "idle") dock.classList.add("compact");
+  };
+
+  /** Shows the bar in full. After a few quiet seconds it shrinks to the logo (hover or focus brings it back). */
+  const open = () => {
     if (compactTimer) clearTimeout(compactTimer);
     dock.classList.remove("compact");
-    if (state === "idle") dock.classList.add("compact");
-    else if (state === "active")
-      compactTimer = setTimeout(() => dock.classList.add("compact"), 9000);
+    if (state === "active")
+      compactTimer = setTimeout(() => dock.classList.add("compact"), COMPACT_MS);
   };
+
+  /** The bar's second line: what Vixi is doing when that points nowhere on the page. */
+  const status = (() => {
+    let key = "";
+    let timers: ReturnType<typeof setTimeout>[] = [];
+    const clear = () => {
+      for (const id of timers) clearTimeout(id);
+      timers = [];
+    };
+    const end = () => {
+      clear();
+      key = "";
+      doing.textContent = "";
+    };
+    const say = (m: OverlayMsg) => {
+      const now = m.labelKey ? `${m.labelKey}|${m.labelArg ?? ""}` : "";
+      if (!now) {
+        clear();
+        key = "";
+        timers.push(setTimeout(end, STATUS_GAP_MS));
+        return;
+      }
+      open();
+      if (now === key) {
+        clearTimeout(timers.shift()); // still the same step: only its end moves
+      } else {
+        clear();
+        key = now;
+        doing.textContent = tc(m.labelKey!, m.labelArg);
+        if (m.labelKey !== "waiting" && m.labelKey !== "stillWorking")
+          timers.push(setTimeout(() => (doing.textContent = tc("stillWorking")), STILL_WORKING_MS));
+      }
+      timers.unshift(setTimeout(end, STATUS_MAX_MS));
+    };
+    return { say, end };
+  })();
 
   let stillTimer: ReturnType<typeof setTimeout> | null = null;
   const parts = [frame, dock, cursor.el, handoff];
@@ -445,7 +482,11 @@ function build(): Api {
           // Not while the user has the tab or Vixi was stopped.
           if (state === "takeover" || state === "stopped") return { ms: 0 };
           mount();
+          open();
           return { ms: cursor.show(m) };
+        case "status":
+          if (state === "active") status.say(m);
+          break;
         case "handoff":
           mount();
           handoffSite.textContent = location.hostname;
@@ -528,14 +569,9 @@ function build(): Api {
     tag.append(dir, text, typing);
     el.append(halo, ripple, arrow, tag);
 
-    let cx = -1; // where the cursor is now (-1: it has not been shown yet)
-    let cy = -1;
-    let fade: ReturnType<typeof setTimeout> | null = null;
-    let later: ReturnType<typeof setTimeout>[] = [];
-    let statusKey = ""; // the status step in progress (its label), and since when: a long one says "Still working…"
-    let statusSince = 0;
-    let statusAt = 0;
-    let statusMsg: OverlayMsg | null = null; // what to say again once an action is done and the cursor is back at rest
+    let at: { x: number; y: number } | null = null; // null: it has not been shown on this page yet
+    let clickedAt = -Infinity;
+    let timers: ReturnType<typeof setTimeout>[] = [];
     const reduced = () => !!globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
     const size = () => ({
@@ -545,18 +581,9 @@ function build(): Api {
     const place = (x: number, y: number, ms: number) => {
       el.style.setProperty("--dur", `${ms}ms`);
       el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-      cx = x;
-      cy = y;
+      at = { x, y };
     };
-    /** The resting spot: the bottom-right corner (clear of the bar on a narrow viewport). */
-    const rest = () => {
-      const { w, h } = size();
-      return {
-        x: Math.max(0, w - REST_INSET - ARROW_REACH),
-        y: Math.max(0, h - REST_INSET - ARROW_REACH - (w < NARROW ? BAR_CLEAR : 0)),
-      };
-    };
-    /** At a target the label goes to the side with room: left of the cursor near the right edge, above it near the bottom. */
+    /** The label goes to the side with room: left of the cursor near the right edge, above it near the bottom. */
     const flip = (x: number, y: number) => {
       const { w: vw, h: vh } = size();
       const w = tag.offsetWidth;
@@ -566,18 +593,15 @@ function build(): Api {
     };
     const wait = (fn: () => void, ms: number) => {
       if (ms <= 0) fn();
-      else later.push(setTimeout(fn, ms));
+      else timers.push(setTimeout(fn, ms));
     };
-    const glideMs = (x: number, y: number) => {
-      const dist = cx < 0 ? 0 : Math.hypot(x - cx, y - cy);
-      return reduced() || dist < 2 ? 0 : Math.round(clamp(260 + dist * 0.35, 260, 450));
-    };
-    const glide = (x: number, y: number, brief?: boolean) => {
-      const ms = Math.min(glideMs(x, y), brief ? BRIEF_MS : Infinity);
-      place(x, y, ms);
-      return ms;
+    const glideMs = (to: { x: number; y: number }, brief?: boolean) => {
+      const dist = at ? Math.hypot(to.x - at.x, to.y - at.y) : 0;
+      if (reduced() || dist < 2) return 0;
+      return brief ? BRIEF_MS : Math.round(clamp(260 + dist * 0.35, 260, 450));
     };
     const click = () => {
+      clickedAt = performance.now();
       el.classList.remove("click");
       void el.offsetWidth; // restart the ripple
       el.classList.add("click");
@@ -589,117 +613,70 @@ function build(): Api {
       return raw.trim().slice(0, 120);
     };
     const clear = () => {
-      if (fade) clearTimeout(fade);
-      fade = null;
-      for (const id of later) clearTimeout(id);
-      later = [];
+      for (const id of timers) clearTimeout(id);
+      timers = [];
     };
     const hide = () => {
       clear();
-      statusKey = "";
-      statusMsg = null;
+      clickedAt = -Infinity;
       el.classList.remove("on", "click", "live");
     };
     const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
-    /** Sits at rest in the corner with `m`'s words (a status), or "Working…" when nothing was said yet. */
-    const settle = (m: OverlayMsg | null, ms: number) => {
-      const r = rest();
-      el.classList.remove("live");
-      el.setAttribute("data-rest", "");
-      el.setAttribute(
-        "data-action",
-        m?.action === "type" || m?.action === "scroll" ? m.action : "move",
-      );
-      if (m?.dir) el.setAttribute("data-dir", m.dir);
-      else el.removeAttribute("data-dir");
-      text.textContent = m ? label(m) : tc("working");
-      place(r.x, r.y, ms);
-    };
     const show = (m: OverlayMsg): number => {
       const { w: vw, h: vh } = size();
       const action: CursorAction = m.action ?? "move";
-      // An action on something glides to it. One on the page as a whole (reading, waiting, a key press) rests in the corner.
-      const pointer = (POINTER.has(action) || action === "move") && finite(m.x) && finite(m.y);
-      clear();
-      el.classList.remove("click");
+      const inside = (p: { x: number; y: number }) => ({
+        x: clamp(p.x, 0, Math.max(0, vw - 2)),
+        y: clamp(p.y, 0, Math.max(0, vh - 2)),
+      });
       const appearing = !el.classList.contains("on");
+      const before = at ?? (m.from && inside(m.from));
+      // An action on the page as a whole (scrolling it, opening another) happens where the cursor is.
+      const to =
+        finite(m.x) && finite(m.y)
+          ? inside({ x: m.x, y: m.y })
+          : (before ?? { x: Math.round(vw / 2), y: Math.round(vh / 2) });
+      clear();
+      const stay = clickedAt + CLICKED_MS - performance.now();
+      const away = glideMs(to, m.brief);
+      if (stay > 0 && away && !m.live && !appearing) {
+        wait(() => show(m), stay);
+        return stay + away;
+      }
+      el.classList.remove("click", "said");
       if (appearing) {
-        // First appearance (or back after fading out): at rest in the corner, then it glides from there.
-        const r = rest();
-        el.setAttribute("data-rest", "");
-        place(r.x, r.y, 0);
+        const start = m.live
+          ? to
+          : (before ?? inside({ x: to.x + APPEAR_PX, y: to.y + APPEAR_PX }));
+        place(start.x, start.y, 0);
         void el.offsetWidth;
         el.classList.add("on");
       }
-      if (!pointer) {
-        const now = Date.now();
-        const key = `${m.labelKey ?? ""}|${m.labelArg ?? ""}`;
-        if (key !== statusKey || now - statusAt > STATUS_GAP) {
-          statusKey = key;
-          statusSince = now;
-        }
-        statusAt = now;
-        statusMsg = m;
-        const longRun = m.labelKey !== "waiting" && m.labelKey !== "stillWorking";
-        const say = (still: boolean) => {
-          settle(still ? { ...m, labelKey: "stillWorking", labelArg: undefined } : m, 0);
-        };
-        const r = rest();
-        const ms = glideMs(r.x, r.y);
-        settle(m, ms);
-        if (longRun && now - statusSince >= STILL_MS) say(true);
-        else if (longRun) wait(() => say(true), STILL_MS - (now - statusSince));
-        fade = setTimeout(hide, ms + FADE_MS);
-        return ms;
-      }
-      const x = clamp(m.x!, 0, Math.max(0, vw - 2));
-      const y = clamp(m.y!, 0, Math.max(0, vh - 2));
-      el.removeAttribute("data-rest");
       el.classList.toggle("live", m.live === true && !reduced());
-      text.textContent = label(m);
+      const words = label(m);
+      text.textContent = words;
       el.setAttribute("data-action", action);
       if (m.dir) el.setAttribute("data-dir", m.dir);
       else el.removeAttribute("data-dir");
       el.setAttribute("data-btn", action === "rightclick" ? "right" : "left");
-      if (m.live) {
-        // A live pointer that was not showing appears where the pointer is (a 40 ms dash from the corner reads as a glitch).
-        place(x, y, reduced() || appearing ? 0 : LIVE_STEP_MS);
-        flip(x, y);
-        wait(() => {
-          el.classList.remove("live");
-          const r = rest();
-          const ms = glideMs(r.x, r.y);
-          settle(statusMsg, ms);
-          fade = setTimeout(hide, ms + FADE_MS);
-        }, LIVE_HOLD_MS);
-        return 0;
-      }
-      let total = glide(x, y, m.brief);
-      flip(x, y);
+      let ms = m.live ? 0 : glideMs(to, m.brief);
+      place(to.x, to.y, m.live && !appearing && !reduced() ? LIVE_STEP_MS : ms);
+      flip(to.x, to.y);
       if (action === "click" || action === "dblclick" || action === "rightclick") {
-        wait(click, total);
+        wait(click, ms);
         // Already there (the same button clicked again): a moment between clicks, or the ripples run into one.
-        if (total === 0 && !reduced()) total = SAME_SPOT_MS;
+        if (ms === 0 && !reduced()) ms = SAME_SPOT_MS;
+        if (action === "dblclick") wait(click, ms + (reduced() ? 0 : 170));
       }
-      if (action === "dblclick") wait(click, total + (reduced() ? 0 : 170));
-      // Then back to rest in the corner (with the status it had before, or "Working…"), and fade a few quiet seconds later.
-      const back =
-        total + (reduced() ? 0 : BACK_MS) + (action === "dblclick" && !reduced() ? 170 : 0);
-      wait(() => {
-        const r = rest();
-        const ms = glideMs(r.x, r.y);
-        el.classList.remove("click");
-        settle(statusMsg, ms);
-        fade = setTimeout(hide, ms + FADE_MS);
-      }, back);
-      return total;
+      const quiet = () => {
+        el.classList.remove("click", "live");
+        el.classList.add("said");
+        el.setAttribute("data-action", "move");
+      };
+      if (words) wait(quiet, ms + LABEL_MS);
+      else quiet();
+      return ms;
     };
-    window.addEventListener("resize", () => {
-      if (el.hasAttribute("data-rest") && el.classList.contains("on")) {
-        const r = rest();
-        place(r.x, r.y, 0);
-      }
-    });
     return { el, show, hide };
   }
 }
@@ -710,7 +687,7 @@ if (!g.__vixiOverlay || g.__vixiOverlay.version !== VERSION) {
   const api: Api = {
     version: VERSION,
     apply(m) {
-      if (!built && (m.op === "remove" || m.op === "show" || m.op === "still")) return;
+      if (!built && /^(remove|show|still)$/.test(m.op)) return;
       built ??= build();
       return built.apply(m);
     },

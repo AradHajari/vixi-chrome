@@ -13,8 +13,11 @@ export interface ToolContext {
   callId: string;
   tool: string;
   signal: AbortSignal;
-  /** Set for a step of browser.batch. `more`: another step follows, so waiting for the page to settle is its job. */
-  batch?: { more: boolean };
+  /**
+   * Set for a step of browser.batch. `more`: another step follows, which waits for what it needs. `since`: a step has acted
+   * since the page was last read, and this is the newest request the page had made before that (settle.ts).
+   */
+  batch?: { more: boolean; since?: number };
 }
 
 export type ToolArgs = Record<string, unknown>;

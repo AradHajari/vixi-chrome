@@ -8,7 +8,7 @@ import type { Dispatcher } from "./dispatcher";
 
 export const HEARTBEAT_MS = 20_000;
 export const MAX_MSGS_PER_S = 40;
-export const MAX_FRAME_BYTES = 1_000_000; // bytes on the wire, so UTF-8, not string length
+export const MAX_FRAME_BYTES = 8_000_000; // bytes on the wire, so UTF-8, not string length; the server takes twice that
 /** Close code we report when the socket went quiet (no pong for two beats): a half-open connection. */
 export const CLOSE_NO_PONG = 4900;
 
@@ -429,7 +429,7 @@ function shrink(frame: Json): string | null {
   t.result = {
     error: {
       code: "invalid",
-      message: "the result is larger than 1 MB; ask for less (max_chars) or a smaller screenshot",
+      message: "the result is larger than 8 MB; ask for less (max_chars) or a smaller screenshot",
     },
   };
   return JSON.stringify(copy);

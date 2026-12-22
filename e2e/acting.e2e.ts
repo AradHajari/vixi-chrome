@@ -1,0 +1,319 @@
+// What an agent relies on when it acts: the cursor is where the action is, the right element is found and waited for, and
+// the answer says what became of it.
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Page } from "playwright";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { type Result, startSite, startVixi, textOf, until } from "./harness";
+
+let vixi: Awaited<ReturnType<typeof startVixi>>;
+let site: Awaited<ReturnType<typeof startSite>>;
+let page: Page;
+let tab = "";
+const json = (r: Result) => JSON.parse(textOf(r)) as Record<string, unknown>;
+const act = async (args: Record<string, unknown>) => json(await vixi.ok("chrome_act", args));
+const refusal = async (args: Record<string, unknown>) => {
+  const r = await vixi.call("chrome_act", args);
+  expect(r.isError, textOf(r)).toBe(true);
+  return textOf(r);
+};
+const said = () => page.locator("#out").textContent();
+
+beforeAll(async () => {
+  site = await startSite();
+  vixi = await startVixi();
+});
+afterAll(async () => {
+  await vixi?.close();
+  await site?.close();
+});
+beforeEach(async () => {
+  const url = `${site.origin}/order`;
+  if (!page) {
+    tab = String(json(await vixi.ok("chrome_open", { url, foreground: true })).tab);
+    page = vixi.ctx.pages().find((p) => p.url() === url)!;
+  } else await vixi.ok("chrome_navigate", { url });
+});
+
+/** Has the page note, at every real event, whether Vixi's cursor is on the element that gets it, and what it says. */
+async function watchCursor() {
+  const cdp = await vixi.ctx.newCDPSession(page);
+  type Node = {
+    backendNodeId: number;
+    attributes?: string[];
+    children?: Node[];
+    shadowRoots?: Node[];
+  };
+  // The overlay's shadow root is closed: only the debugger sees into it.
+  const { root } = (await cdp.send("DOM.getDocument", { depth: -1, pierce: true })) as unknown as {
+    root: Node;
+  };
+  const find = (n: Node): number => {
+    const cls = n.attributes?.[n.attributes.indexOf("class") + 1] ?? "";
+    if (/^cur( |$)/.test(cls)) return n.backendNodeId;
+    for (const c of [...(n.children ?? []), ...(n.shadowRoots ?? [])]) {
+      const id = find(c);
+      if (id) return id;
+    }
+    return 0;
+  };
+  const { object } = await cdp.send("DOM.resolveNode", { backendNodeId: find(root) });
+  await cdp.send("Runtime.callFunctionOn", {
+    objectId: object.objectId,
+    functionDeclaration: `function () {
+      window.landed = [];
+      const note = (e) => {
+        if (!e.isTrusted) return;
+        const m = new DOMMatrix(getComputedStyle(this).transform);
+        const r = e.target.getBoundingClientRect();
+        const on = m.e >= r.left - 1 && m.e <= r.right + 1 && m.f >= r.top - 1 && m.f <= r.bottom + 1;
+        const shown = Number(getComputedStyle(this).opacity) > 0.9;
+        landed.push([e.type, e.target.id || e.target.tagName, on && shown, this.querySelector(".cur-text").textContent]);
+      };
+      for (const type of ["click", "beforeinput"]) addEventListener(type, note, true);
+    }`,
+  });
+  await cdp.detach();
+}
+const landed = () => page.evaluate(() => (window as unknown as { landed: unknown[] }).landed);
+
+describe("the cursor", () => {
+  it("is on what is clicked and typed into at that moment, and says so", async () => {
+    await act({ kind: "click", selector: "#customer" });
+    await watchCursor();
+    await act({ kind: "type", name: "Code", text: "A" });
+    await vixi.ok("chrome_screenshot"); // looking and waiting do not send it away
+    await vixi.ok("chrome_batch", {
+      steps: [
+        { tool: "click", args: { name: "Fragile" } },
+        { tool: "wait", args: { ms: 700 } },
+        { tool: "type", args: { selector: "#customer", text: "B" } },
+        { tool: "click", args: { name: "Edit", near: "Contoso" } },
+      ],
+    });
+    expect(await landed()).toEqual([
+      ["beforeinput", "code", true, "Typing in Code"],
+      ["click", "fragile", true, "Clicking Fragile"],
+      ["beforeinput", "customer", true, "Typing in Customer"],
+      ["click", "BUTTON", true, "Clicking Edit"],
+    ]);
+  });
+});
+
+describe("finding the element", () => {
+  it("by the words on it, and by what is next to it when several have them", async () => {
+    const several = await refusal({ kind: "click", name: "Edit" });
+    expect(several).toMatch(/^ambiguous: /);
+    expect(several.match(/\be\d+\b/g)!.length).toBeGreaterThanOrEqual(2); // to pick from, without another snapshot
+    await act({ kind: "click", name: "Edit", near: "Contoso" });
+    expect(await said()).toBe("editing Contoso");
+    const none = await refusal({ kind: "click", name: "Delete everything" });
+    expect(none).toMatch(/^no_element: /);
+  });
+
+  it("waits for what covers, disables or brings it, in one call as in a batch", async () => {
+    await page.evaluate("cover(900)");
+    await act({ kind: "click", name: "Edit", near: "Northwind" });
+    expect(await said()).toBe("editing Northwind");
+    // The button goes on a moment after there is a customer.
+    const saved = await vixi.ok("chrome_batch", {
+      steps: [
+        { tool: "type", args: { name: "Customer", text: "Ada" } },
+        { tool: "click", args: { name: "Save order" } },
+      ],
+    });
+    expect(json(saved).ok).toBe(true);
+  });
+
+  it("says what is in the way when that does not go", async () => {
+    expect(await refusal({ kind: "click", name: "Save order" })).toMatch(/^disabled: /);
+    await page.evaluate("cover()");
+    expect(await refusal({ kind: "click", selector: "#customer" })).toMatch(
+      /^covered: covered by div#loading/,
+    );
+  });
+});
+
+describe("filling in a form", () => {
+  it("sets every kind of field by its label", async () => {
+    const fields = [
+      { name: "Customer", value: "Ada" },
+      { name: "Due date", value: "2030-05-06" },
+      { name: "Country", value: "Canada" },
+      { name: "Carrier", value: "Sea" },
+      { name: "City", value: "Montreal" },
+      { name: "Size", value: "Large" },
+      { name: "Fragile", value: "true" },
+    ];
+    expect(await act({ kind: "fill", fields })).toMatchObject({ filled: 7 });
+    expect(
+      await page.evaluate(() => {
+        const at = (id: string) => document.getElementById(id) as HTMLInputElement;
+        return [
+          ...["customer", "due", "country"].map((id) => at(id).value),
+          at("carrier").textContent!.trim(),
+          at("city").dataset.picked,
+          at("large").checked,
+          at("fragile").checked,
+        ];
+      }),
+    ).toEqual(["Ada", "2030-05-06", "ca", "Sea", "Montreal", true, true]);
+  });
+
+  it("goes on after a field it cannot fill, and says which one and why", async () => {
+    const error = await refusal({
+      kind: "fill",
+      fields: [
+        { name: "Colour", value: "red" },
+        { name: "Customer", value: "Ada" },
+        { name: "Code", value: "ABCDEF" },
+      ],
+    });
+    expect(error).toMatch(/not filled: "Colour": .*Filled: Customer, Code/);
+    // What a field made of the text is news.
+    const code = await act({ kind: "fill", fields: [{ name: "Code", value: "ABCDEF" }] });
+    expect(code.notes).toEqual({ Code: 'holds "ABCD"' });
+  });
+});
+
+describe("what an action answers", () => {
+  it("whether a checkbox or radio changed, also one that is hidden behind its label", async () => {
+    expect(await act({ kind: "click", selector: "#large" })).toMatchObject({ checked: true });
+    expect(await page.locator("#large").isChecked()).toBe(true);
+    expect(await act({ kind: "click", name: "Fragile" })).toMatchObject({ checked: true });
+    expect(await act({ kind: "click", name: "Fragile" })).toMatchObject({ checked: false });
+    await page.evaluate(() => {
+      document.getElementById("fragile")!.onclick = () => false;
+    });
+    expect(await act({ kind: "click", name: "Fragile" })).toMatchObject({
+      checked: false,
+      note: "the click did not change it",
+    });
+  });
+
+  it("what the field holds, when that is not what was typed", async () => {
+    const r = await act({ kind: "type", name: "Code", text: "ABCDEF" });
+    expect(r).toMatchObject({ value: "ABCD", note: expect.stringContaining("not hold exactly") });
+    expect(await act({ kind: "type", name: "Code", text: "AB" })).toEqual({ typed: true });
+  });
+
+  it("the request the site refused, and the message that came up, without being asked", async () => {
+    await act({ kind: "type", name: "Customer", text: "Ada" });
+    expect(await act({ kind: "click", name: "Save order" })).toMatchObject({
+      failed_requests: ["POST /refuse 422"],
+      appeared: [expect.stringContaining("Customer is on hold")],
+    });
+  });
+});
+
+describe("a script", () => {
+  const evaluate = (expression: string) => vixi.call("chrome_evaluate", { expression });
+
+  it("that clicks is not taken for the user, and one that fails still says what the user did", async () => {
+    await vixi.ok("chrome_snapshot");
+    const label = `document.querySelector("label:has(#fragile)")`;
+    expect(textOf(await evaluate(`${label}.click(); 1`))).not.toContain("user_activity");
+    expect(textOf(await vixi.ok("chrome_snapshot"))).not.toContain("user_activity");
+    await new Promise((r) => setTimeout(r, 700)); // Vixi's own input is over
+    await page.locator("#customer").click();
+    const failed = await evaluate("null.x");
+    expect(failed.isError).toBe(true);
+    expect(textOf(failed)).toContain("The user used this tab since your last call");
+  });
+});
+
+describe("a picture", () => {
+  /** Whether each of some points of a picture, in shares of its size, is red. */
+  const redAt = (r: Result, points: [number, number][]) => {
+    const { data, mimeType } = r.content.find((c) => c.type === "image")!;
+    return page.evaluate(
+      async ([src, at]) => {
+        const img = new Image();
+        img.src = src;
+        await img.decode();
+        const c = document.createElement("canvas");
+        c.width = img.width;
+        c.height = img.height;
+        const g = c.getContext("2d")!;
+        g.drawImage(img, 0, 0);
+        return at.map(([x, y]) => {
+          const [r, gr] = g.getImageData(x * img.width, y * img.height, 1, 1).data;
+          return r! > 200 && gr! < 60;
+        });
+      },
+      [`data:${mimeType};base64,${data}`, points] as const,
+    );
+  };
+
+  it("of a whole page has what sticks to its top there, once, and leaves the page as it was", async () => {
+    await page.evaluate(() => scrollTo(0, 900));
+    const shot = await vixi.ok("chrome_screenshot", { fullPage: true });
+    const y = (px: number) => px / 2600;
+    expect(
+      await redAt(
+        shot,
+        [y(25), y(925)].map((v) => [0.5, v]),
+      ),
+    ).toEqual([true, false]);
+    expect(await page.evaluate(() => scrollY)).toBe(900);
+  });
+
+  it("can be smaller, and a step of a batch", async () => {
+    const width = (r: Result) => (JSON.parse(textOf(r)) as { width: number }).width;
+    const [full, half] = [
+      await vixi.ok("chrome_screenshot"),
+      await vixi.ok("chrome_screenshot", { scale: 0.5 }),
+    ].map(width);
+    expect(half! / full!).toBeCloseTo(0.5, 1);
+    const batch = await vixi.ok("chrome_batch", {
+      steps: [
+        { tool: "click", args: { name: "Edit", near: "Contoso" } },
+        { tool: "screenshot", args: { scale: 0.5 } },
+      ],
+    });
+    expect(batch.content.map((c) => c.type)).toEqual(["text", "image"]);
+    expect(textOf(batch)).not.toContain("base64");
+    expect(textOf(batch).length).toBeLessThan(500);
+  });
+});
+
+it("two calls sent together run in the order they were sent", async () => {
+  await page.evaluate(() => setTimeout(() => (document.title = "Later"), 500));
+  const [, title] = await Promise.all([
+    vixi.ok("chrome_wait", { ms: 700 }),
+    vixi.ok("chrome_evaluate", { expression: "document.title" }),
+  ]);
+  expect(json(title!).value).toBe("Later");
+});
+
+it("restarts by itself on new files once no tab is in use, and is connected again", async () => {
+  // As in every install from a folder: without Developer mode Chrome would switch the extension off as it restarts.
+  const settings = await vixi.ctx.newPage();
+  await settings.goto("chrome://extensions");
+  await settings.evaluate(() =>
+    (
+      chrome as unknown as {
+        developerPrivate: { updateProfileConfiguration(o: { inDeveloperMode: boolean }): unknown };
+      }
+    ).developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }),
+  );
+  await settings.close();
+
+  const file = join(vixi.dist, "manifest.json");
+  const manifest = JSON.parse(readFileSync(file, "utf8")) as { version: string };
+  writeFileSync(file, JSON.stringify({ ...manifest, version: "99.0.0" }));
+  const running = () => vixi.ctx.serviceWorkers()[0];
+  const version = () => running()?.evaluate(() => chrome.runtime.getManifest().version);
+  const round = async () => {
+    await running()?.evaluate(() =>
+      chrome.alarms.create("vixi-watchdog", { when: Date.now() + 10 }),
+    );
+    await new Promise((r) => setTimeout(r, 400));
+  };
+  for (let i = 0; i < 3; i++) await round();
+  expect(await version()).toBe(manifest.version); // a tab is in use
+  await vixi.ok("chrome_close", { tab });
+  await round();
+  await until(async () => (await version()?.catch(() => "")) === "99.0.0");
+  await until(async () => vixi.srv.bridge.devices().some((d) => d.online));
+});

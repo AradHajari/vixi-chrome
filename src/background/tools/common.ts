@@ -1,13 +1,14 @@
-// Helpers shared by the browser.* tool groups (index.ts, devtools.ts, extra.ts).
+// Helpers shared by the browser.* tools: real input, the debugger with its fallback, and what every tool in a tab goes through.
 import { redactUrl } from "../../shared/redact";
 import { type ToolArgs, type ToolContext, ToolError } from "../dispatcher";
 import type { Area } from "../../page/overlay";
 import type { Workspace } from "../workspace";
 import { CdpDialogOpen, type CdpManager, CdpUnavailable } from "./cdp";
-import { look, LOOK_LABEL, stillWorking } from "./cursor";
+import { showStatus } from "./cursor";
 import { charKey, heldKeys, parseKey } from "./keymap";
 import { PAGE_LOAD_FAILED_RE, agentCall, pageLoadFailed } from "./page";
 import { blockReason, blockedError } from "./policy";
+import { settled } from "./settle";
 import { assertAllowedTab, assertScriptable, tabUrl } from "./tabs";
 
 export const MAX_SCREENSHOT_B64 = 700_000;
@@ -48,6 +49,16 @@ export async function withCdp<T>(
     if (/Cannot access|Cannot attach|chrome-extension:\/\//i.test(msg))
       throw new ToolError("restricted_url", msg);
     if (/No tab with given id/i.test(msg)) throw new ToolError("no_tab", msg);
+    throw e;
+  }
+}
+
+/** Runs `p`; a page dialog that opens meanwhile (the action itself caused it) is not a failure of the action. */
+export async function allowDialog<T>(p: Promise<T>): Promise<T | undefined> {
+  try {
+    return await p;
+  } catch (e) {
+    if (e instanceof CdpDialogOpen) return undefined;
     throw e;
   }
 }
@@ -106,10 +117,6 @@ export function needsDebugger(cdp: CdpManager, tabId: number, tool: string): nev
     `${tool} needs Chrome's debugger on this tab, and ${s ? `it was just detached (Chrome's debugging bar was dismissed, or another debugger has the tab). It can be used again in ${s} s` : "it is not available"}`,
   );
 }
-
-/** How long to wait for what an action sets off. Between batch steps only a moment: the next step waits for its own target. */
-export const settleFor = (s: Scope, ms: number) => (s.ctx.batch?.more ? STEP_SETTLE_MS : ms);
-const STEP_SETTLE_MS = 50;
 
 /**
  * Runs `act` with the modifier keys held down. The keys are really pressed: some editors watch the Shift key itself and
@@ -249,15 +256,6 @@ export function capJson(value: unknown): { value: unknown; truncated?: boolean }
   return { value: json.slice(0, MAX_EVAL_BYTES), truncated: true };
 }
 
-export function assertNotCovered(covered: unknown, force: unknown): void {
-  if (typeof covered === "string" && covered && force !== true) {
-    throw new ToolError(
-      "covered",
-      `covered by ${covered}: close or scroll past it first (or, if the page re-rendered, take a new snapshot: the ref may be stale), or pass force: true to act anyway`,
-    );
-  }
-}
-
 export function aborted(signal: AbortSignal): Promise<never> {
   return new Promise((_, reject) => {
     if (signal.aborted) reject(signal.reason);
@@ -274,6 +272,8 @@ export interface Scope {
   signal: AbortSignal;
   ctx: ToolContext;
   d: ToolDeps;
+  /** The newest request the page had made when the call began: what comes after is the action's doing. */
+  since: number;
 }
 
 export interface TabToolOpts {
@@ -281,15 +281,26 @@ export interface TabToolOpts {
   restricted?: boolean;
   /** Does not count as using the tab: no indicator, no debugger. */
   noAttach?: boolean;
-  /** Leaves out `user_activity`. */
+  /** Leaves out what else happened in the tab. */
   noActivity?: boolean;
   /** May run while an alert / confirm / prompt is open. */
   dialogOk?: boolean;
   /** browser.close: a tab Vixi opened may be closed even when it ended up on a blocked address. */
   closeOwn?: boolean;
-  /** Shows no status label at the cursor. */
+  /** Shows nothing in the bar. */
   quiet?: boolean;
 }
+
+/** The tools that show the model the page. */
+export const READS: ReadonlySet<string> = new Set(
+  ["snapshot", "text", "screenshot", "find", "dom"].map((name) => `browser.${name}`),
+);
+/** The tools that may change the page: their answer says what came of it. */
+export const ACTS: ReadonlySet<string> = new Set(
+  ["navigate", "click", "type", "press", "select", "form_input", "fill", "hover", "drag"]
+    .concat("mouse", "draw", "upload", "dialog", "evaluate")
+    .map((name) => `browser.${name}`),
+);
 
 export const dialogError = (dlg: { type: string; message: string }) =>
   new ToolError(
@@ -319,43 +330,82 @@ export function tabTool(
     const link = d.workspace.link(t.id, ctx.signal, {
       abortOnClose: !o.closeOwn && name !== "browser.handoff",
     });
-    let endLook: (() => void) | undefined;
+    let endStatus: (() => void) | undefined;
+    const since = d.cdp.hasLog(t.id) ? d.cdp.log(t.id).lastSeq : 0;
     try {
       if (o.noAttach) await d.workspace.assertAllowed(t.id);
       else await d.workspace.enter(t.id);
       if (link.signal.aborted) throw link.signal.reason; // Stop, while the tab was being taken
 
-      const lookKey = LOOK_LABEL[name];
-      const quiet =
-        o.quiet ||
-        (name === "browser.dom" && args.mode === "box") ||
-        name === "browser.draw" ||
-        o.noAttach;
-      if (!quiet) endLook = lookKey ? look(d, t.id, lookKey) : stillWorking(d, t.id);
-      const res = await Promise.race([
-        fn(args, { t, signal: link.signal, ctx, d }),
-        aborted(link.signal),
-      ]);
+      if (!o.quiet && !o.noAttach) endStatus = showStatus(d, t.id, name);
+      const s: Scope = { t, signal: link.signal, ctx, d, since };
+      const run = async () => {
+        if (ctx.batch?.since != null && READS.has(name)) await settled(s, ctx.batch.since);
+        return fn(args, s);
+      };
+      const res = await Promise.race([run(), aborted(link.signal)]);
       if (!o.closeOwn) {
         const now = await chrome.tabs.get(t.id).catch(() => null);
         if (now) assertAllowedTab(now);
       }
-      return o.noActivity ? res : await decorate(d, t.id, res);
+      if (o.noActivity) return res;
+      // A batch says at its end which requests failed: a step does not wait for the answers.
+      const effects = ACTS.has(name) && !ctx.batch ? requestsSince(d, t.id, since) : {};
+      return await decorate(d, t.id, res, ACTS.has(name), effects);
     } catch (e) {
       if (e instanceof CdpDialogOpen) throw dialogError(e.dialog);
+      if (e instanceof ToolError && !o.noActivity && !link.signal.aborted) {
+        const user = await activityOf(d, t.id);
+        if (user?.changed)
+          e.message += ` (The user used this tab since your last call: ${Object.keys(user.kinds).join(", ")}. Take a new snapshot.)`;
+      }
       throw e;
     } finally {
-      endLook?.();
+      endStatus?.();
       link.done();
       d.workspace.leave(t.id);
     }
   };
 }
 
-/** Adds `dialog_open` and `user_activity` to an object result. */
-export async function decorate(d: ToolDeps, tabId: number, res: unknown): Promise<unknown> {
+/** What the page asked its server since request number `since`, as far as it went wrong or is not answered yet. */
+export function requestsSince(d: ToolDeps, tabId: number, since: number): Record<string, unknown> {
+  if (!d.cdp.hasLog(tabId)) return {};
+  const log = d.cdp.log(tabId);
+  const failed = log.failures(since);
+  const waiting = log.waitingFor(since).slice(0, 2);
+  return {
+    ...(failed.length ? { failed_requests: failed } : {}),
+    ...(waiting.length ? { still_loading: waiting } : {}),
+  };
+}
+
+interface PageActivity {
+  changed: boolean;
+  count: number;
+  kinds: Record<string, number>;
+  last_target: string;
+  age_ms: number | null;
+  /** Dialogs and messages that came up since the last call. */
+  appeared: string[];
+}
+
+/** null: a dialog is open, the page is between documents, or it cannot be read. */
+async function activityOf(d: ToolDeps, tabId: number): Promise<PageActivity | null> {
+  if (d.cdp.hasLog(tabId) && d.cdp.log(tabId).dialog) return null;
+  return agentCall<PageActivity>(tabId, "activity", { reset: true }).catch(() => null);
+}
+
+/** Adds to an object result what else happened in the tab: a dialog, what the user did and, after an action, what came up. */
+export async function decorate(
+  d: ToolDeps,
+  tabId: number,
+  res: unknown,
+  acted: boolean,
+  effects: Record<string, unknown> = {},
+): Promise<unknown> {
   if (!res || typeof res !== "object" || Array.isArray(res)) return res;
-  const out = res as Record<string, unknown>;
+  const out = Object.assign(res as Record<string, unknown>, effects);
   const dlg = d.cdp.hasLog(tabId) ? d.cdp.log(tabId).dialog : null;
   if (dlg) {
     out.dialog_open = {
@@ -367,27 +417,16 @@ export async function decorate(d: ToolDeps, tabId: number, res: unknown): Promis
     return out;
   }
   if (out.tab_closed) return out;
-  try {
-    const a = await agentCall<{
-      changed: boolean;
-      count: number;
-      kinds: Record<string, number>;
-      last_target: string;
-      age_ms: number | null;
-      url: string;
-      title: string;
-    }>(tabId, "activity", { reset: true });
-    if (a.changed) {
-      out.user_activity = {
-        events: a.count,
-        kinds: a.kinds,
-        last_target: a.last_target,
-        seconds_ago: a.age_ms != null ? Math.round(a.age_ms / 1000) : null,
-        note: "The user used this tab since your last call (typing, clicking or scrolling). Their changes are in the page now: re-read it (chrome_snapshot) before relying on earlier refs or values, and do not undo what they did.",
-      };
-    }
-  } catch {
-    /* page between documents, or restricted */
+  const a = await activityOf(d, tabId);
+  if (acted && a?.appeared.length) out.appeared = a.appeared;
+  if (a?.changed) {
+    out.user_activity = {
+      events: a.count,
+      kinds: a.kinds,
+      last_target: a.last_target,
+      seconds_ago: a.age_ms != null ? Math.round(a.age_ms / 1000) : null,
+      note: "The user used this tab since your last call (typing, clicking or scrolling). Their changes are in the page now: re-read it (chrome_snapshot) before relying on earlier refs or values, and do not undo what they did.",
+    };
   }
   return out;
 }

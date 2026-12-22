@@ -33,6 +33,8 @@ export const SLOW_MS = 3000;
 export async function startSite() {
   const site = createHttpServer((req, res) => {
     const name = (req.url ?? "/").split("?")[0]!.replace(/^\/+/, "") || "form";
+    // A server that says no, after a moment.
+    if (name === "refuse") return void setTimeout(() => res.writeHead(422).end("{}"), 300);
     if (!/^[a-z-]+$/.test(name)) return void res.writeHead(404).end("not found");
     try {
       const body = readFileSync(join(fixtures, `${name}.html`));
@@ -106,6 +108,7 @@ export async function startVixi() {
     srv,
     ctx,
     worker,
+    dist,
     call,
     ok,
     async close() {

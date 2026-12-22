@@ -281,12 +281,14 @@ describe("vixi-chrome MCP bridge", () => {
         { tool: "drag", args: { ref: "e1", to: { ref: "e2" } } },
         { tool: "snapshot", args: {} },
         { tool: "find", args: { query: "Sign in" } },
+        { tool: "fill", args: { fields: [{ name: "Tags", values: ["A", "B"] }] } },
       ],
     });
     expect(ext.invokes[1]!.args.steps).toEqual([
       { tool: "browser.drag", args: { from: { ref: "e1" }, to: { ref: "e2" } } },
       { tool: "browser.snapshot", args: { interactiveOnly: true } },
       { tool: "browser.find", args: { text: "Sign in" } },
+      { tool: "browser.fill", args: { fields: [{ name: "Tags", value: ["A", "B"] }] } },
     ]);
 
     const listed = (await srv.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" }))!.result as {

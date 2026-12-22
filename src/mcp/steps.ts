@@ -2,6 +2,8 @@
 // those are just named, in order. Left out is what goes without saying, and what the step's own arguments already said.
 import { isDeepStrictEqual } from "node:util";
 
+import type { Content } from "./mcp";
+
 type Args = Record<string, unknown>;
 
 const DONE = new Set([
@@ -20,15 +22,22 @@ const DONE = new Set([
 const obvious = (key: string, value: unknown) =>
   key === "waited_ms" || key === "buttons" || (key === "mode" && value === "pointer");
 
-/** `steps` as they were sent to the extension; `results` as it answered them. */
-export function briefSteps(steps: readonly Args[], results: readonly Args[]): unknown[] {
+/** `steps` as they were sent to the extension; `results` as it answered them. Pictures are for `images`, in order. */
+export function briefSteps(
+  steps: readonly Args[],
+  results: readonly Args[],
+  images: Content[] = [],
+): unknown[] {
   return results.map((r, i) => {
     const name = String(r.tool).replace(/^browser\./, "");
     if (r.ok !== true) return { [name]: { error: r.error } };
     if (!r.result || typeof r.result !== "object" || Array.isArray(r.result))
       return r.result == null ? name : { [name]: r.result };
     const asked = (steps[i]?.args ?? {}) as Args;
-    const news = Object.entries(r.result).filter(
+    const { data, mime, ...said } = r.result as Args;
+    if (typeof data === "string" && typeof mime === "string")
+      images.push({ type: "image", data, mimeType: mime });
+    const news = Object.entries(said).filter(
       ([key, value]) =>
         !(value === true && DONE.has(key)) &&
         !obvious(key, value) &&

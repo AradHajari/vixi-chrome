@@ -10,6 +10,15 @@ export const MAX_CONSOLE = 500;
 export const MAX_REQUESTS = 500;
 export const MAX_TEXT = 2000;
 
+/** The kinds of request a page makes to do what it was asked, and not to look right or be measured. */
+const WORK = new Set(["Document", "XHR", "Fetch", "Script"]);
+/** Still open after this long, a request may never end (a long poll, a stream): the page is not waiting for it. */
+const LONG_MS = 3000;
+/** One that did end within this time was only slow. */
+const SLOW_MS = 15_000;
+/** Cancelled by the page, or kept from leaving the browser by an ad blocker: not a failure of the site. */
+const NO_FAILURE = /^canceled|ERR_ABORTED|ERR_BLOCKED_BY_/;
+
 export interface ConsoleEntry {
   id: number;
   at: number;
@@ -46,6 +55,17 @@ export interface RequestRecord {
   finished: boolean;
   startedMs: number;
 }
+
+const parse = (url: string): URL | null => {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
+};
+const failed = (r: RequestRecord) => !!r.failed || (r.status ?? 0) >= 400;
+const outcome = (r: RequestRecord) =>
+  r.failed ?? (r.status != null ? String(r.status) : r.finished ? "done" : "pending");
 
 export interface DialogInfo {
   type: string;
@@ -149,6 +169,14 @@ export class TabLog {
   /** Requests started and not yet finished (network-idle detection). */
   inflight = new Set<string>();
   lastNetAt = 0;
+  /** When the page last got an answer it was waiting for. */
+  lastAnswerAt = 0;
+  /** When the document was there and its scripts had run; 0 until then, and from the moment another one loads. */
+  domReadyAt = 0;
+  private mainFrame = "";
+  /** What does not end, by method and address. */
+  private endless = new Set<string>();
+  private host = "";
   attachedAt = 0;
   private dialogWatchers = new Set<() => void>();
 
@@ -274,22 +302,16 @@ export class TabLog {
         break;
       }
       case "Network.loadingFinished": {
-        const rec = this.requests.get(String(p.requestId));
-        this.inflight.delete(String(p.requestId));
-        this.lastNetAt = this.now();
+        const rec = this.ended(String(p.requestId));
         if (!rec) break;
-        rec.finished = true;
         rec.size = typeof p.encodedDataLength === "number" ? p.encodedDataLength : rec.size;
         if (typeof p.timestamp === "number")
           rec.durationMs = Math.max(0, Math.round(p.timestamp * 1000 - rec.startedMs));
         break;
       }
       case "Network.loadingFailed": {
-        const rec = this.requests.get(String(p.requestId));
-        this.inflight.delete(String(p.requestId));
-        this.lastNetAt = this.now();
+        const rec = this.ended(String(p.requestId));
         if (!rec) break;
-        rec.finished = true;
         rec.failed = p.canceled
           ? `canceled (${String(p.errorText ?? "")})`.trim()
           : String(p.errorText ?? "failed");
@@ -314,7 +336,13 @@ export class TabLog {
         break;
       case "Page.frameNavigated":
         // A new top-level document: the request list starts over (the console keeps its history across reloads).
-        if (!recOf(p.frame).parentId) this.onNavigated();
+        if (!recOf(p.frame).parentId) this.onNavigated(recOf(p.frame));
+        break;
+      case "Page.frameStartedLoading":
+        if (!this.mainFrame || p.frameId === this.mainFrame) this.domReadyAt = 0;
+        break;
+      case "Page.domContentEventFired":
+        this.domReadyAt = this.now();
         break;
       default:
     }
@@ -326,10 +354,61 @@ export class TabLog {
       : s.slice(0, 2000);
   }
 
-  private onNavigated() {
-    this.requests.clear();
-    this.order = [];
-    this.inflight.clear();
+  private onNavigated(frame: Record<string, unknown>) {
+    const own = String(frame.loaderId); // the request for the document itself, which came first
+    this.order = this.order.filter((id) => id === own);
+    for (const id of this.requests.keys()) if (id !== own) this.requests.delete(id);
+    for (const id of this.inflight) if (id !== own) this.inflight.delete(id);
+    this.domReadyAt = 0;
+    this.mainFrame = String(frame.id ?? "");
+    this.host = parse(String(frame.url))?.host ?? "";
+  }
+
+  private ended(id: string): RequestRecord | undefined {
+    const now = this.now();
+    this.inflight.delete(id);
+    this.lastNetAt = now;
+    const rec = this.requests.get(id);
+    if (!rec) return undefined;
+    rec.finished = true;
+    if (WORK.has(rec.type)) this.lastAnswerAt = now;
+    if (now - rec.at < SLOW_MS) this.endless.delete(this.address(rec));
+    return rec;
+  }
+
+  /** "POST /api/orders", with the host when it is not the page's own. */
+  private address(r: RequestRecord): string {
+    const url = parse(r.url);
+    const where = url && this.host === url.host ? url.pathname : r.url.split(/[?#]/)[0]!;
+    return `${r.method} ${where.slice(0, 160)}`;
+  }
+
+  /** The number of the newest request: what `waitingFor` and `failures` count from. */
+  get lastSeq(): number {
+    return this.reqSeq;
+  }
+
+  /** The requests after number `seq` that the page is still waiting for. */
+  waitingFor(seq = 0): string[] {
+    const out: string[] = [];
+    for (const id of this.inflight) {
+      const r = this.requests.get(id);
+      if (!r || r.seq <= seq || !WORK.has(r.type) || r.mime === "text/event-stream") continue;
+      const what = this.address(r);
+      if (this.now() - r.at > LONG_MS) this.endless.add(what);
+      else if (!this.endless.has(what)) out.push(what);
+    }
+    return out;
+  }
+
+  /** The requests after number `seq` that the site refused or that never reached it, as "POST /api/orders 422". */
+  failures(seq: number): string[] {
+    const out = new Set<string>();
+    for (const r of this.requests.values()) {
+      if (r.seq <= seq || !failed(r) || r.type === "Script" || !WORK.has(r.type)) continue;
+      if (!NO_FAILURE.test(r.failed ?? "")) out.add(`${this.address(r)} ${outcome(r)}`);
+    }
+    return [...out].slice(0, 3);
   }
 
   /** Calls `cb` whenever a dialog opens on this tab; returns the unsubscribe function. */
@@ -363,50 +442,64 @@ export class TabLog {
     };
   }
 
+  /**
+   * The requests as lines, "12 POST https://… 422 Fetch 340 ms 1.2 kB", with those that say the same in one. CORS
+   * preflights are left out unless asked for by method.
+   */
   networkQuery(
     o: {
       urlContains?: string;
+      method?: string;
       failedOnly?: boolean;
       since?: number;
       limit?: number;
     } = {},
   ) {
-    const rows: RequestRecord[] = [];
+    const method = o.method?.toUpperCase();
+    const lines = new Map<string, { last: RequestRecord; times: number }>();
+    let total = 0;
     for (const id of this.order) {
       const r = this.requests.get(id);
       if (!r) continue;
       if (o.since != null && r.seq <= o.since) continue;
       if (o.urlContains && !r.url.toLowerCase().includes(o.urlContains.toLowerCase())) continue;
-      if (o.failedOnly && !(r.failed || (r.status ?? 0) >= 400)) continue;
-      rows.push(r);
+      if (method ? r.method !== method : r.method === "OPTIONS") continue;
+      if (o.failedOnly && !failed(r)) continue;
+      total++;
+      const same = `${r.method} ${r.url} ${outcome(r)}`;
+      const times = (lines.get(same)?.times ?? 0) + 1;
+      lines.delete(same); // the newest goes last
+      lines.set(same, { last: r, times });
     }
     const limit = Math.max(1, Math.min(o.limit ?? 50, 300));
-    const shown = rows.slice(-limit);
+    const shown = [...lines.values()].slice(-limit);
     return {
-      requests: shown.map((r) => ({
-        id: r.id,
-        seq: r.seq,
-        method: r.method,
-        url: redactUrl(r.url),
-        status: r.status ?? null,
-        type: r.type,
-        mime: r.mime,
-        size: r.size,
-        duration_ms: r.durationMs,
-        from_cache: r.fromCache || undefined,
-        failed: r.failed,
-        blocked: r.blocked,
-        pending: !r.finished || undefined,
-      })),
-      total: rows.length,
-      last_seq: rows.at(-1)?.seq ?? this.reqSeq,
-      truncated: rows.length > shown.length,
+      requests: shown.map(({ last: r, times }) =>
+        [
+          r.seq,
+          r.method,
+          redactUrl(r.url),
+          outcome(r),
+          r.type,
+          r.durationMs != null ? `${r.durationMs} ms` : "",
+          r.size ? `${(r.size / 1000).toFixed(1)} kB` : "",
+          r.fromCache ? "cached" : "",
+          r.blocked ? `blocked: ${r.blocked}` : "",
+          times > 1 ? `×${times}` : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      ),
+      total,
+      last_seq: this.reqSeq,
+      truncated: lines.size > shown.length,
       inflight: this.inflight.size,
     };
   }
 
+  /** By its number in the list, or Chrome's own id. */
   request(id: string): RequestRecord | undefined {
-    return this.requests.get(id);
+    return this.requests.get(id) ?? [...this.requests.values()].find((r) => String(r.seq) === id);
   }
 }
 

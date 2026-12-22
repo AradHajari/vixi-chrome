@@ -15,6 +15,8 @@ const AUTH_TIMEOUT_MS = 10_000;
 export const CLOSE_UNAUTHORIZED = 4401;
 export const CLOSE_REPLACED = 4409;
 export const MAX_TIMEOUT_S = 960;
+/** A call from another process of the same user, with the files of an upload in it (upload.ts). */
+const MAX_RPC_BODY = 80 * 1024 * 1024;
 const GRACE_MS = 5_000;
 
 export interface Tab {
@@ -376,7 +378,7 @@ export class Bridge {
       return json(401, { ok: false, error: "unauthorized" });
     let body: { name?: unknown; arguments?: unknown; sessionId?: unknown };
     try {
-      body = JSON.parse(await readBody(req, 64 * 1024 * 1024)) as typeof body;
+      body = JSON.parse(await readBody(req, MAX_RPC_BODY)) as typeof body;
     } catch {
       return json(400, { ok: false, error: "invalid body" });
     }

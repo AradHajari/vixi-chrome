@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MAX_FRAME_BYTES } from "../src/background/connection";
-import { cdpScreenshot } from "../src/background/tools";
+import { cdpScreenshot } from "../src/background/tools/screenshot";
 
 describe("cdpScreenshot", () => {
   it("scales a high-res PNG down until it fits one frame to the server, keeping PNG", async () => {

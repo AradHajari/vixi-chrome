@@ -18,6 +18,11 @@ export const GROUP_TITLE = "Vixi";
 export const GROUP_COLOR = "red" as const;
 export const IDLE_MS = 15_000;
 export const RELEASE_MS = 90_000;
+/**
+ * A tab not used for this long leaves the group. Chrome saves a group that is still there when its window closes, and every
+ * one of them would stay in the user's bookmarks bar.
+ */
+export const UNGROUP_MS = 30 * 60_000;
 export const STOP_MS = 120_000;
 export const TAKEOVER_MS = 15 * 60_000;
 export const OVERLAY_FILE = "page/overlay.js";
@@ -36,6 +41,8 @@ export interface TabRecord {
   lastCall: number;
   /** Expiry timestamp (ms) for "stopped" or "takeover". */
   until?: number;
+  /** It has left the group (UNGROUP_MS). The next call puts it back. */
+  loose?: boolean;
 }
 
 interface PersistedWorkspace {
@@ -121,6 +128,8 @@ export class Workspace {
   private isLoaded = false;
   /** The selected tab of each window, to go back to when a page Vixi drives opens a tab on its own. */
   private selectedTab = new Map<number, number>();
+  /** Where the agent's cursor is in each tab: on the next page that loads it goes on from there. */
+  private cursorAt = new Map<number, { x: number; y: number }>();
 
   constructor(
     private kv: KV,
@@ -507,12 +516,19 @@ export class Workspace {
     await this.cdp.detachAll();
   }
 
-  /** Once a minute: does what the timers of a service worker that was stopped meanwhile would have done. */
+  /** Vixi is using a tab, or the user has just stopped it or taken over. */
+  get inUse(): boolean {
+    return [...this.recs.values()].some((r) => r.attached);
+  }
+
+  /** Twice a minute: does what the timers of a service worker that was stopped meanwhile would have done. */
   async sweep(): Promise<void> {
     await this.load();
     await this.cdp.sweep();
     const t = this.now();
     for (const rec of [...this.recs.values()]) {
+      if (!rec.attached && rec.owned && !rec.loose && t - rec.lastCall >= UNGROUP_MS)
+        await this.ungroup(rec);
       if (!rec.attached || this.isBusy(rec.tabId)) continue;
       const limit =
         rec.state === "stopped" ? STOP_MS : rec.state === "takeover" ? TAKEOVER_MS : RELEASE_MS;
@@ -551,6 +567,7 @@ export class Workspace {
     this.abortCalls(tabId, new ToolError("no_tab", `tab ${tabId} was closed`), true);
     await this.load();
     this.clearTimers(tabId);
+    this.cursorAt.delete(tabId);
     const had = this.recs.delete(tabId);
     const wasCurrent = this.currentTabId === tabId;
     if (wasCurrent) this.currentTabId = null;
@@ -714,8 +731,9 @@ export class Workspace {
   private ensureRecord(tabId: number, owned: boolean): Promise<TabRecord> {
     const existing = this.recs.get(tabId);
     if (existing) {
-      if (owned && !existing.owned) {
+      if ((owned && !existing.owned) || existing.loose) {
         existing.owned = true;
+        existing.loose = undefined;
         void chrome.tabs
           .get(tabId)
           .then((t) => this.groupOwnedTab(t))
@@ -789,6 +807,18 @@ export class Workspace {
     }
   }
 
+  private async ungroup(rec: TabRecord): Promise<void> {
+    rec.loose = true;
+    try {
+      const { groupId } = await chrome.tabs.get(rec.tabId);
+      const ours = groupId >= 0 && (await chrome.tabGroups.get(groupId)).title === GROUP_TITLE;
+      if (ours) await chrome.tabs.ungroup(rec.tabId);
+    } catch {
+      /* no groups here, or the tab was closed */
+    }
+    await this.persist();
+  }
+
   async focusTab(tabId: number): Promise<void> {
     try {
       const t = await chrome.tabs.get(tabId);
@@ -829,14 +859,25 @@ export class Workspace {
 
   /** Shows the agent's cursor; resolves with how long its glide takes (0: nothing to wait for). */
   async cursor(tabId: number, m: Omit<OverlayMsg, "type" | "op">): Promise<number> {
-    const rec = this.recs.get(tabId);
-    if (!rec?.attached || rec.state !== "active") return 0;
+    if (this.stateOf(tabId) !== "active") return 0;
+    const from = this.cursorAt.get(tabId);
+    if (m.x != null && m.y != null) this.cursorAt.set(tabId, { x: m.x, y: m.y });
     const r = (await this.sendOverlay(
       tabId,
-      { type: "vixi:overlay", op: "cursor", ...m },
+      { type: "vixi:overlay", op: "cursor", ...m, ...(from && !m.live ? { from } : {}) },
       { inject: true },
     )) as { ms?: unknown } | undefined;
     return typeof r?.ms === "number" && r.ms > 0 ? r.ms : 0;
+  }
+
+  /** Says in the bar what the agent is doing when that points nowhere on the page; without `labelKey` that is over. */
+  async status(tabId: number, labelKey?: OverlayMsg["labelKey"]): Promise<void> {
+    if (this.stateOf(tabId) !== "active") return;
+    await this.sendOverlay(
+      tabId,
+      { type: "vixi:overlay", op: "status", ...(labelKey ? { labelKey } : {}) },
+      { inject: !!labelKey },
+    );
   }
 
   async handoff(tabId: number, open: boolean, message?: string): Promise<void> {

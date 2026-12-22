@@ -59,11 +59,14 @@ export interface NodeDeps {
   now?: () => number;
   heartbeatMs?: number;
   random?: () => number;
-  /** First reconnect pause (doubles up to 30 s); 1 s by default. */
+  /** First reconnect pause (doubles up to MAX_BACKOFF_MS); 1 s by default. */
   minBackoffMs?: number;
   connectTimeoutMs?: number;
   probeMs?: number;
 }
+
+/** An agent that starts waits 20 s for the browser (mcp/server.ts): the next attempt has to come within that. */
+const MAX_BACKOFF_MS = 15_000;
 
 /** Paused comes before the connection's state: pausing lets go of the agent's tabs, connected or not (index.ts, setBadge). */
 function badgeOf(s: Status): Badge {
@@ -188,7 +191,7 @@ export class BrowserNode {
     }
   }
 
-  /** Called by the 1-minute chrome.alarms watchdog (and on worker start-up). */
+  /** Called by the chrome.alarms watchdog (and on worker start-up). */
   async watchdog(): Promise<void> {
     await this.settings();
     if (this.paired && !this.replaced && !this.conn?.isOpen && this.now() >= this.nextAttemptAt) {
@@ -446,8 +449,8 @@ export class BrowserNode {
 
   private scheduleRetry() {
     const rnd = this.d.random ?? Math.random;
-    const delay = Math.min(this.backoffMs, 30_000) * (0.8 + 0.4 * rnd());
-    this.backoffMs = Math.min(this.backoffMs * 2, 30_000);
+    const delay = this.backoffMs * (0.8 + 0.4 * rnd());
+    this.backoffMs = Math.min(this.backoffMs * 2, MAX_BACKOFF_MS);
     this.nextAttemptAt = this.now() + delay;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = setTimeout(() => {

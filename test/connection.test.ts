@@ -155,8 +155,8 @@ describe("Connection", () => {
   it("measures frames in UTF-8 bytes, not UTF-16 units", () => {
     expect(tooBig("a".repeat(MAX_FRAME_BYTES))).toBe(false);
     expect(tooBig("é".repeat(MAX_FRAME_BYTES / 2 + 1))).toBe(true); // 2 bytes each, half the units
-    expect(tooBig("字".repeat(400_000))).toBe(true); // 1.2 MB on the wire, 400 k units
-    expect(tooBig("字".repeat(300_000))).toBe(false);
+    expect(tooBig("字".repeat(MAX_FRAME_BYTES / 3 + 1))).toBe(true); // 3 bytes each
+    expect(tooBig("字".repeat(MAX_FRAME_BYTES / 3 - 1))).toBe(false);
   });
 
   it("rate-limits outgoing frames", async () => {

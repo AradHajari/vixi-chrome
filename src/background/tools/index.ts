@@ -2,286 +2,46 @@
 // (page agent, every frame) and chrome.debugger (trusted input, screenshots, evaluate, DevTools logs) with fallbacks
 // when the debugger cannot be used.
 //
-// This file: the core tools (tabs, open, close, navigate, snapshot, text, click, type, press, select, scroll,
-// screenshot, evaluate, wait). devtools.ts adds hover / dom / find / console / network / dialog / drag / upload,
-// extra.ts adds batch, draw, mouse and handoff. Every tool that targets a tab goes through `tabTool` (common.ts):
-// Workspace enforces policy and user controls (Stop / Take over) and shows the indicator without stealing focus.
+// This file: tabs, open, close, navigate, snapshot, text, scroll, evaluate and wait. act.ts has what acts on an element
+// (click, type, press, select, hover, form_input, fill), screenshot.ts the pictures, devtools.ts dom / find / console /
+// network / dialog / drag / upload, extra.ts batch, draw, mouse and handoff. Every tool that works in a tab goes through
+// `tabTool` (common.ts): the workspace enforces policy and the user's controls (Stop / Take over) and shows the indicator
+// without stealing focus.
 import { redactUrl, redactUrlFields } from "../../shared/redact";
 import { type ToolArgs, ToolError, type ToolFn } from "../dispatcher";
-import { MAX_FRAME_BYTES } from "../connection";
-import { GROUP_TITLE, type PopupWatcher } from "../workspace";
-import { CdpDialogOpen, type CdpManager } from "./cdp";
+import { GROUP_TITLE } from "../workspace";
+import { actTools } from "./act";
 import {
-  type Scope,
   type ToolDeps,
-  MAX_SCREENSHOT_B64,
-  assertNotCovered,
+  allowDialog,
   capJson,
   closeTab,
-  cdpClick,
-  cdpPress,
-  cdpType,
   cdpWheel,
-  keySequence,
+  decorate,
   leaveBlocked,
+  requestsSince,
   needsDebugger,
   num,
   isIllegalReturn,
   scriptPlan,
-  settleFor,
   str,
   tabInfo,
   tabTool,
-  trusted,
   withCdp,
-  withKeysHeld,
 } from "./common";
-import { jpegSizeB64, pngSizeB64 } from "./jpeg";
-import { modMask, parseKey } from "./keymap";
 import { agentCall, agentCallAll, frameOf } from "./page";
-import {
-  focusedFrame,
-  frameUnder,
-  snapshotWithFrames,
-  textWithFrames,
-  toTopCoords,
-} from "./frames";
-import { aim, type Resolved } from "./cursor";
+import { frameUnder, snapshotWithFrames, textWithFrames } from "./frames";
+import { type Target, aim } from "./cursor";
 import { devtoolsTools } from "./devtools";
 import { extraTools } from "./extra";
 import { normalizeUrl } from "./url";
-import { type Edge, takeOutEdge } from "../../shared/edge";
 import { PAGE_GUARD_ERROR, assertAllowedUrl, blockedError, pageGuardPrefix } from "./policy";
-import {
-  groupList,
-  isRestrictedUrl,
-  navigateAndWait,
-  settle,
-  showsErrorPage,
-  sleep,
-  tabUrl,
-} from "./tabs";
+import { screenshotTools } from "./screenshot";
+import { isUsable, settled } from "./settle";
+import { groupList, isRestrictedUrl, navigateAndWait, showsErrorPage, sleep, tabUrl } from "./tabs";
 
 export { MAX_EVAL_BYTES, MAX_SCREENSHOT_B64 } from "./common";
 export type { ToolDeps } from "./common";
-
-interface LayoutMetrics {
-  cssVisualViewport?: {
-    pageX: number;
-    pageY: number;
-    clientWidth: number;
-    clientHeight: number;
-    scale?: number;
-  };
-  visualViewport?: { clientWidth: number };
-  cssContentSize?: { width: number; height: number };
-  contentSize?: { width: number; height: number };
-}
-
-/** The viewport, or the whole document with `fullPage`. */
-export async function cdpScreenshot(
-  cdp: CdpManager,
-  tabId: number,
-  o: {
-    fullPage: boolean;
-    maxWidth?: number;
-    viewport?: { w: number; h: number };
-    out?: { scale: number };
-    highRes?: boolean;
-    /** The indicator, seen from here: the red edge that is in the picture, and how to take the rest off the screen and back. */
-    indicator?: { edge: Edge | null; clear: () => Promise<void>; restore: () => void };
-  },
-  signal: AbortSignal,
-) {
-  const m = await cdp.send<LayoutMetrics>(tabId, "Page.getLayoutMetrics");
-  const vv = m.cssVisualViewport ?? { pageX: 0, pageY: 0, clientWidth: 1280, clientHeight: 800 };
-  const content = m.cssContentSize ??
-    m.contentSize ?? { width: vv.clientWidth, height: vv.clientHeight };
-  const ratio =
-    m.visualViewport && vv.clientWidth ? m.visualViewport.clientWidth / vv.clientWidth : undefined;
-  const dpr = Math.max(1, ratio ?? 1);
-  const clip = o.fullPage
-    ? {
-        x: 0,
-        y: 0,
-        width: Math.ceil(Math.max(content.width, vv.clientWidth)),
-        height: Math.ceil(Math.min(Math.max(content.height, vv.clientHeight), 16_384)),
-      }
-    : { x: vv.pageX, y: vv.pageY, width: vv.clientWidth, height: vv.clientHeight };
-  // Images come out in CSS pixels (so x,y read off the image work for browser.click), smaller when needed.
-  // `scale` is per device pixel: the picture is clip.width * scale * dpr pixels wide. highRes keeps the screen's own pixels.
-  let scale = o.highRes ? 1 : 1 / dpr;
-  const area = clip.width * clip.height;
-  if (!o.highRes && area > 4_000_000) scale *= Math.sqrt(4_000_000 / area);
-  if (!o.highRes && o.maxWidth && clip.width * scale * dpr > o.maxWidth)
-    scale = o.maxWidth / (clip.width * dpr);
-  // A high-res PNG keeps full detail while it fits in one frame to the server; past that it is scaled down, not refused.
-  const limit = o.highRes ? HIGH_RES_B64 : MAX_SCREENSHOT_B64;
-  let quality = 75;
-  if (o.viewport) {
-    o.viewport.w = Math.round(vv.clientWidth);
-    o.viewport.h = Math.round(vv.clientHeight);
-  }
-  const beyond =
-    clip.x < vv.pageX ||
-    clip.y < vv.pageY ||
-    clip.x + clip.width > vv.pageX + vv.clientWidth + 0.5 ||
-    clip.y + clip.height > vv.pageY + vv.clientHeight + 0.5;
-  // A clip makes Chrome capture under an emulated pixel ratio: on a Retina screen the page re-renders at 1x and back
-  // around every capture, and heavy pages visibly flash. What is on screen is captured as it is and cropped here.
-  if (
-    !beyond &&
-    typeof OffscreenCanvas !== "undefined" &&
-    typeof createImageBitmap !== "undefined"
-  ) {
-    const type = o.highRes ? "image/png" : "image/jpeg";
-    const take = async () => {
-      const raw = await cdp.send<{ data: string }>(tabId, "Page.captureScreenshot", {
-        format: o.highRes ? "png" : "jpeg",
-        ...(!o.highRes ? { quality: 92 } : {}),
-        fromSurface: true,
-      });
-      o.indicator?.restore(); // now, and not after the picture has been worked on
-      return createImageBitmap(await (await fetch(`data:${type};base64,${raw.data}`)).blob());
-    };
-    let shot: ImageBitmap | OffscreenCanvas = await take();
-    try {
-      // Captured pixels per CSS pixel. The picture's width says it only without a scrollbar, which is in the picture too.
-      const k = ratio ? ratio * (vv.scale ?? 1) : shot.width / Math.max(1, vv.clientWidth);
-      if (o.indicator?.edge) {
-        const all = new OffscreenCanvas(shot.width, shot.height);
-        const g = all.getContext("2d", { willReadFrequently: true })!;
-        g.drawImage(shot, 0, 0);
-        shot.close();
-        shot = all;
-        if (!takeOutEdge(g, o.indicator.edge, k)) {
-          await o.indicator.clear();
-          shot = await take();
-        }
-      }
-      const crop = {
-        x: (clip.x - vv.pageX) * k,
-        y: (clip.y - vv.pageY) * k,
-        w: Math.min(shot.width, clip.width * k),
-        h: Math.min(shot.height, clip.height * k),
-      };
-      let data = "";
-      for (let i = 0; i < 6; i++) {
-        if (signal.aborted) throw signal.reason;
-        const c = new OffscreenCanvas(
-          Math.max(1, Math.round(clip.width * scale * dpr)),
-          Math.max(1, Math.round(clip.height * scale * dpr)),
-        );
-        const g = c.getContext("2d")!;
-        g.imageSmoothingQuality = "high";
-        g.drawImage(shot, crop.x, crop.y, crop.w, crop.h, 0, 0, c.width, c.height);
-        data = await blobToB64(
-          await c.convertToBlob(o.highRes ? { type } : { type, quality: quality / 100 }),
-        );
-        if (data.length <= limit) break;
-        scale *= Math.sqrt(limit / data.length) * 0.9;
-        if (!o.highRes) quality = Math.max(35, quality - 8);
-      }
-      if (data.length > limit)
-        throw new ToolError("invalid", "the screenshot is too large even after downscaling");
-      if (o.out) o.out.scale = Math.round(scale * dpr * 100) / 100;
-      return data;
-    } finally {
-      if ("close" in shot) shot.close();
-    }
-  }
-  let data = "";
-  for (let i = 0; i < 6; i++) {
-    if (signal.aborted) throw signal.reason;
-    const r = await cdp.send<{ data: string }>(tabId, "Page.captureScreenshot", {
-      format: o.highRes ? "png" : "jpeg",
-      ...(!o.highRes ? { quality } : {}),
-      clip: { ...clip, scale },
-      // Capturing beyond the viewport makes Chrome resize the page while it captures (visible on the user's screen, and a
-      // heavy page redraws): only when the picture really reaches past what is on screen.
-      captureBeyondViewport: beyond,
-      fromSurface: true,
-    });
-    data = r.data;
-    if (data.length <= limit) break;
-    scale *= Math.sqrt(limit / data.length) * 0.9;
-    if (!o.highRes) quality = Math.max(35, quality - 8);
-  }
-  if (data.length > limit)
-    throw new ToolError("invalid", "the screenshot is too large even after downscaling");
-  if (o.out) o.out.scale = Math.round(scale * dpr * 100) / 100;
-  return data;
-}
-
-const HIGH_RES_B64 = MAX_FRAME_BYTES - 64_000;
-const MAX_SHOT_WIDTH = 1568;
-
-async function blobToB64(blob: Blob): Promise<string> {
-  const buf = new Uint8Array(await blob.arrayBuffer());
-  let bin = "";
-  for (let j = 0; j < buf.length; j += 0x8000)
-    bin += String.fromCharCode(...buf.subarray(j, j + 0x8000));
-  return btoa(bin);
-}
-
-/** Fallback without the debugger: only the visible tab of a window can be captured. */
-async function visibleTabScreenshot(
-  t: chrome.tabs.Tab,
-  highRes: boolean,
-  out: { scale: number },
-): Promise<string> {
-  if (!t.active)
-    throw new ToolError(
-      "invalid",
-      "without the debugger only the selected tab can be captured, and Vixi does not select tabs on the user's screen: read it with chrome_snapshot / chrome_read instead (or ask the user to close DevTools on that tab)",
-    );
-  const url = await chrome.tabs.captureVisibleTab(t.windowId, {
-    format: highRes ? "png" : "jpeg",
-    ...(!highRes ? { quality: 75 } : {}),
-  });
-  let b64 = url.slice(url.indexOf(",") + 1);
-  const cap = highRes ? HIGH_RES_B64 : MAX_SCREENSHOT_B64;
-  let width = ((highRes ? pngSizeB64(b64) : jpegSizeB64(b64)) ?? { width: 0 }).width;
-  const targetWidth = t.width ? Math.min(t.width, MAX_SHOT_WIDTH) : MAX_SHOT_WIDTH;
-  let s = !highRes && width > targetWidth ? targetWidth / width : 1;
-  const quality = b64.length > cap ? 0.55 : 0.75;
-  if (b64.length > cap) s = Math.min(s, Math.sqrt(cap / b64.length) * 0.9);
-  if (s < 1 && typeof OffscreenCanvas !== "undefined") {
-    const blob = await (await fetch(url)).blob();
-    const bmp = await createImageBitmap(blob);
-    try {
-      for (let i = 0; i < 4; i++) {
-        const c = new OffscreenCanvas(
-          Math.max(1, Math.round(bmp.width * s)),
-          Math.max(1, Math.round(bmp.height * s)),
-        );
-        c.getContext("2d")!.drawImage(bmp, 0, 0, c.width, c.height);
-        b64 = await blobToB64(
-          await c.convertToBlob(highRes ? { type: "image/png" } : { type: "image/jpeg", quality }),
-        );
-        width = c.width;
-        if (b64.length <= cap) break;
-        s *= 0.8;
-      }
-    } finally {
-      bmp.close();
-    }
-  }
-  if (b64.length > cap)
-    throw new ToolError("invalid", "the screenshot is too large: take it without highRes");
-  if (t.width && width) out.scale = Math.round((width / t.width) * 100) / 100;
-  return b64;
-}
-
-/** Runs `p`; a page dialog that opens meanwhile (the action itself caused it) is not a failure of the action. */
-export async function allowDialog<T>(p: Promise<T>): Promise<T | undefined> {
-  try {
-    return await p;
-  } catch (e) {
-    if (e instanceof CdpDialogOpen) return undefined;
-    throw e;
-  }
-}
 
 const WHEEL_READ_MS = 80;
 const WHEEL_READS = 7;
@@ -306,41 +66,8 @@ function wheelOf(args: ToolArgs): { dx: number; dy: number } | null {
   }
 }
 
-/** Only the keys that press a link or button can open a tab; for the others (Tab, arrows, Meta+c) there is nothing to wait for. */
-export function keyMayOpenPopup(spec: string): boolean {
-  const p = parseKey(spec);
-  return p.down.key === "Enter" || p.down.key === " ";
-}
-
-/** How long after a click or key press a page usually starts loading, and a tab it opens appears. */
-const SETTLE_MS = 350;
-const POPUP_MS = 300;
-
 export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
   const { cdp, workspace } = d;
-
-  const afterAction = async (tabId: number, s: Scope) => {
-    if (cdp.hasLog(tabId) && cdp.log(tabId).dialog) return {}; // a dialog blocks the page: do not wait for it
-    const t = await settle(tabId, { quietMs: settleFor(s, SETTLE_MS), signal: s.signal });
-    return { url: t ? tabUrl(t) : "", title: t?.title ?? "" };
-  };
-
-  /**
-   * The tabs an action opened, watched for until the page has settled and for at least POPUP_MS. Between batch steps this does
-   * not wait unless one has already appeared, but the watcher runs its full time either way: a late popup still gives the
-   * user their tab back.
-   */
-  const openedTabs = async (watch: PopupWatcher, s: Scope, settled?: Promise<unknown>) => {
-    const all = Promise.all([sleep(POPUP_MS, s.signal), settled?.catch(() => undefined)])
-      .then(() => watch.collect(0, s.signal))
-      .finally(watch.stop);
-    if (s.ctx.batch?.more) {
-      all.catch(() => undefined);
-      await sleep(settleFor(s, POPUP_MS), s.signal);
-      if (!watch.caught()) return [];
-    }
-    return all;
-  };
 
   const tools: Record<string, ToolFn> = {
     "browser.tabs": async () => {
@@ -388,7 +115,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           createdId = created.id!;
           return createdId;
         },
-        { signal: ctx.signal },
+        { signal: ctx.signal, usable: (id) => isUsable(d, id) },
       ).catch(async (e: unknown) => {
         if (createdId >= 0) await discard(createdId); // cancelled: the agent never learns the tab's id
         throw e;
@@ -401,7 +128,10 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           "The site didn't load (the address may be mistyped, or the site is down or offline).",
         );
       }
-      return { ...tabInfo(t, createdId), opened: true, group: GROUP_TITLE };
+      if (t) await settled({ d, t: { ...t, id: createdId }, signal: ctx.signal }, 0);
+      const now = await chrome.tabs.get(createdId).catch(() => t);
+      const res = { ...tabInfo(now, createdId), opened: true, group: GROUP_TITLE };
+      return decorate(d, createdId, res, true, requestsSince(d, createdId, 0));
     },
 
     "browser.close": tabTool(
@@ -471,10 +201,14 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           return id;
         };
       } else throw new ToolError("invalid", "pass url, or action back / forward / reload");
-      await aim(d, id, "navigate", args, { wait: false });
-      const after = await navigateAndWait(act, { signal: s.signal });
-      await leaveBlocked(d, after, id, false);
-      return tabInfo(after, id);
+      await aim(s, "navigate", args);
+      const loaded = await navigateAndWait(act, {
+        signal: s.signal,
+        usable: () => isUsable(d, id),
+      });
+      await leaveBlocked(d, loaded, id, false);
+      // In a batch the next step waits for what it needs.
+      return tabInfo(s.ctx.batch?.more ? loaded : await settled(s, s.since), id);
     }),
 
     "browser.snapshot": tabTool(d, "browser.snapshot", {}, async (args, s) => {
@@ -562,223 +296,26 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       };
     }),
 
-    "browser.click": tabTool(d, "browser.click", {}, async (args, s) => {
-      const id = s.t.id;
-      const button = str(args.button) || "left";
-      const double = args.double === true;
-      const clicks = Math.min(3, Math.max(0, Math.floor(num(args.clicks) ?? 0))); // 1 / 2 / 3 (triple); `double` is 2
-      const modifiers = modMask(args.modifiers); // validated first: a bad name must not click
-      const byPoint = args.ref == null && !args.selector;
-      if (byPoint && (typeof args.x !== "number" || typeof args.y !== "number"))
-        throw new ToolError("invalid", "pass ref, selector, or x and y");
-      const { frameId, args: fa } = frameOf(args);
-      const target = { ref: fa.ref, selector: fa.selector };
-      const watch = workspace.watchPopups(id);
-      await watch.ready;
-      let hit = "";
-      let unseen = false;
-      try {
-        await allowDialog(
-          trusted(d, id, 3600, async () => {
-            const aimed = await aim(d, id, "click", args, {
-              brief: !!s.ctx.batch,
-              signal: s.signal,
-            });
-            return withCdp(
-              cdp,
-              id,
-              async () => {
-                let x = args.x as number;
-                let y = args.y as number;
-                if (!byPoint) {
-                  const r = aimed ?? (await agentCall<Resolved>(id, "resolve", target, frameId));
-                  assertNotCovered(r.covered, args.force);
-                  unseen = r.width === 0 && r.height === 0;
-                  if (!r.in_viewport || unseen) {
-                    await agentCall(
-                      id,
-                      "click",
-                      { ...target, button, double, clicks, modifiers: args.modifiers },
-                      frameId,
-                    ); // not on screen: synthetic click
-                    return;
-                  }
-                  x = r.x;
-                  y = r.y;
-                  if (frameId && !aimed) ({ x, y } = await toTopCoords(id, frameId, x, y));
-                }
-                if (byPoint)
-                  hit = await agentCall<{ hit: string }>(id, "at", { x, y })
-                    .then((r) => r.hit)
-                    .catch(() => "");
-                await withKeysHeld(cdp, id, modifiers, () =>
-                  cdpClick(cdp, id, x, y, button, double, clicks, modifiers),
-                );
-              },
-              async () => {
-                await agentCall(
-                  id,
-                  "click",
-                  byPoint
-                    ? { x: args.x, y: args.y, button, double, clicks, modifiers: args.modifiers }
-                    : { ...target, button, double, clicks, modifiers: args.modifiers },
-                  frameId,
-                );
-              },
-            );
-          }),
-        );
-      } catch (e) {
-        await watch.collect(POPUP_MS, s.signal).catch(() => []);
-        throw e;
-      }
-      const settled = afterAction(id, s);
-      const [created, after] = await Promise.all([openedTabs(watch, s, settled), settled]);
-      return {
-        clicked: true,
-        ...(hit ? { hit } : {}),
-        ...(unseen ? { note: "the element is hidden: clicked by script, not by mouse" } : {}),
-        ...after,
-        ...(created.length
-          ? {
-              new_tabs: created,
-              note: "The click opened a new tab; it is now in the Vixi group. Use that tab id to continue there.",
-            }
-          : {}),
-      };
-    }),
-
-    "browser.type": tabTool(d, "browser.type", {}, async (args, s) => {
-      const id = s.t.id;
-      if (args.text == null) throw new ToolError("invalid", "text is required");
-      const text = str(args.text);
-      const clear = args.clear !== false;
-      const submit = args.submit === true;
-      const { frameId, args: fa } = frameOf(args);
-      const target = fa.ref != null || fa.selector ? { ref: fa.ref, selector: fa.selector } : {};
-      await allowDialog(
-        trusted(
-          d,
-          id,
-          4600,
-          async () => {
-            const aimed = await aim(d, id, "type", args, {
-              wait: false,
-              brief: !!s.ctx.batch,
-              signal: s.signal,
-            });
-            return withCdp(
-              cdp,
-              id,
-              async () => {
-                if (target.ref != null || target.selector) {
-                  const r = aimed ?? (await agentCall<Resolved>(id, "resolve", target, frameId));
-                  assertNotCovered(r.covered, args.force);
-                }
-                const focus = (frame: number) =>
-                  agentCall<{ editable: boolean; tag: string }>(
-                    id,
-                    "focus",
-                    { ...target, clear },
-                    frame,
-                  );
-                let f = await focus(frameId);
-                if (!f.editable && !frameId && /^i?frame$/.test(f.tag)) {
-                  const inner = await focusedFrame(id);
-                  if (inner) f = await focus(inner);
-                }
-                if (!f.editable)
-                  throw new ToolError("invalid", `the element (${f.tag}) does not accept text`);
-                if (text) await cdpType(cdp, id, text);
-                if (submit) await cdpPress(cdp, id, "Enter");
-              },
-              async () => {
-                await agentCall(id, "type", { ...target, text, clear, submit }, frameId);
-              },
-            );
-          },
-          [],
-        ),
-      );
-      return {
-        typed: true,
-        ...(submit ? await afterAction(id, s) : {}),
-      };
-    }),
-
-    "browser.press": tabTool(d, "browser.press", {}, async (args, s) => {
-      const id = s.t.id;
-      const key = str(args.key);
-      const keys = keySequence(key);
-      keys.forEach((k) => parseKey(k)); // validate every key before pressing any
-      const repeat = Math.max(1, Math.min(100, Math.floor(num(args.repeat) ?? 1)));
-      const watch = keys.some(keyMayOpenPopup) ? workspace.watchPopups(id) : null;
-      await watch?.ready;
-      try {
-        await allowDialog(
-          trusted(
-            d,
-            id,
-            2500,
-            async () => {
-              await aim(d, id, "press", args, { wait: false });
-              return withCdp(
-                cdp,
-                id,
-                async () => {
-                  for (let r = 0; r < repeat; r++) for (const k of keys) await cdpPress(cdp, id, k);
-                },
-                async () => {
-                  await agentCall(id, "press", { key, repeat });
-                },
-              );
-            },
-            [],
-          ),
-        );
-      } catch (e) {
-        await watch?.collect(POPUP_MS, s.signal).catch(() => []);
-        throw e;
-      }
-      const submits = /(^|\+)(Enter|Return)$/i.test(keys[keys.length - 1]!);
-      const settled = submits ? afterAction(id, s) : undefined;
-      const [created, nav] = await Promise.all([
-        watch ? openedTabs(watch, s, settled) : [],
-        settled ?? {},
-      ]);
-      return {
-        pressed: true,
-        ...(repeat > 1 ? { repeat } : {}),
-        ...nav,
-        ...(created.length ? { new_tabs: created } : {}),
-      };
-    }),
-
-    "browser.select": tabTool(d, "browser.select", {}, async (args, s) => {
-      if (args.value == null && args.label == null)
-        throw new ToolError("invalid", "pass value or label");
-      const { frameId, args: fa } = frameOf(args);
-      await aim(d, s.t.id, "select", args, {
-        brief: !!s.ctx.batch,
-        signal: s.signal,
-      });
-      const r = await agentCall<{ selected: string }>(
-        s.t.id,
-        "select",
-        { ref: fa.ref, selector: fa.selector, value: args.value, label: args.label },
-        frameId,
-      );
-      return { selected: r.selected };
-    }),
-
     "browser.scroll": tabTool(d, "browser.scroll", {}, async (args, s) => {
       const { frameId, args: fa } = frameOf(args);
       const id = s.t.id;
-      await aim(d, id, "scroll", args, { scrollTo: false, wait: false, brief: !!s.ctx.batch });
       const at =
         fa.ref == null && !fa.selector && num(args.x) != null && num(args.y) != null
           ? { x: num(args.x)!, y: num(args.y)! }
           : null;
+      const over =
+        at ??
+        (frameId || (fa.ref == null && !fa.selector)
+          ? null
+          : await agentCall<Target & { in_viewport: boolean }>(id, "resolve", {
+              ref: fa.ref,
+              selector: fa.selector,
+              measure: true,
+            }).then(
+              (r) => (r.in_viewport ? r : null),
+              () => null,
+            ));
+      await aim(s, "scroll", args, over);
       // The page an iframe shows scrolls on its own: what is under the point is asked there.
       const under =
         at && !frameId ? await frameUnder(id, at.x, at.y) : { frameId, x: at?.x, y: at?.y };
@@ -844,69 +381,6 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       return agentCall(id, "scroll", call, under.frameId);
     }),
 
-    "browser.screenshot": tabTool(d, "browser.screenshot", {}, async (args, s) => {
-      const id = s.t.id;
-      const fullPage = args.full_page === true;
-      // The indicator must not be in the picture, and the user must not see the page flicker for it: only the bar and the
-      // cursor make way, for as long as the capture takes.
-      const viewport = { w: 0, h: 0 };
-      const scaleOut = { scale: 0 };
-      let restored = false;
-      const indicator = {
-        edge: fullPage ? null : await workspace.still(id, s.t.active),
-        clear: async () => {
-          restored = false;
-          await workspace.hide(id, true);
-          await sleep(80, s.signal); // let the page paint
-        },
-        restore: () => {
-          restored = true;
-          void workspace.hide(id, false);
-        },
-      };
-      try {
-        if (!indicator.edge) await indicator.clear();
-        const data = await withCdp(
-          cdp,
-          id,
-          () =>
-            cdpScreenshot(
-              cdp,
-              id,
-              {
-                fullPage,
-                viewport,
-                out: scaleOut,
-                indicator,
-                highRes: args.highRes === true,
-                // Claude's own image limit (1568 px): wider pictures are resized again by the client, and their pixels stop
-                // matching viewport coordinates without anyone saying so. Most viewports fit at scale 1.
-                maxWidth: args.highRes ? undefined : MAX_SHOT_WIDTH,
-              },
-              s.signal,
-            ),
-          async () => {
-            if (indicator.edge) await indicator.clear();
-            return visibleTabScreenshot(s.t, args.highRes === true, scaleOut);
-          },
-        );
-        const size = (args.highRes === true ? pngSizeB64(data) : jpegSizeB64(data)) ?? {
-          width: 0,
-          height: 0,
-        };
-        return {
-          mime: args.highRes === true ? "image/png" : "image/jpeg",
-          data,
-          width: size.width,
-          height: size.height,
-          ...(viewport.w ? { viewport } : {}),
-          ...(scaleOut.scale ? { scale: scaleOut.scale } : {}),
-        };
-      } finally {
-        if (!restored) await workspace.hide(id, false);
-      }
-    }),
-
     "browser.evaluate": tabTool(d, "browser.evaluate", {}, async (args, s) => {
       if (!(await d.allowEvaluate()))
         throw new ToolError(
@@ -916,6 +390,8 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const id = s.t.id;
       const expression = str(args.expression);
       if (!expression.trim()) throw new ToolError("invalid", "expression is required");
+      // Meanwhile the cursor shows what the script clicks, and that does not count as the user's doing.
+      await agentCall(id, "scripted", { ms: 300_000 }).catch(() => undefined);
       const value = await allowDialog(
         withCdp(
           cdp,
@@ -974,7 +450,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           // only the Debugger API is exempt.
           async () => needsDebugger(cdp, id, "browser.evaluate"),
         ),
-      );
+      ).finally(() => void agentCall(id, "scripted", { ms: 0 }).catch(() => undefined));
       return capJson(value === undefined ? null : value);
     }),
 
@@ -988,20 +464,22 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         (k) => args[k] != null && args[k] !== false,
       );
       if (!conds.length) {
-        const ms = typeof args.ms === "number" ? Math.max(0, Math.min(args.ms, 120_000)) : NaN;
-        if (Number.isNaN(ms))
-          throw new ToolError(
-            "invalid",
-            "pass text, selector, gone, url_contains, network_idle or ms",
-          );
-        const wait = async (signal: AbortSignal) => {
-          await sleep(ms, signal);
+        const ms = num(args.ms);
+        const wait = async (s: { signal: AbortSignal }) => {
+          await sleep(Math.max(0, Math.min(ms ?? 0, 120_000)), s.signal);
           return { found: true, waited_ms: Date.now() - started };
         };
-        if (args.tab == null) return wait(ctx.signal);
-        return tabTool(d, "browser.wait", { restricted: true, dialogOk: true }, (_a, s) =>
-          wait(s.signal),
-        )(args, ctx);
+        if (ms == null)
+          return tabTool(d, "browser.wait", {}, async (_a, s) => {
+            const t = await settled(s, 0);
+            return { ...tabInfo(t, s.t.id), ...requestsSince(d, s.t.id, s.since) };
+          })(args, ctx);
+        // Only time has to pass: there need not be a tab, but if there is one, it shows that Vixi is waiting.
+        if (args.tab == null) return wait(ctx);
+        return tabTool(d, "browser.wait", { restricted: true, dialogOk: true }, (_a, s) => wait(s))(
+          args,
+          ctx,
+        );
       }
       return tabTool(d, "browser.wait", {}, async (a, s) => {
         const id = s.t.id;
@@ -1009,25 +487,15 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           let ok = true;
           let detail: Record<string, unknown> = {};
           try {
-            if (a.text != null) {
-              // Text in a dialog or editor inside an iframe counts too.
-              const found =
-                (await agentCall<{ found: boolean }>(id, "check", { text: a.text })).found ||
-                (
-                  await agentCallAll<{ found: boolean }>(id, "check", { text: a.text }).catch(
-                    () => [],
-                  )
-                ).some((f) => f.result.found);
-              ok = ok && found;
-            }
-            if (a.selector != null)
-              ok =
-                ok &&
-                (await agentCall<{ found: boolean }>(id, "check", { selector: a.selector })).found;
-            if (a.gone != null)
-              ok =
-                ok &&
-                !(await agentCall<{ found: boolean }>(id, "check", { selector: a.gone })).found;
+            // What is in a frame of the page counts too.
+            const onPage = async (what: ToolArgs) =>
+              (await agentCall<{ found: boolean }>(id, "check", what)).found ||
+              (await agentCallAll<{ found: boolean }>(id, "check", what).catch(() => [])).some(
+                (f) => f.result.found,
+              );
+            if (a.text != null) ok = await onPage({ text: a.text });
+            if (ok && a.selector != null) ok = await onPage({ selector: a.selector });
+            if (ok && a.gone != null) ok = !(await onPage({ selector: a.gone }));
           } catch (e) {
             if (
               e instanceof ToolError &&
@@ -1064,7 +532,9 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
   };
   const all: Record<string, ToolFn> = {
     ...tools,
-    ...devtoolsTools(d, afterAction),
+    ...actTools(d),
+    ...screenshotTools(d),
+    ...devtoolsTools(d),
   };
   Object.assign(all, extraTools(d, all));
   // browser.evaluate returns exactly what the model's own script asked for; every other result is scrubbed here.

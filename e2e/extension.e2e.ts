@@ -358,7 +358,7 @@ describe("a real browser", () => {
     // Typing into a field that cannot take the focus would go to the one that has it.
     const hidden = await call("chrome_act", { tab, kind: "type", selector: "#gone", text: "lost" });
     expect(hidden.isError).toBe(true);
-    expect(textOf(hidden)).toContain("the field is hidden");
+    expect(textOf(hidden)).toMatch(/^hidden: .*not shown/);
     expect(await evaluate("document.activeElement.value")).toBe("seen");
 
     const set = async (value: string) =>

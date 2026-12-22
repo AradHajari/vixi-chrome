@@ -72,109 +72,78 @@ describe("overlay cursor", () => {
     expect(css).toMatch(/\.cur \{[^}]*z-index: 2147483647/);
   });
 
-  const REST = "translate3d(958px, 658px, 0)"; // bottom-right: 24 px inset + the arrow's reach, in a 1000 x 700 viewport
+  const at = (x: number, y: number) => `translate3d(${x}px, ${y}px, 0)`;
+  const said = () => cur().classList.contains("said");
 
-  it("rests in the bottom-right corner with a status label when nothing points anywhere", () => {
-    const a = send({ op: "cursor", action: "move", labelKey: "reading" });
-    expect(a.ok).toBe(true);
-    expect(cur().classList.contains("on")).toBe(true);
-    expect(cur().hasAttribute("data-rest")).toBe(true);
-    expect(cur().style.transform).toBe(REST);
-    expect(text()).toBe("Reading the page");
-    send({ op: "cursor", action: "move", labelKey: "viewing" });
-    expect(text()).toBe("Viewing the page");
-    send({ op: "cursor", action: "move", labelKey: "searching" });
-    expect(text()).toBe("Searching the page");
-    expect(cur().style.transform).toBe(REST);
-  });
-
-  it("typing and scrolling glide to the target when given coordinates, and rest in the corner without coordinates", () => {
+  it("goes to what an action is for, says what it does there, and answers how long the glide takes", () => {
     send({ op: "cursor", x: 200, y: 150, action: "type", labelKey: "type", labelArg: "Email" });
-    expect(cur().style.transform).toBe("translate3d(200px, 150px, 0)");
-    expect(cur().hasAttribute("data-rest")).toBe(false);
+    expect(cur().style.transform).toBe(at(200, 150));
     expect(cur().getAttribute("data-action")).toBe("type");
     expect(text()).toBe("Typing in Email");
-
+    const click = send({
+      op: "cursor",
+      x: 300,
+      y: 400,
+      action: "click",
+      labelKey: "click",
+      labelArg: "Sign in",
+    });
+    expect(cur().style.transform).toBe(at(300, 400));
+    expect(text()).toBe("Clicking Sign in");
+    expect(click.ms).toBeGreaterThanOrEqual(260);
+    expect(click.ms).toBeLessThanOrEqual(450);
+    expect(cur().classList.contains("click")).toBe(false);
+    vi.advanceTimersByTime(click.ms!);
+    expect(cur().classList.contains("click")).toBe(true); // the ripple comes as the glide ends
     send({ op: "cursor", x: 240, y: 180, action: "scroll", labelKey: "scrollUp", dir: "up" });
-    expect(cur().style.transform).toBe("translate3d(240px, 180px, 0)");
-    expect(cur().getAttribute("data-action")).toBe("scroll");
+    vi.advanceTimersByTime(150);
     expect(cur().getAttribute("data-dir")).toBe("up");
     expect(text()).toBe("Scrolling up");
+  });
 
-    // Without a target point, typing and scrolling rest in the bottom-right corner.
+  it("costs nothing to stay put, but gives each of two clicks on one button its moment", () => {
+    send({ op: "cursor", x: 300, y: 200, action: "hover", labelKey: "hoverAny" });
+    const again = { op: "cursor", x: 300, y: 200 };
+    expect(send({ ...again, action: "hover", labelKey: "hoverAny" }).ms).toBe(0);
+    expect(send({ ...again, action: "click", labelKey: "clickAny" }).ms).toBe(80);
+  });
+
+  it("stays on what it acted on: only the words go", () => {
+    const r = send({ op: "cursor", x: 300, y: 200, action: "click", labelKey: "clickAny" });
+    vi.advanceTimersByTime(r.ms! + 1500);
+    expect(said()).toBe(false);
+    vi.advanceTimersByTime(200);
+    expect(said()).toBe(true);
+    expect(cur().getAttribute("data-action")).toBe("move"); // nothing goes on moving in it
+    vi.advanceTimersByTime(60_000);
+    expect(cur().classList.contains("on")).toBe(true);
+    expect(cur().style.transform).toBe(at(300, 200));
+  });
+
+  it("is not moved by a step that points nowhere", () => {
+    send({ op: "cursor", x: 300, y: 200, action: "click", labelKey: "clickAny" });
+    send({ op: "status", labelKey: "waiting" });
     send({ op: "cursor", action: "scroll", labelKey: "scrollDown", dir: "down" });
-    expect(cur().style.transform).toBe(REST);
-    expect(cur().hasAttribute("data-rest")).toBe(true);
+    vi.advanceTimersByTime(500);
+    expect(cur().style.transform).toBe(at(300, 200));
     expect(text()).toBe("Scrolling down");
   });
 
-  it("a mouse action glides from rest to the target, says what it does, and answers how long the glide takes", () => {
-    send({ op: "cursor", action: "move", labelKey: "reading" });
-    const b = send({
+  it("is seen on what it clicked before it leaves for the next thing", () => {
+    const first = send({ op: "cursor", x: 310, y: 200, action: "click", labelKey: "clickAny" });
+    vi.advanceTimersByTime(first.ms!);
+    const next = send({
       op: "cursor",
-      x: 300,
-      y: 200,
+      x: 600,
+      y: 500,
       action: "click",
-      labelKey: "click",
-      labelArg: "Sign in",
+      labelKey: "clickAny",
+      brief: true,
     });
-    expect(cur().hasAttribute("data-rest")).toBe(false);
-    expect(text()).toBe("Clicking Sign in");
-    expect(cur().style.transform).toBe("translate3d(300px, 200px, 0)");
-    expect(b.ms).toBeGreaterThanOrEqual(260);
-    expect(b.ms).toBeLessThanOrEqual(450);
-    // staying put costs nothing
-    expect(send({ op: "cursor", x: 300, y: 200, action: "hover", labelKey: "hoverAny" }).ms).toBe(
-      0,
-    );
-    expect(text()).toBe("Hovering");
-    expect(cur().getAttribute("data-action")).toBe("hover");
-    // repeated clicks at the same spot still get a short beat so each batch click visibly ripples
-    expect(send({ op: "cursor", x: 300, y: 200, action: "click", labelKey: "clickAny" }).ms).toBe(
-      80,
-    );
-  });
-
-  it("the first appearance of a mouse action starts at rest, not at a made-up spot", () => {
-    const r = send({ op: "cursor", x: 500, y: 300, action: "click", labelKey: "clickAny" });
-    expect(cur().style.transform).toBe("translate3d(500px, 300px, 0)");
-    expect(r.ms).toBeGreaterThan(260); // a real glide: the start was the corner
-  });
-
-  it("rest -> glide -> ripple -> back to rest ~600 ms later with the status it had", () => {
-    send({ op: "cursor", action: "move", labelKey: "reading" });
-    const r = send({
-      op: "cursor",
-      x: 300,
-      y: 200,
-      action: "click",
-      labelKey: "click",
-      labelArg: "Sign in",
-    });
-    expect(cur().classList.contains("click")).toBe(false);
-    vi.advanceTimersByTime(r.ms! + 5);
-    expect(cur().classList.contains("click")).toBe(true); // the ripple lands as the glide ends
-    vi.advanceTimersByTime(560);
-    expect(cur().style.transform).toBe("translate3d(300px, 200px, 0)"); // still there: back is ~600 ms after the action
-    vi.advanceTimersByTime(60);
-    expect(cur().style.transform).toBe(REST);
-    expect(cur().hasAttribute("data-rest")).toBe(true);
-    expect(cur().classList.contains("click")).toBe(false);
-    expect(text()).toBe("Reading the page");
-  });
-
-  it("with no earlier status it says 'Working…' back at rest", () => {
-    const r = send({
-      op: "cursor",
-      x: 300,
-      y: 200,
-      action: "hover",
-      labelKey: "hover",
-      labelArg: "Menu",
-    });
-    vi.advanceTimersByTime(r.ms! + 700);
-    expect(cur().style.transform).toBe(REST);
-    expect(text()).toBe("Working…");
+    expect(cur().style.transform).toBe(at(310, 200));
+    expect(next.ms).toBe(150 + 160); // the caller waits for both
+    vi.advanceTimersByTime(150);
+    expect(cur().style.transform).toBe(at(600, 500));
   });
 
   it("a double click ripples twice, a right click marks its ripple", () => {
@@ -192,6 +161,7 @@ describe("overlay cursor", () => {
     cur().classList.remove("click");
     vi.advanceTimersByTime(175);
     expect(cur().classList.contains("click")).toBe(true); // the second ripple
+    vi.advanceTimersByTime(150);
     const r2 = send({
       op: "cursor",
       x: 400,
@@ -204,50 +174,6 @@ describe("overlay cursor", () => {
     expect(cur().getAttribute("data-btn")).toBe("right");
     vi.advanceTimersByTime(r2.ms! + 5);
     expect(cur().classList.contains("click")).toBe(true);
-  });
-
-  it("a new message in the middle of an action cancels the return and wins (label priority: the latest)", () => {
-    const r = send({
-      op: "cursor",
-      x: 300,
-      y: 200,
-      action: "click",
-      labelKey: "click",
-      labelArg: "Pay",
-    });
-    vi.advanceTimersByTime(r.ms! + 100);
-    send({ op: "cursor", action: "move", labelKey: "waiting" });
-    expect(text()).toBe("Waiting for the page");
-    expect(cur().style.transform).toBe(REST);
-    vi.advanceTimersByTime(2000);
-    expect(text()).toBe("Waiting for the page"); // the cancelled return does not overwrite it
-  });
-
-  it("a step that runs past ~4 s says 'Still working…', repeated pings keep it; waiting stays 'Waiting'", () => {
-    send({ op: "cursor", action: "move", labelKey: "reading" });
-    for (let i = 0; i < 2; i++) {
-      vi.advanceTimersByTime(1500);
-      send({ op: "cursor", action: "move", labelKey: "reading" });
-    }
-    expect(text()).toBe("Reading the page");
-    vi.advanceTimersByTime(1500);
-    send({ op: "cursor", action: "move", labelKey: "reading" }); // 4.5 s into the same step
-    expect(text()).toBe("Still working…");
-    send({ op: "cursor", action: "move", labelKey: "viewing" }); // a different step: a fresh clock
-    expect(text()).toBe("Viewing the page");
-    send({ op: "cursor", action: "move", labelKey: "waiting" });
-    for (let i = 0; i < 4; i++) {
-      vi.advanceTimersByTime(1500);
-      send({ op: "cursor", action: "move", labelKey: "waiting" });
-    }
-    expect(text()).toBe("Waiting for the page");
-  });
-
-  it('a quiet step (no pings) leaves the cursor up for 3 s only, so it never reaches "Still working…"', () => {
-    // a quiet step leaves the cursor up for 3 s only: it fades before that
-    send({ op: "cursor", action: "move", labelKey: "checking" });
-    vi.advanceTimersByTime(3100);
-    expect(cur().classList.contains("on")).toBe(false);
   });
 
   it("flips the label to the left near the right edge and above near the bottom", () => {
@@ -263,36 +189,15 @@ describe("overlay cursor", () => {
     expect(cur().getAttribute("data-v")).toBe("up");
   });
 
-  it("fades out a few seconds (3) after the last message and not before", () => {
-    send({ op: "cursor", action: "move", labelKey: "reading" });
-    vi.advanceTimersByTime(2500);
-    expect(cur().classList.contains("on")).toBe(true);
-    send({ op: "cursor", action: "move", labelKey: "reading" }); // a new message restarts the clock
-    vi.advanceTimersByTime(2500);
-    expect(cur().classList.contains("on")).toBe(true);
-    vi.advanceTimersByTime(700);
-    expect(cur().classList.contains("on")).toBe(false);
-    // after a mouse action it fades 3 s after it is back at rest
-    const r = send({ op: "cursor", x: 300, y: 200, action: "click", labelKey: "clickAny" });
-    vi.advanceTimersByTime(r.ms! + 600 + 460 + 2900);
-    expect(cur().classList.contains("on")).toBe(true);
-    vi.advanceTimersByTime(300);
-    expect(cur().classList.contains("on")).toBe(false);
-  });
-
-  it("comes back at rest (not where it faded) for the next message", () => {
-    send({ op: "cursor", x: 300, y: 200, action: "hover", labelKey: "hoverAny" });
-    vi.advanceTimersByTime(10_000);
-    expect(cur().classList.contains("on")).toBe(false);
-    send({ op: "cursor", action: "move", labelKey: "reading" });
-    expect(cur().style.transform).toBe(REST);
-  });
-
   it("goes away on take over, and for a screenshot (hide / show)", () => {
     send({ op: "cursor", x: 300, y: 300, action: "move", labelKey: "clickAny" });
     send({ op: "set", state: "takeover" });
     expect(cur().classList.contains("on")).toBe(false);
     expect(send({ op: "cursor", x: 1, y: 1, action: "move", labelKey: "clickAny" }).ms).toBe(0); // not while the user drives
+    expect(cur().classList.contains("on")).toBe(false);
+    send({ op: "set", state: "active" });
+    send({ op: "cursor", x: 300, y: 300, action: "move", labelKey: "clickAny" });
+    send({ op: "set", state: "idle" }); // Vixi is waiting for its next task: its cursor is not left lying on the page
     expect(cur().classList.contains("on")).toBe(false);
     send({ op: "set", state: "active" });
     send({ op: "cursor", x: 300, y: 300, action: "move", labelKey: "clickAny" });
@@ -333,33 +238,25 @@ describe("overlay cursor", () => {
     expect((await still(true)).edge).toBeNull(); // no edge on the screen: nothing to take out
   });
 
-  it("live: follows a stroke point by point at an even pace, and goes back to rest only once the updates stop", () => {
+  it("live: follows a stroke point by point at an even pace, and stays where it ends", () => {
     send({ op: "cursor", x: 100, y: 100, action: "drag", labelKey: "dragAny" });
     vi.advanceTimersByTime(500);
     for (let i = 1; i <= 20; i++) {
-      // a stroke lasting longer than the 600 ms an ordinary action stays out before going back to rest
-      const r = send({
-        op: "cursor",
-        x: 100 + i * 10,
-        y: 100 + i * 5,
-        action: "drag",
-        labelKey: "dragAny",
-        live: true,
-      });
+      const [x, y] = [100 + i * 10, 100 + i * 5];
+      const r = send({ op: "cursor", x, y, action: "drag", labelKey: "dragAny", live: true });
       expect(r.ms).toBe(0);
-      expect(cur().style.transform).toBe(`translate3d(${100 + i * 10}px, ${100 + i * 5}px, 0)`);
+      expect(cur().style.transform).toBe(at(x, y));
       expect(cur().classList.contains("live")).toBe(true);
-      expect(cur().hasAttribute("data-rest")).toBe(false);
       vi.advanceTimersByTime(40);
     }
-    vi.advanceTimersByTime(1000);
-    expect(cur().hasAttribute("data-rest")).toBe(true);
+    vi.advanceTimersByTime(2000);
+    expect(cur().style.transform).toBe(at(300, 200));
     expect(cur().classList.contains("live")).toBe(false);
   });
 
-  it("live: a pointer that was not showing appears at the point, not dashing in from the corner", () => {
+  it("live: a pointer that was not showing appears at the point", () => {
     send({ op: "cursor", x: 300, y: 200, action: "drag", labelKey: "dragAny", live: true });
-    expect(cur().style.transform).toBe("translate3d(300px, 200px, 0)");
+    expect(cur().style.transform).toBe(at(300, 200));
     expect(cur().style.getPropertyValue("--dur")).toBe("0ms");
   });
 
@@ -392,6 +289,59 @@ it("a brief glide is quick however far it goes, and says how long it takes", () 
   expect(cur().style.transform).toBe("translate3d(10px, 10px, 0)");
 });
 
+describe("the bar's line about a step that points nowhere", () => {
+  const doing = () => shadow.querySelector(".doing")!.textContent;
+
+  it("says what the step does while it runs, without a flicker between two steps", () => {
+    send({ op: "status", labelKey: "reading" });
+    expect(doing()).toBe("Reading the page");
+    send({ op: "status" });
+    vi.advanceTimersByTime(300);
+    expect(doing()).toBe("Reading the page");
+    send({ op: "status", labelKey: "viewing" });
+    expect(doing()).toBe("Viewing the page");
+    vi.advanceTimersByTime(1000);
+    expect(doing()).toBe("Viewing the page"); // the end of the step before does not take it down
+    send({ op: "status" });
+    vi.advanceTimersByTime(600);
+    expect(doing()).toBe("");
+  });
+
+  it("says that a long step is still working, except when Vixi waits on purpose", () => {
+    for (const [labelKey, after] of [
+      ["reading", "Still working…"],
+      ["waiting", "Waiting for the page"],
+    ]) {
+      send({ op: "status", labelKey });
+      vi.advanceTimersByTime(3000);
+      send({ op: "status", labelKey }); // repeated while the step lasts: the same step, the same clock
+      vi.advanceTimersByTime(1500);
+      expect(doing()).toBe(after);
+    }
+  });
+
+  it("goes by itself when the extension no longer says that the step lasts, and when Vixi is done", () => {
+    send({ op: "status", labelKey: "waiting" });
+    vi.advanceTimersByTime(9_900);
+    expect(doing()).toBe("Waiting for the page");
+    vi.advanceTimersByTime(200);
+    expect(doing()).toBe("");
+    send({ op: "status", labelKey: "waiting" });
+    send({ op: "set", state: "idle" });
+    expect(doing()).toBe("");
+    send({ op: "status", labelKey: "waiting" }); // late: the user has the tab
+    expect(doing()).toBe("");
+  });
+
+  it("opens a bar that had shrunk to the logo", () => {
+    const compact = () => shadow.querySelector(".dock")!.classList.contains("compact");
+    vi.advanceTimersByTime(9_100);
+    expect(compact()).toBe(true);
+    send({ op: "status", labelKey: "reading" });
+    expect(compact()).toBe(false);
+  });
+});
+
 describe("the bar while Vixi sends real input", () => {
   const locked = () => shadow.querySelector(".dock")!.classList.contains("locked");
   const box = (left: number, top: number, right: number, bottom: number) => ({
@@ -417,6 +367,37 @@ describe("the bar while Vixi sends real input", () => {
       areas: [box(0, 0, 9, 9), box(400, 300, 450, 680)],
     });
     expect(locked()).toBe(true);
+  });
+});
+
+describe("a cursor on a page that has just loaded", () => {
+  const glidesFrom = async (m: Record<string, unknown>) => {
+    delete (globalThis as { __vixiOverlay?: unknown }).__vixiOverlay;
+    vi.resetModules();
+    await import("../src/page/overlay");
+    send({ op: "set", state: "active" });
+    const starts: string[] = [];
+    const set = CSSStyleDeclaration.prototype.setProperty;
+    const spy = vi.spyOn(CSSStyleDeclaration.prototype, "setProperty").mockImplementation(function (
+      this: CSSStyleDeclaration,
+      name,
+      value,
+      priority,
+    ) {
+      if (name === "--dur" && value !== "0ms") starts.push(cur().style.transform);
+      set.call(this, name, value, priority);
+    });
+    send({ op: "cursor", action: "click", labelKey: "clickAny", ...m });
+    spy.mockRestore();
+    send({ op: "remove" });
+    return starts;
+  };
+
+  it("goes on from where it was, and comes from close by the first time", async () => {
+    expect(await glidesFrom({ x: 500, y: 300, from: { x: 80, y: 90 } })).toEqual([
+      "translate3d(80px, 90px, 0)",
+    ]);
+    expect(await glidesFrom({ x: 500, y: 300 })).toEqual(["translate3d(560px, 360px, 0)"]);
   });
 });
 

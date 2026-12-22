@@ -1,5 +1,5 @@
-// The AI cursor's words and aim: turns a tool call ("click ref e5", "type into the Email field", "scroll down") into
-// the plain-language label next to the cursor and the point it glides to (page/overlay.ts, op "cursor").
+// What the agent's cursor and bar show for a tool call (page/overlay.ts). The cursor goes to what an action is for, before
+// the real input does, and says what happens there; a step that points nowhere (reading, waiting) is said in the bar.
 //
 // Labels are a table key + one argument; the page localises them (overlay-i18n.ts CURSOR_STRINGS). The argument is only
 // ever an element's accessible NAME (label, aria-label, visible text, placeholder), a host name or a key name. Never typed
@@ -7,13 +7,11 @@
 import type { ToolArgs } from "../dispatcher";
 import type { CursorAction } from "../../page/overlay";
 import type { CursorKey } from "../../page/overlay-i18n";
-import type { ToolDeps } from "./common";
-import { agentCall, frameOf } from "./page";
-import { toTopCoords } from "./frames";
+import type { Scope, ToolDeps } from "./common";
 import { sleep } from "./tabs";
 
 export type CursorKind =
-  "click" | "type" | "hover" | "drag" | "scroll" | "press" | "navigate" | "select";
+  "click" | "type" | "hover" | "drag" | "scroll" | "press" | "navigate" | "select" | "upload";
 
 export interface Aim {
   labelKey: CursorKey;
@@ -64,7 +62,10 @@ export function hostLabel(url: unknown): string {
   }
 }
 
+/** What an action is for: its point in the tab, if it has one, and its name. */
 export interface Target {
+  x?: number;
+  y?: number;
   name?: unknown;
   secret?: unknown;
 }
@@ -117,6 +118,8 @@ export function cursorLabel(kind: CursorKind, args: ToolArgs, target: Target = {
       const host = hostLabel(args.url);
       return host ? { labelKey: "open", labelArg: host } : { labelKey: "openAny" };
     }
+    case "upload":
+      return { labelKey: "upload" };
   }
 }
 
@@ -129,108 +132,51 @@ const ACTION: Record<CursorKind, CursorAction> = {
   scroll: "scroll",
   press: "move",
   navigate: "move",
+  upload: "move",
 };
-/** The cursor goes to whatever has a point; `move` without one is a status at rest in the corner (page/overlay.ts). */
 function mouseAction(kind: CursorKind, args: ToolArgs): CursorAction {
   if (kind === "click" && args.double === true) return "dblclick";
   if (kind === "click" && args.button === "right") return "rightclick";
   return ACTION[kind];
 }
 
-/** The page agent's `resolve` answer for an element. */
-export interface Resolved {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  in_viewport: boolean;
-  covered: string | null;
-  name?: unknown;
-  secret?: unknown;
-}
-
-/** Where (top-frame viewport CSS px) and what an `{ref}` / `{selector}` / `{x, y}` spec points at; null when it points at nothing yet. */
-async function locate(
-  tabId: number,
-  spec: Record<string, unknown>,
-  scroll: boolean,
-): Promise<{ x: number; y: number; target: Target; resolved?: Resolved } | null> {
-  if (spec.ref != null || spec.selector) {
-    const { frameId, args: fa } = frameOf(spec);
-    const r = await agentCall<Resolved>(
-      tabId,
-      "resolve",
-      { ref: fa.ref, selector: fa.selector, scroll },
-      frameId,
-    );
-    if (!Number.isFinite(r.x) || !Number.isFinite(r.y)) return null;
-    const p = frameId ? await toTopCoords(tabId, frameId, r.x, r.y) : { x: r.x, y: r.y };
-    return { x: p.x, y: p.y, target: { name: r.name, secret: r.secret }, resolved: r };
-  }
-  if (typeof spec.x === "number" && typeof spec.y === "number")
-    return { x: spec.x, y: spec.y, target: {} };
-  return null;
-}
-
-export interface AimOpts {
-  /** The spec of the point when it is not in `args` itself (browser.drag: args.from). */
-  spec?: unknown;
-  /** Scroll the element into view first (default true; browser.scroll leaves the page where it is). */
-  scrollTo?: boolean;
-  /** Wait for the cursor to arrive before the real input (default true). */
-  wait?: boolean;
-  /** A quick glide: a step of a batch, where up to 50 of them add up. */
-  brief?: boolean;
-  signal?: AbortSignal;
-}
-
 /**
- * Shows the AI cursor for one call and, by default, waits until it has arrived, so the real click / typing lands as the
- * ripple does. Never fails the tool: the cursor is decoration, and a page that cannot show it just does not.
- *
- * Resolves with the element it resolved (`{ref}` / `{selector}`, top-frame coordinates) when nothing waited since, so the
- * action can use it instead of resolving again; null when the action should resolve it itself.
+ * Sends the cursor to `at` (without a point: it stays where it is) and waits until it has arrived, so that the real input
+ * lands where the user sees the cursor. Answers whether it waited: the page may have changed meanwhile. In a tab nobody is
+ * looking at there is nothing to wait for. Never fails the call: a page that cannot show the cursor just does not.
  */
 export async function aim(
-  d: ToolDeps,
-  tabId: number,
+  { d, t, ctx, signal }: Scope,
   kind: CursorKind,
   args: ToolArgs,
-  o: AimOpts = {},
-): Promise<Resolved | null> {
-  try {
-    if (d.workspace.stateOf(tabId) !== "active") return null;
-    const spec = (o.spec ?? args) as Record<string, unknown>;
-    const at =
-      spec && typeof spec === "object"
-        ? await locate(tabId, spec, o.scrollTo !== false).catch(() => null)
-        : null;
-    const l = cursorLabel(kind, args, at?.target);
-    const ms = await d.workspace.cursor(tabId, {
+  at: Target | null = null,
+): Promise<boolean> {
+  const { labelKey, labelArg, dir } = cursorLabel(kind, args, at ?? {});
+  const point = at?.x != null && at.y != null ? { x: at.x, y: at.y } : {};
+  const ms = await d.workspace
+    .cursor(t.id, {
       action: mouseAction(kind, args),
-      labelKey: l.labelKey,
-      ...(l.labelArg ? { labelArg: l.labelArg } : {}),
-      ...(l.dir ? { dir: l.dir } : {}),
-      ...(at ? { x: at.x, y: at.y } : {}),
-      ...(o.brief ? { brief: true } : {}),
-    });
-    // The glide is for a user watching; nobody sees it in a background tab, so the action does not wait for it.
-    if (ms > 0 && o.wait !== false && (await isShown(tabId))) {
-      await sleep(Math.min(ms, MAX_GLIDE_MS), o.signal);
-      return null; // the page had time to move
-    }
-    return at?.resolved ? { ...at.resolved, x: at.x, y: at.y } : null;
-  } catch (e) {
-    if (o.signal?.aborted) throw e; // Stop / Take over while waiting: the call ends
-    return null;
-  }
+      labelKey,
+      ...(labelArg ? { labelArg } : {}),
+      ...(dir ? { dir } : {}),
+      ...point,
+      ...(ctx.batch ? { brief: true } : {}),
+    })
+    .catch(() => 0);
+  if (!ms || at?.x == null || !(await isShown(t.id))) return false;
+  await sleep(Math.min(ms, MAX_GLIDE_MS), signal);
+  return true;
 }
 
-export const isShown = (tabId: number) =>
-  chrome.tabs.get(tabId).then(
-    (t) => t.active,
-    () => false,
-  );
+/** Whether the user can see the tab. */
+export async function isShown(tabId: number): Promise<boolean> {
+  try {
+    const t = await chrome.tabs.get(tabId);
+    return t.active && (await chrome.windows.get(t.windowId)).state !== "minimized";
+  } catch {
+    return false;
+  }
+}
 
 /** How often a moving pointer moves the cursor on the page (about 25 times a second). */
 const FOLLOW_MS = 40;
@@ -253,8 +199,8 @@ export async function follower(
   };
 }
 
-/** The steps with no pointer: the label says what Vixi is doing and the cursor rests in the corner for as long as the step runs. */
-export const LOOK_LABEL: Record<string, CursorKey> = {
+/** What the bar says for as long as a step runs that points nowhere. */
+export const STATUS: Record<string, CursorKey> = {
   "browser.snapshot": "reading",
   "browser.text": "reading",
   "browser.screenshot": "viewing",
@@ -263,60 +209,31 @@ export const LOOK_LABEL: Record<string, CursorKey> = {
   // A script may change the page as well as read it.
   "browser.evaluate": "working",
   "browser.wait": "waiting",
-  "browser.upload": "upload",
   "browser.console": "checking",
   "browser.errors": "checking",
   "browser.network": "checking",
   "browser.dialog": "working",
 };
-const LOOK_EVERY_MS = 1500;
-/** A step with a pointer or keys that is still running after this long says "Still working…". */
+/** The page takes a status down 10 s after it was last said (this worker may have been stopped). */
+const REPEAT_MS = 5000;
+/** An action still running after this long says so. */
 export const STILL_AFTER_MS = 4000;
 
-/**
- * Shows "Reading the page" / "Viewing the page" ... at the cursor's rest in the corner for as long as the step runs (the overlay
- * fades it a few seconds after the last message, so it is repeated while the step lasts; after about 4 s it says "Still working…"). Returns the function that ends it. Decoration:
- * never fails the tool.
- */
-export function look(d: ToolDeps, tabId: number, key: CursorKey): () => void {
+/** Shows what a step is doing until the function it returns is called. An action says it at the cursor, not here. */
+export function showStatus(d: ToolDeps, tabId: number, tool: string): () => void {
+  const key = STATUS[tool] ?? "stillWorking";
+  const say = (k?: CursorKey) => void d.workspace.status(tabId, k).catch(() => undefined);
+  let said = false;
+  let timer: ReturnType<typeof setTimeout>;
   const show = () => {
-    if (d.workspace.stateOf(tabId) !== "active") return;
-    void d.workspace.cursor(tabId, { action: "move", labelKey: key }).catch(() => undefined);
+    said = true;
+    say(key);
+    timer = setTimeout(show, REPEAT_MS);
   };
-  try {
-    show();
-  } catch {
-    /* decoration */
-  }
-  const timer = setInterval(() => {
-    try {
-      show();
-    } catch {
-      /* decoration */
-    }
-  }, LOOK_EVERY_MS);
-  return () => clearInterval(timer);
-}
-
-/** For a step that sets its own label (click, type, scroll ...): after STILL_AFTER_MS it says "Still working…" at rest, repeated while it lasts. */
-export function stillWorking(d: ToolDeps, tabId: number): () => void {
-  let every: ReturnType<typeof setInterval> | null = null;
-  const show = () => {
-    try {
-      if (d.workspace.stateOf(tabId) === "active")
-        void d.workspace
-          .cursor(tabId, { action: "move", labelKey: "stillWorking" })
-          .catch(() => undefined);
-    } catch {
-      /* decoration */
-    }
-  };
-  const first = setTimeout(() => {
-    show();
-    every = setInterval(show, LOOK_EVERY_MS);
-  }, STILL_AFTER_MS);
+  if (STATUS[tool]) show();
+  else timer = setTimeout(show, STILL_AFTER_MS);
   return () => {
-    clearTimeout(first);
-    if (every) clearInterval(every);
+    clearTimeout(timer);
+    if (said) say();
   };
 }

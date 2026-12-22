@@ -5,7 +5,7 @@ import { blockedError, pageGuardPattern } from "./policy";
 
 export const AGENT_FILE = "page/agent.js";
 /** Must equal VERSION in page/agent.js: a tab still running an older agent gets the new one injected. */
-export const AGENT_VERSION = "18";
+export const AGENT_VERSION = "19";
 
 /** Chrome's error page (a mistyped or unreachable address): chrome-error:// documents and the scripting/CDP texts for them. */
 export const PAGE_LOAD_FAILED_RE = /showing error page|chrome-error:\/\/|net::ERR_[A-Z_]+/i;
@@ -59,7 +59,11 @@ export type AgentFn =
   | "upload"
   | "frames"
   | "busy"
-  | "activity";
+  | "activity"
+  | "state"
+  | "scripted"
+  | "top"
+  | "focused";
 
 /** Splits `f3:e12` into {frameId: 3, ref: "e12"}; a plain ref is in the top frame. */
 export function splitRef(ref: unknown): { frameId: number; ref: string } | null {

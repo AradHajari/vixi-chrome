@@ -171,8 +171,9 @@ describe("tool entry points", () => {
       requestId: "2",
       request: { url: "https://example.com/a", method: "GET" },
     });
-    const urls = log.networkQuery().requests.map((r: { url: string }) => r.url);
-    expect(urls).toEqual(["https://example.com/a"]);
+    expect(log.networkQuery().requests).toEqual([
+      expect.stringContaining("GET https://example.com/a"),
+    ]);
   });
 });
 

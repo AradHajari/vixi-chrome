@@ -4,13 +4,11 @@ import type { WsCtor } from "../src/background/connection";
 import { ToolError, type ToolFn } from "../src/background/dispatcher";
 import { type Badge, BrowserNode } from "../src/background/node";
 import { memoryKV } from "../src/background/store";
-import { assertNotCovered } from "../src/background/tools/common";
 import {
   drawPath,
   handoffs,
   runBatch,
   shapePoints,
-  TARGET_WAIT_MS,
   waitForHandoff,
 } from "../src/background/tools/extra";
 import { FakeWebSocket, fakeFetch, flush, TEST_SERVER_KEY } from "./helpers";
@@ -130,34 +128,51 @@ describe("browser.batch", () => {
     await runBatch({ "browser.click": click }, { steps: Array(3).fill({ tool: "click" }) }, ctx());
     expect(more).toEqual([true, true, false]);
   });
+});
 
-  it("waits for a target the step before is still bringing up, but not for a ref that is gone", async () => {
-    vi.useFakeTimers();
-    try {
-      const run = async (code: string, args: object, failures: number) => {
-        let calls = 0;
-        const click: ToolFn = async () => {
-          if (++calls <= failures) throw new ToolError(code, "not yet");
-          return { clicked: true };
-        };
-        const out = runBatch(
-          { "browser.click": click },
-          { steps: [{ tool: "click", args }] },
-          ctx(),
-        );
-        await vi.runAllTimersAsync();
-        return { ok: (await out).ok, calls };
-      };
-      expect(await run("no_element", { selector: "#item" }, 5)).toEqual({ ok: true, calls: 6 });
-      expect(await run("covered", { ref: "e4" }, 5)).toEqual({ ok: true, calls: 6 });
-      expect(await run("no_element", { ref: "e4" }, 5)).toEqual({ ok: false, calls: 1 });
-      expect(await run("invalid", { selector: "#item" }, 5)).toEqual({ ok: false, calls: 1 });
-      const never = await run("no_element", { selector: "#item" }, Infinity);
-      expect(never.ok).toBe(false);
-      expect(never.calls).toBeLessThanOrEqual(TARGET_WAIT_MS / 100 + 1);
-    } finally {
-      vi.useRealTimers();
-    }
+describe("what a batch step is told about the page", () => {
+  const noted = () => {
+    const seen: unknown[] = [];
+    const note: ToolFn = async (_a, c) => void seen.push(c.batch?.since);
+    return { seen, note };
+  };
+
+  it("a step that reads after one that acts knows which requests to wait for, once", async () => {
+    const { seen, note } = noted();
+    let request = 7;
+    const click: ToolFn = async () => void request++;
+    await runBatch(
+      { "browser.click": click, "browser.snapshot": note, "browser.text": note },
+      {
+        steps: ["snapshot", "click", "click", "text", "text"].map((tool) => ({ tool })),
+        snapshot: true,
+      },
+      ctx(),
+      () => request,
+    );
+    // Before anything has acted; after both clicks, from before the first; and then the page has been waited for.
+    expect(seen).toEqual([undefined, 7, undefined, undefined]);
+  });
+
+  it("the closing snapshot waits too, when nothing has read the page since", async () => {
+    const { seen, note } = noted();
+    await runBatch(
+      { "browser.click": async () => ({}), "browser.snapshot": note },
+      { steps: [{ tool: "click" }], snapshot: true },
+      ctx(),
+      () => 3,
+    );
+    expect(seen).toEqual([3]);
+  });
+
+  it("refuses more pictures than one message can carry", async () => {
+    const screenshot: ToolFn = async () => ({ data: "A".repeat(4_000_000), mime: "image/png" });
+    const r = await runBatch(
+      { "browser.screenshot": screenshot },
+      { steps: Array(3).fill({ tool: "screenshot" }) },
+      ctx(),
+    );
+    expect(r.results.map((x) => x.ok)).toEqual([true, true, false]);
   });
 });
 
@@ -270,21 +285,6 @@ describe("browser.draw path", () => {
     expect(p.length).toBe(21);
     const straight = drawPath(pts, { steps: 20 });
     expect(p[5]!.y).toBeGreaterThan(straight[5]!.y); // bends out between control points where a polyline stays straight
-  });
-});
-
-describe("covered targets", () => {
-  it("names what covers the target unless force is set", () => {
-    expect(() =>
-      assertNotCovered('div#consent role="dialog" "Cookie settings"', undefined),
-    ).toThrow(/covered by div#consent role="dialog" "Cookie settings"/);
-    try {
-      assertNotCovered("div", false);
-    } catch (e) {
-      expect((e as ToolError).code).toBe("covered");
-    }
-    expect(() => assertNotCovered("div", true)).not.toThrow();
-    expect(() => assertNotCovered(null, undefined)).not.toThrow();
   });
 });
 

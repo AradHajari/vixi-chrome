@@ -9,20 +9,23 @@
  * returns a JSON STRING (frames() returns a Promise of one). Failures never throw; they return
  * {"error": {"code", "message"}} with the codes of docs/PROTOCOL.md.
  *
- * Elements are addressed by {ref} (from a snapshot; stable for the life of the page), {selector} or viewport {x, y}.
+ * Elements are addressed by {ref} (from a snapshot; stable for the life of the page), {selector}, {name, role, near} (the
+ * words on it, as a person would say it) or viewport {x, y}.
  * Trusted input comes from the debugger; the synthetic click / type / press / hover / drag here are the fallback for a tab
  * whose debugger another program holds.
  *
  *   snapshot, text, dom, find      read the page: an outline with [ref=eN] handles, readable text, one element, a search
- *   resolve, focus, at             where an element is, what covers it, what is under a point
+ *   resolve, state, focus, at      where to click an element and whether it can be, what is under a point
  *   click, type, press, hover, select, scroll, drag, form_input, put_file + upload      act
  *   check                          is this text or selector on the page
  *   frames                         the handshake that gives iframe contents refs (background/tools/frames.ts)
  *   busy, activity                 tell the user's own input from the agent's, to report "the user changed the page"
+ *   scripted, focused              for the cursor: where an agent's own script clicks, where the keyboard's input goes
+ *   top                            scrolls to the top for a picture of the whole page, and back
  */
 (function () {
   "use strict";
-  var VERSION = "18";
+  var VERSION = "19";
   var root = typeof window !== "undefined" ? window : globalThis;
   if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
@@ -209,12 +212,15 @@
     return null;
   }
 
-  /** Element for {ref} or {selector}; with `allowFocused`, falls back to the focused element. */
+  /** Element for {ref}, {selector} or {name}; with `allowFocused`, falls back to the focused element. */
   function target(a, allowFocused) {
     if (a.ref != null && a.ref !== "") {
       var el = byRef(a.ref);
       if (!el)
-        throw new Fail("no_element", "no element with ref " + a.ref + " (take a new snapshot)");
+        throw new Fail(
+          "no_element",
+          "no element with ref " + a.ref + ": the page replaced it (take a new snapshot)",
+        );
       return el;
     }
     if (a.selector) {
@@ -222,12 +228,13 @@
       if (!s) throw new Fail("no_element", "no element matches " + a.selector);
       return s;
     }
+    if (a.name) return byName(a);
     if (allowFocused) {
       var f = deepActive();
       if (f && f !== document.body && f !== document.documentElement) return f;
       throw new Fail("no_element", "no element is focused; pass ref or selector");
     }
-    throw new Fail("invalid", "pass ref or selector");
+    throw new Fail("invalid", "pass ref, selector or name");
   }
 
   function textOfIds(el, ids) {
@@ -1128,20 +1135,28 @@
     }
   }
 
+  function viewport() {
+    return {
+      w: root.innerWidth || document.documentElement.clientWidth,
+      h: root.innerHeight || document.documentElement.clientHeight,
+    };
+  }
+
+  function round(n) {
+    return Math.round(n * 100) / 100;
+  }
+
   function centerOf(el) {
     var r = el.getBoundingClientRect();
-    var vw = root.innerWidth || document.documentElement.clientWidth;
-    var vh = root.innerHeight || document.documentElement.clientHeight;
+    var v = viewport();
     var l = Math.max(r.left, 0);
     var t = Math.max(r.top, 0);
-    var rr = Math.min(r.right, vw);
-    var b = Math.min(r.bottom, vh);
+    var rr = Math.min(r.right, v.w);
+    var b = Math.min(r.bottom, v.h);
     var inView = rr > l && b > t;
-    var x = inView ? (l + rr) / 2 : r.left + r.width / 2;
-    var y = inView ? (t + b) / 2 : r.top + r.height / 2;
     return {
-      x: Math.round(x * 100) / 100,
-      y: Math.round(y * 100) / 100,
+      x: round(inView ? (l + rr) / 2 : r.left + r.width / 2),
+      y: round(inView ? (t + b) / 2 : r.top + r.height / 2),
       width: r.width,
       height: r.height,
       in_viewport: inView,
@@ -1150,6 +1165,8 @@
 
   function deepElementFromPoint(x, y) {
     var el = document.elementFromPoint(x, y);
+    // Vixi's own bar lets Vixi's clicks through: what counts is what lies under it.
+    if (el && el.hasAttribute("data-vixi-overlay")) el = document.elementsFromPoint(x, y)[1];
     while (el && el.shadowRoot) {
       var inner = el.shadowRoot.elementFromPoint(x, y);
       if (!inner || inner === el) break;
@@ -1167,51 +1184,227 @@
     return false;
   }
 
+  /** The element around `el`, out of a shadow root too. */
+  function around(el) {
+    return el.parentElement || (el.getRootNode && el.getRootNode().host) || null;
+  }
+
+  // ------------------------------------------------------------------ where a click on an element has to land
+  /** The nearest element, `el` included, that a click is for: a button, a link, a label, a menu item … */
+  function clickableAround(el) {
+    for (var n = el; n; n = around(n)) {
+      if (
+        /^(a|button|summary|label|input|select|textarea|option)$/.test(tagOf(n)) ||
+        n.hasAttribute("onclick") ||
+        ACTION_ROLES[n.getAttribute("role")]
+      )
+        return n;
+    }
+    return null;
+  }
+
+  function isToggle(el) {
+    return (
+      (tagOf(el) === "input" && /^(checkbox|radio)$/i.test(el.type)) ||
+      /^(checkbox|radio|switch|menuitemcheckbox|menuitemradio)$/.test(el.getAttribute("role") || "")
+    );
+  }
+
+  /** Whether a click on `top` works on `el`: 2 for certain, 1 probably (nothing better was found), 0 no. */
+  function reaches(el, top) {
+    if (!top) return 0;
+    var owner = clickableAround(top);
+    // Something of its own inside el (the delete button of a row) takes the click.
+    if (contains(el, top)) return owner && owner !== el && contains(el, owner) ? 1 : 2;
+    if (owner && tagOf(owner) === "label" && owner.control === el) return 2;
+    // el is a part of a button, and so is what lies on it.
+    var whole = clickableAround(el);
+    if (whole && whole !== el && whole === owner) return 2;
+    // The drawn box or ripple of a styled checkbox, next to the real one in a small wrapper; not a panel over both.
+    var p = el.parentElement;
+    return isToggle(el) &&
+      p &&
+      p !== top &&
+      p.childElementCount <= 4 &&
+      contains(p, top) &&
+      top.getBoundingClientRect().height <= 64
+      ? 1
+      : 0;
+  }
+
+  function isShown(el) {
+    var r = el.getBoundingClientRect();
+    return isRendered(el) && r.width > 0 && r.height > 0;
+  }
+
+  /** What stands for `el` on the screen: itself, the labels of a checkbox that is hidden behind them, what spills out of an empty box. */
+  function shownParts(el) {
+    var more = [];
+    if (tagOf(el) === "input" && /^(checkbox|radio|file)$/i.test(el.type)) more = el.labels || [];
+    else if (!isShown(el)) more = el.children;
+    return [el].concat(Array.prototype.slice.call(more, 0, 5)).filter(isShown);
+  }
+
+  /** Points of a box to try, best first: its middle, the middle of each line of a wrapped link, then a grid. */
+  function pointsOf(el) {
+    var v = viewport();
+    var boxes = [el.getBoundingClientRect()].concat(
+      Array.prototype.slice.call(el.getClientRects(), 0, 6),
+    );
+    var points = [];
+    var add = function (r, fx, fy) {
+      var l = Math.max(r.left, 0);
+      var t = Math.max(r.top, 0);
+      var w = Math.min(r.right, v.w) - l;
+      var h = Math.min(r.bottom, v.h) - t;
+      if (w > 0 && h > 0) points.push({ x: round(l + w * fx), y: round(t + h * fy) });
+    };
+    boxes.forEach(function (r) {
+      add(r, 0.5, 0.5);
+    });
+    [0.15, 0.5, 0.85].forEach(function (fy) {
+      [0.1, 0.3, 0.7, 0.9].forEach(function (fx) {
+        add(boxes[0], fx, fy);
+      });
+    });
+    return points;
+  }
+
+  /** The point where a click reaches `el`, or null and what is in the way. `middle`: its middle if that will do at all. */
+  function clickPoint(el, parts, middle) {
+    var second = null;
+    var first = null;
+    for (var i = 0; i < parts.length; i++) {
+      var points = pointsOf(parts[i]);
+      for (var k = 0; k < points.length; k++) {
+        var top = deepElementFromPoint(points[k].x, points[k].y);
+        var how = reaches(el, top);
+        if (how === 2 || (how && middle)) return { at: points[k] };
+        if (how === 1 && !second) second = points[k];
+        if (!first) first = top;
+      }
+    }
+    return { at: second, cover: first };
+  }
+
+  /** Why the element would not react to a click now: "disabled", "aria-disabled", or "". */
+  function offReason(el) {
+    var whole = clickableAround(el) || el;
+    try {
+      if (whole.matches(":disabled")) return "disabled";
+    } catch (e) {
+      if (whole.disabled) return "disabled";
+    }
+    return el.closest("[aria-disabled=true]") ? "aria-disabled" : "";
+  }
+
+  var MOVES =
+    /^(transform|translate|scale|rotate|top|left|right|bottom|inset.*|width|height|margin.*)$/;
+  /** A menu or dialog still sliding in: what is under a point now will not be there in a moment. */
+  function isMoving(el) {
+    if (!document.getAnimations) return false;
+    return document.getAnimations().some(function (an) {
+      var fx = an.effect;
+      if (an.playState !== "running" || !fx || !fx.target || !contains(fx.target, el)) return false;
+      var t = fx.getComputedTiming();
+      if (!isFinite(t.endTime) || t.endTime - (t.localTime || 0) > 1500) return false; // decoration that goes on
+      return fx.getKeyframes().some(function (k) {
+        return Object.keys(k).some(function (name) {
+          return MOVES.test(name);
+        });
+      });
+    });
+  }
+
+  function checkedState(el) {
+    if (!isToggle(el)) return undefined;
+    return tagOf(el) === "input" ? !!el.checked : el.getAttribute("aria-checked") === "true";
+  }
+
+  /** Where to click an element, and what keeps it from being clicked: hidden, covered, off or moving. */
   function resolve(a) {
     var el = target(a, false);
-    if (a.scroll !== false) scrollIntoViewIfNeeded(el);
-    var c = centerOf(el);
-    var covered = null;
-    if (layoutAvailable() && c.in_viewport) {
-      var top = deepElementFromPoint(c.x, c.y);
-      if (
-        top &&
-        !contains(el, top) &&
-        !contains(top, el) &&
-        !labels(top, el) &&
-        !top.hasAttribute("data-vixi-overlay")
-      )
-        covered = coverName(top);
+    if (a.measure) return Object.assign({ tag: tagOf(el) }, centerOf(el));
+    var layout = layoutAvailable();
+    var parts = layout ? shownParts(el) : [el];
+    var shown = parts[0] || el;
+    // A checkbox hidden behind its label is a dot somewhere near it: the label is what has to be on the screen.
+    if (parts.length > 1 && shown === el) {
+      var r = el.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) shown = parts[1];
     }
+    if (a.scroll !== false) scrollIntoViewIfNeeded(shown);
+    var c = centerOf(shown);
+    var spot = layout && parts.length ? clickPoint(el, parts, a.middle) : { at: null };
     var secret = secretKind(el);
-    return {
-      x: c.x,
-      y: c.y,
+    var res = {
+      x: spot.at ? spot.at.x : c.x,
+      y: spot.at ? spot.at.y : c.y,
       width: c.width,
       height: c.height,
       tag: tagOf(el),
+      ref: refOf(el),
       in_viewport: c.in_viewport,
-      covered: covered,
+      covered: null,
       // For the AI cursor's label (never a value): the element's accessible name, and "password" / "hidden" for fields whose name stays out of it.
       name: secret === "hidden" ? "" : cursorName(el),
       secret: secret,
     };
+    var off = offReason(el);
+    if (layout && !parts.length) res.hidden = true;
+    else if (layout && c.in_viewport && !spot.at) {
+      if ((styleOf(clickableAround(el) || el) || {}).pointerEvents === "none") off = "no-pointer";
+      else if (spot.cover) {
+        res.covered = coverName(spot.cover);
+        if (contains(spot.cover, el)) res.behind = true;
+      }
+    }
+    if (off) res.off = off;
+    if (layout && isMoving(el)) res.moving = true;
+    var checked = checkedState(el);
+    if (checked !== undefined) res.checked = checked;
+    if (checked !== undefined || a.want) res.control = controlKind(el);
+    var is = a.name && !a.ref && !a.selector ? roleAndName(el) : null;
+    if (is && plain(is.name) !== plain(a.name)) res.matched = is.role + " " + q(is.name);
+    return res;
   }
 
-  /** `top` is (inside) a <label> for the control `el`: clicking it reaches el. */
-  function labels(top, el) {
-    for (var n = top; n && n.nodeType === 1; n = n.parentElement) {
-      if (tagOf(n) === "label") return n.control === el || contains(n, el);
+  /** How a form control is filled in. */
+  function controlKind(el) {
+    var t = tagOf(el);
+    if (isToggle(el)) return isRadio(el) ? "radio" : "checkbox";
+    if (t === "select") return "select";
+    if (t === "input" && el.type === "file") return "file";
+    if (/^(range|color|date|time|datetime-local|month|week)$/.test(t === "input" ? el.type : ""))
+      return "value";
+    var suggests =
+      el.getAttribute("role") === "combobox" ||
+      /^(list|both)$/.test(el.getAttribute("aria-autocomplete") || "");
+    if (isTextControl(el) && !el.readOnly) return suggests ? "suggest" : "text";
+    if (isEditable(el)) return "text";
+    return "list"; // a button or box that opens a list of options
+  }
+
+  function isRadio(el) {
+    return tagOf(el) === "input"
+      ? el.type === "radio"
+      : /^(radio|menuitemradio)$/.test(el.getAttribute("role") || "");
+  }
+
+  /** What an action left the element in: a checkbox's mark, a field's text (unless it is secret). */
+  function state(a) {
+    var el = target(a, false);
+    var res = {};
+    var checked = checkedState(el);
+    if (checked !== undefined) res.checked = checked;
+    if (!secretKind(el)) {
+      if (isTextControl(el)) res.value = String(el.value || "");
+      else if (isEditable(el)) {
+        res.value = elementText(el);
+        res.editable = true;
+      } else if (checked === undefined) res.value = clip(elementText(el), 200);
     }
-    // A styled checkbox or radio: the control sits under its own drawn box, a sibling in a small wrapper.
-    var p = el.parentElement;
-    var toggle = tagOf(el) === "input" ? el.type : el.getAttribute("role");
-    return (
-      /^(checkbox|radio|switch)$/i.test(toggle || "") &&
-      !!p &&
-      p.childElementCount <= 4 &&
-      contains(p, top)
-    );
+    return res;
   }
 
   /** `div role="dialog" "Cookie settings"`: what sits on top of a click target. */
@@ -2715,6 +2908,240 @@
     return res;
   }
 
+  // ------------------------------------------------------------------ an element by the words on it
+  var USABLE =
+    "a[href],area[href],button,input,select,textarea,summary,[role],[tabindex],[contenteditable],[onclick]";
+  var CONTROLS =
+    /^(textbox|searchbox|combobox|listbox|checkbox|radio|switch|slider|spinbutton|file)$/;
+
+  /** For comparing names: case, spacing and the star or colon after a label do not count. */
+  function plain(s) {
+    return squash(s)
+      .toLowerCase()
+      .replace(/[\s:*…]+$/, "");
+  }
+
+  /** Role and name as the outline gives them; null for an element that is not there to be used. */
+  function roleAndName(el) {
+    var c = classify(el, styleOf(el));
+    return c && c.kind === "action"
+      ? { role: c.role, name: describeAction(el, c.role).name }
+      : null;
+  }
+
+  /** Whether an element can be what an action needs: a field to type into, a list, a form control, an option of an open list. */
+  function suits(el, role, want) {
+    if (want === "edit") return isTextControl(el) || isEditable(el);
+    if (want === "select") return tagOf(el) === "select";
+    if (want === "control")
+      return CONTROLS.test(role) || el.getAttribute("aria-haspopup") === "listbox";
+    if (want === "toggle") return isToggle(el);
+    if (want === "option") return /^(option|menuitem|menuitemradio|treeitem)$/.test(role);
+    return true;
+  }
+
+  /** Text without spaces: "Chart" in "C<u>h</u>art", and a name whose parts are laid out as separate boxes. */
+  function flat(s) {
+    return String(s || "")
+      .replace(/\s+/g, "")
+      .toLowerCase();
+  }
+
+  /** A quick no for most of the page, before the costly work of naming an element. */
+  function mayBeCalled(el, want) {
+    if (/^(input|select|textarea)$/.test(tagOf(el)) || isEditable(el)) return true;
+    if (el.shadowRoot || el.hasAttribute("aria-labelledby")) return true;
+    if (el.querySelector("[alt],[aria-label],svg title,slot")) return true;
+    return (
+      flat(
+        [el.textContent, el.getAttribute("aria-label"), el.getAttribute("title")].join(" "),
+      ).indexOf(flat(want)) >= 0
+    );
+  }
+
+  /** How well a name fits: 4 the same, 3 the same as the placeholder or title, 2 has it as whole words, 1 has it, 0 not. */
+  function nameFit(el, name, want) {
+    var n = plain(name);
+    if (n === want) return 4;
+    var other = ["placeholder", "title", "aria-label", "alt"].some(function (at) {
+      return plain(el.getAttribute(at)) === want;
+    });
+    if (other) return 3;
+    var has = hasWord(n, want);
+    return has === 2 || want.length > 2 ? has : 0;
+  }
+
+  /** The innermost elements that show exactly these words, for what has a click handler but no role. */
+  function byText(want) {
+    var hits = [];
+    var tw = document.createTreeWalker(document.body || document.documentElement, 4, null);
+    for (var node = tw.nextNode(); node; node = tw.nextNode()) {
+      var el = node.parentElement;
+      if (el && !SKIP[tagOf(el)] && plain(node.nodeValue) === want && hits.indexOf(el) < 0)
+        hits.push(el);
+    }
+    return hits;
+  }
+
+  /** Those of `list` with the words `near` closest by: the smallest part of the page that holds both is the smallest. */
+  function closestTo(list, near) {
+    var sizes = new Map();
+    var want = flat(near);
+    var size = function (box) {
+      if (!sizes.has(box)) {
+        var t = flat(box.textContent);
+        sizes.set(box, t.indexOf(want) >= 0 ? t.length : -1);
+      }
+      return sizes.get(box);
+    };
+    var best = Infinity;
+    var at = list.map(function (el) {
+      for (var box = around(el); box; box = around(box)) {
+        var n = size(box);
+        if (n < 0) continue;
+        best = Math.min(best, n);
+        return n;
+      }
+      return Infinity;
+    });
+    return list.filter(function (_el, i) {
+      return at[i] === best && best < Infinity;
+    });
+  }
+
+  /** What is in front, when a dialog is open or something covers the others. */
+  function inFront(list) {
+    var modal = list.filter(function (el) {
+      for (var n = el; n; n = around(n)) {
+        if (n.getAttribute("aria-modal") === "true") return true;
+        try {
+          if (n.matches("dialog:modal")) return true;
+        } catch (e) {
+          /* :modal is not known here */
+        }
+      }
+      return false;
+    });
+    if (modal.length) return modal;
+    var covered = function (el) {
+      return centerOf(el).in_viewport && !clickPoint(el, shownParts(el)).at;
+    };
+    var free = list.filter(function (el) {
+      return !covered(el);
+    });
+    return free.length ? free : list;
+  }
+
+  /** What tells one of several equal names from the next: its table row, or the text around it. */
+  function whereabouts(el) {
+    var row = rowText(el);
+    if (row) return clip(row, 60);
+    var own = squash(el.textContent).length;
+    for (var box = around(el), i = 0; box && i < 5; box = around(box), i++) {
+      var t = squash(box.textContent);
+      if (t.length > own + 2) return clip(t, 60);
+    }
+    return "";
+  }
+
+  function byName(a) {
+    var want = plain(a.name);
+    if (!want) throw new Fail("invalid", "name is empty");
+    var role = a.role ? String(a.role).toLowerCase() : "";
+    var roles = role ? [role].concat(FIND_ROLES[role] || []) : null;
+    var asked = (role ? role + " " : "") + q(clip(a.name, 80));
+    var fits = [];
+    var best = 0;
+    deepAll(USABLE).forEach(function (el) {
+      if (!mayBeCalled(el, want)) return;
+      var is = roleAndName(el);
+      if (!is || (roles && roles.indexOf(is.role) < 0) || !suits(el, is.role, a.want)) return;
+      var fit = nameFit(el, is.name, want);
+      if (!fit) return;
+      fits.push({ el: el, fit: fit });
+      best = Math.max(best, fit);
+    });
+    var list = fits
+      .filter(function (f) {
+        return f.fit === best;
+      })
+      .map(function (f) {
+        return f.el;
+      });
+    if (!list.length && !roles && (!a.want || a.want === "option")) list = byText(want);
+    if (a.outside) {
+      var box = byRef(a.outside);
+      list = list.filter(function (el) {
+        return !box || !contains(box, el);
+      });
+    }
+    var found = list.length;
+    list = list.filter(function (el) {
+      return (
+        !el.closest("[hidden],[aria-hidden=true],[inert]") &&
+        (!layoutAvailable() || shownParts(el).length > 0)
+      );
+    });
+    // Of a menu item and the link inside it, both with the same words, the link.
+    list = list.filter(function (el) {
+      return !list.some(function (other) {
+        return other !== el && contains(el, other);
+      });
+    });
+    if (!list.length)
+      throw new Fail(
+        "no_element",
+        found
+          ? asked + " is on the page but hidden (in a closed menu or dialog?)"
+          : missing(a, asked),
+      );
+    if (list.length > 1 && a.near) {
+      list = closestTo(list, a.near);
+      if (!list.length)
+        throw new Fail("no_element", asked + ": the words " + q(a.near) + " are not on the page");
+    }
+    if (list.length > 1) list = inFront(list);
+    if (list.length > 1)
+      throw new Fail(
+        "ambiguous",
+        list.length +
+          " elements match " +
+          asked +
+          ": " +
+          list
+            .slice(0, 6)
+            .map(function (el) {
+              var around = whereabouts(el);
+              return refOf(el) + (around ? " (" + around + ")" : "");
+            })
+            .join("; ") +
+          (list.length > 6 ? "; …" : "") +
+          ". Pass one of these refs, or near: words next to the right one.",
+      );
+    return list[0];
+  }
+
+  function missing(a, asked) {
+    var closest = [];
+    try {
+      closest = findByQuery({ query: a.name, limit: 3 }).matches;
+    } catch (e) {
+      /* no words to look for */
+    }
+    return (
+      "nothing on the page is called " +
+      asked +
+      (closest.length
+        ? ". Closest: " +
+          closest
+            .map(function (m) {
+              return m.ref + " " + m.role + " " + q(clip(m.name, 60));
+            })
+            .join(", ")
+        : "")
+    );
+  }
+
   // ------------------------------------------------------------------ form_input (set a control's value by ref)
   function truthy(v) {
     if (typeof v === "boolean") return v;
@@ -3064,6 +3491,7 @@
   }
 
   var uploads = {};
+  var MAX_FILE = 50 * 1024 * 1024;
 
   function b64ToBytes(b64) {
     var bin = atob(String(b64));
@@ -3087,9 +3515,9 @@
     var bytes = b64ToBytes(a.data_b64 || "");
     u.parts[Number(a.index) || 0] = bytes;
     u.size += bytes.length;
-    if (u.size > 12 * 1024 * 1024) {
+    if (u.size > MAX_FILE) {
       delete uploads[id];
-      throw new Fail("invalid", "file is too large (max 12 MB)");
+      throw new Fail("invalid", "file is too large (max 50 MB)");
     }
     var got = 0;
     for (var i = 0; i < u.total; i++) if (u.parts[i]) got++;
@@ -3279,6 +3707,8 @@
     // When the input was made, not when a busy page got round to it: by then Vixi's own may look like the user's.
     var late = Math.max(0, performance.now() - e.timeStamp) || 0;
     if (!e.isTrusted || Date.now() - late < act.busyUntil) return;
+    // Chrome marks these trusted when a script clicks a checkbox or its label; a person's own come with a click or a key.
+    if (e.type === "input" && (!e.inputType || Date.now() < script.until)) return;
     // The Vixi indicator's own buttons are the user using Vixi, not the user changing the page.
     if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-vixi-overlay")) return;
     act.n++;
@@ -3301,6 +3731,75 @@
     return { ok: true };
   }
 
+  // ------------------------------------------------------------------ what an agent's own script does, shown by the cursor
+  var script = { until: 0, shownAt: 0 };
+  var SCRIPT_EVENTS = ["click", "input"];
+  var CURSOR_EVERY_MS = 120;
+  function onScripted(e) {
+    var now = Date.now();
+    var overlay = root.__vixiOverlay;
+    if (now >= script.until || e.isTrusted || !overlay || now - script.shownAt < CURSOR_EVERY_MS)
+      return;
+    var el = e.composedPath ? e.composedPath()[0] : e.target;
+    if (!el || el.nodeType !== 1 || !isShown(el)) return;
+    var c = centerOf(el);
+    if (!c.in_viewport) return;
+    script.shownAt = now;
+    var typing = e.type === "input" && (isTextControl(el) || isEditable(el));
+    var name = secretKind(el) ? "" : clip(cursorName(el), 40);
+    if (/\S{28}/.test(name)) name = ""; // a key or a token, not a name
+    var key = typing ? "type" : "click";
+    overlay.apply({
+      type: "vixi:overlay",
+      op: "cursor",
+      action: key,
+      x: c.x,
+      y: c.y,
+      brief: true,
+      labelKey: name ? key : key + "Any",
+      labelArg: name || undefined,
+    });
+  }
+  SCRIPT_EVENTS.forEach(function (t) {
+    root.addEventListener(t, onScripted, { capture: true, passive: true });
+  });
+
+  function scripted(a) {
+    script.until = Date.now() + Math.max(0, Math.min(Number(a.ms) || 0, 600000));
+    return { ok: true };
+  }
+
+  // ------------------------------------------------------------------ dialogs and messages that came up
+  var NOTICES =
+    "dialog[open],[role=dialog],[role=alertdialog],[role=alert],[role=status],[aria-live=assertive]";
+  var toldOf = new WeakMap(); // the dialog or message → its words when they were last reported
+  /** Those on the page whose words are new since the last call. */
+  function notices() {
+    var news = [];
+    var seen = [];
+    var list = document.querySelectorAll(NOTICES);
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      if (isHidden(el, styleOf(el)) || (layoutAvailable() && !isShown(el))) continue;
+      var inside = seen.some(function (o) {
+        return contains(o, el);
+      });
+      if (inside) continue;
+      seen.push(el);
+      var words = clip(elementText(el), 200);
+      if (!words || toldOf.get(el) === words) continue;
+      toldOf.set(el, words);
+      news.push(
+        (el.getAttribute("role") || tagOf(el)) +
+          " [ref=" +
+          refOf(el) +
+          "] " +
+          JSON.stringify(words),
+      );
+    }
+    return news.slice(0, 3);
+  }
+
   function activity(a) {
     var r = {
       changed: act.n > 0,
@@ -3310,6 +3809,7 @@
       age_ms: act.ts ? Date.now() - act.ts : null,
       url: location.href,
       title: document.title,
+      appeared: notices(),
     };
     if (a.reset !== false) {
       act.n = 0;
@@ -3323,7 +3823,39 @@
     ACT_EVENTS.forEach(function (t) {
       root.removeEventListener(t, onUser, { capture: true });
     });
+    SCRIPT_EVENTS.forEach(function (t) {
+      root.removeEventListener(t, onScripted, { capture: true });
+    });
   };
+
+  // ------------------------------------------------------------------ a picture of the whole page
+  var scrolledFrom = null;
+  /** Scrolls the page to its top, where sticky and fixed parts belong in such a picture; `back` returns to where it was. */
+  function top(a) {
+    if (a.back) {
+      if (scrolledFrom) root.scrollTo(Object.assign({ behavior: "instant" }, scrolledFrom));
+      scrolledFrom = null;
+      return { ok: true };
+    }
+    var pane = scrollTarget();
+    scrolledFrom = root.scrollX || root.scrollY ? { left: root.scrollX, top: root.scrollY } : null;
+    if (scrolledFrom) root.scrollTo({ left: 0, top: 0, behavior: "instant" });
+    return { moved: !!scrolledFrom, pane: pane ? refOf(pane) : null };
+  }
+
+  /** The point where the keyboard's input goes, for the cursor; null when nothing has the focus. */
+  function focused() {
+    var el = deepActive();
+    if (!el || el === document.body || el === document.documentElement || !isShown(el))
+      return { at: null };
+    var c = centerOf(el);
+    var secret = secretKind(el);
+    return {
+      at: c.in_viewport ? { x: c.x, y: c.y } : null,
+      name: secret === "hidden" ? "" : cursorName(el),
+      secret: secret,
+    };
+  }
 
   function found(a) {
     if (a.selector) {
@@ -3347,6 +3879,7 @@
     snapshot: api(snapshot),
     text: api(text),
     resolve: api(resolve),
+    state: api(state),
     focus: api(focus),
     click: api(click),
     type: api(type),
@@ -3366,6 +3899,9 @@
     frames: frames,
     busy: api(busy),
     activity: api(activity),
+    scripted: api(scripted),
+    top: api(top),
+    focused: api(focused),
   };
   try {
     Object.defineProperty(root, "__vixiAgent", {

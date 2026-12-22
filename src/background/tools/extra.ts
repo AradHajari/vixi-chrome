@@ -2,9 +2,12 @@
 // browser.mouse (raw pointer primitives) and browser.handoff (hand the tab to the user until they press Continue).
 import { type ToolArgs, type ToolContext, ToolError, type ToolFn } from "../dispatcher";
 import {
+  ACTS,
+  READS,
   type ToolDeps,
   needsDebugger,
   num,
+  requestsSince,
   str,
   strokeArea,
   tabTool,
@@ -13,7 +16,7 @@ import {
 } from "./common";
 import { BATCH_STEPS } from "../../shared/batch";
 import { modMask } from "./keymap";
-import { follower, isShown } from "./cursor";
+import { MAX_GLIDE_MS, follower, isShown } from "./cursor";
 import { agentCall } from "./page";
 import { sleep, tabUrl } from "./tabs";
 
@@ -176,13 +179,8 @@ export interface BatchStepResult {
   error?: { code: string; message: string };
 }
 
-/** How long a step waits for its target: the step before it is often what brings it up (a menu, a dialog, an overlay closing). */
-export const TARGET_WAIT_MS = 2000;
-const TARGET_POLL_MS = 100;
-
-/** The target is not there yet, or something is still on top of it. A ref names an element that existed: waiting cannot bring it back. */
-const targetNotReady = (e: unknown, args: ToolArgs) =>
-  e instanceof ToolError && (e.code === "covered" || (e.code === "no_element" && args.ref == null));
+/** The pictures of one batch, in base64 characters: they travel in one message (connection.ts). */
+const MAX_PICTURES = 6_000_000;
 
 const asError = (e: unknown) => ({
   code: e instanceof ToolError ? e.code : "invalid",
@@ -193,12 +191,19 @@ const asError = (e: unknown) => ({
  * browser.batch: steps in order, up to the first that fails unless continueOnError. Every step runs in the batch's `tab`
  * unless it names its own: a step that opens a new tab does not move the later ones there.
  */
-export async function runBatch(tools: Record<string, ToolFn>, args: ToolArgs, ctx: ToolContext) {
+export async function runBatch(
+  tools: Record<string, ToolFn>,
+  args: ToolArgs,
+  ctx: ToolContext,
+  lastRequest: () => number = () => 0,
+) {
   const { steps, tab } = args;
   if (!Array.isArray(steps) || steps.length === 0)
     throw new ToolError("invalid", "steps must be a non-empty array of {tool, args}");
   if (steps.length > 50) throw new ToolError("invalid", "at most 50 steps per batch");
   const inTab = tab != null ? { tab } : {};
+  let pictures = 0;
+  let since: number | undefined; // set by a step that acts, until one has waited for the page (settle.ts)
   // Each step reports where the tab is; say it again only when it changed (a long batch repeated it for every click).
   let page = "";
   const samePage = (result: unknown) => {
@@ -233,22 +238,26 @@ export async function runBatch(tools: Record<string, ToolFn>, args: ToolArgs, ct
         ? (step.args as ToolArgs)
         : {}),
     };
+    if (tool === "browser.screenshot" && pictures > MAX_PICTURES)
+      return refused("invalid", "too many pictures for one batch: take the rest in another");
+    const before = lastRequest();
     const stepCtx: ToolContext = {
       ...ctx,
       callId: `${ctx.callId}#${i}`,
       tool,
-      batch: { more: i < steps.length - 1 },
+      batch: { more: i < steps.length - 1, ...(since != null ? { since } : {}) },
     };
-    const giveUpAt = Date.now() + TARGET_WAIT_MS;
-    for (;;) {
-      try {
-        return { tool, ok: true, result: samePage(await fn(stepArgs, stepCtx)) };
-      } catch (e) {
-        if (ctx.signal.aborted) throw ctx.signal.reason;
-        if (!targetNotReady(e, stepArgs) || Date.now() >= giveUpAt)
-          return { tool, ok: false, error: asError(e) };
-        await sleep(TARGET_POLL_MS, ctx.signal);
-      }
+    try {
+      const result = samePage(await fn(stepArgs, stepCtx));
+      if (tool === "browser.screenshot")
+        pictures += str((result as { data?: unknown }).data).length;
+      return { tool, ok: true, result };
+    } catch (e) {
+      if (ctx.signal.aborted) throw ctx.signal.reason;
+      return { tool, ok: false, error: asError(e) };
+    } finally {
+      if (ACTS.has(tool)) since ??= before;
+      else if (READS.has(tool)) since = undefined;
     }
   };
 
@@ -265,7 +274,11 @@ export async function runBatch(tools: Record<string, ToolFn>, args: ToolArgs, ct
   if (args.snapshot === true && !held && tools["browser.snapshot"]) {
     snapshot = await tools["browser.snapshot"](
       { ...inTab, interactiveOnly: args.interactiveOnly !== false },
-      { ...ctx, tool: "browser.snapshot" },
+      {
+        ...ctx,
+        tool: "browser.snapshot",
+        batch: { more: false, ...(since != null ? { since } : {}) },
+      },
     ).catch((e: Error) => ({ error: asError(e) }));
   }
   return {
@@ -324,7 +337,12 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
         Array.isArray(args.steps) &&
         args.steps.every((st) => (st as { args?: ToolArgs } | null)?.args?.tab != null);
       const tab = perStep ? undefined : String((await d.workspace.resolveTab(args.tab)).id);
-      return runBatch(tools, { ...args, tab }, ctx);
+      if (!tab) return runBatch(tools, args, ctx);
+      const id = Number(tab);
+      const lastRequest = () => (cdp.hasLog(id) ? cdp.log(id).lastSeq : 0);
+      const since = lastRequest();
+      const res = await runBatch(tools, { ...args, tab }, ctx, lastRequest);
+      return { ...res, ...requestsSince(d, id, since) };
     },
 
     "browser.draw": tabTool(d, "browser.draw", {}, async (args, s) => {
@@ -361,7 +379,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
       const arrive = await d.workspace
         .cursor(id, { action: "drag", labelKey: "drawing", x: first.x, y: first.y })
         .catch(() => 0);
-      if (arrive && (await isShown(id))) await sleep(Math.min(arrive, 500), s.signal);
+      if (arrive && (await isShown(id))) await sleep(Math.min(arrive, MAX_GLIDE_MS), s.signal);
       const follow = await follower(d, id, "drawing");
       await trusted(
         d,

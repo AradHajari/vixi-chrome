@@ -155,7 +155,7 @@ describe("redaction of URLs and secrets outside URL fields", () => {
 });
 
 describe("DevTools queries", () => {
-  it("accepts both warn and warning, and numbers requests with the cursor since takes", () => {
+  it("accepts both warn and warning", () => {
     const log = new TabLog(() => 0);
     log.onEvent("Runtime.consoleAPICalled", {
       type: "warning",
@@ -163,16 +163,6 @@ describe("DevTools queries", () => {
     });
     expect(log.consoleQuery({ level: "warning" }).total).toBe(1);
     expect(log.consoleQuery({ level: "warn" }).total).toBe(1);
-    for (const id of ["1", "2"])
-      log.onEvent("Network.requestWillBeSent", {
-        requestId: id,
-        request: { url: `https://a.test/${id}` },
-      });
-    const all = log.networkQuery();
-    expect(all.requests.map((r) => r.seq)).toEqual([1, 2]);
-    expect(log.networkQuery({ since: all.requests[0]!.seq }).requests.map((r) => r.id)).toEqual([
-      "2",
-    ]);
   });
 });
 

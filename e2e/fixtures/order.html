@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture order</title>
+    <style>
+      body {
+        font: 16px sans-serif;
+        margin: 0;
+        height: 2600px;
+      }
+      header {
+        position: sticky;
+        top: 0;
+        height: 50px;
+        background: rgb(255 0 0);
+        z-index: 5;
+      }
+      main {
+        padding: 16px 40px;
+      }
+      /* A radio as component libraries draw it: the real one is a dot nobody can see, its label is what is on the screen. */
+      .drawn input {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        clip: rect(0, 0, 0, 0);
+      }
+      .drawn label {
+        padding: 6px 12px;
+        border: 1px solid #888;
+      }
+      #loading {
+        display: none;
+        position: fixed;
+        inset: 0;
+        background: rgb(0 0 0 / 0.4);
+        z-index: 9;
+      }
+      [role="listbox"] {
+        position: absolute;
+        margin: 0;
+        padding: 0;
+        background: #fff;
+        border: 1px solid #888;
+        z-index: 6;
+      }
+    </style>
+  </head>
+  <body>
+    <header>Orders</header>
+    <main>
+      <table>
+        <tr>
+          <td>Northwind</td>
+          <td><button type="button" data-row="Northwind">Edit</button></td>
+        </tr>
+        <tr>
+          <td>Contoso</td>
+          <td><button type="button" data-row="Contoso">Edit</button></td>
+        </tr>
+      </table>
+      <form id="form" onsubmit="return false;">
+        <p>
+          <label>Customer <input id="customer" /></label>
+        </p>
+        <p>
+          <label>Code <input id="code" maxlength="4" /></label>
+        </p>
+        <p>
+          <label>Due date <input id="due" type="date" /></label>
+        </p>
+        <p>
+          <label for="country">Country</label>
+          <select id="country">
+            <option value="">Choose…</option>
+            <option value="ca">Canada</option>
+            <option value="us">United States</option>
+          </select>
+        </p>
+        <p>
+          <span id="carrier-label">Carrier</span>
+          <button
+            type="button"
+            id="carrier"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-labelledby="carrier-label carrier"
+          >
+            None
+          </button>
+        </p>
+        <p>
+          <label for="city">City</label>
+          <input id="city" role="combobox" aria-autocomplete="list" aria-expanded="false" />
+        </p>
+        <fieldset class="drawn">
+          <legend>Size</legend>
+          <input type="radio" name="size" id="small" value="small" /><label for="small"
+            >Small</label
+          >
+          <input type="radio" name="size" id="large" value="large" /><label for="large"
+            >Large</label
+          >
+        </fieldset>
+        <p>
+          <label><input id="fragile" type="checkbox" /> Fragile</label>
+        </p>
+        <button id="save" type="button" disabled>Save order</button>
+      </form>
+      <p id="out"></p>
+      <div id="pane" style="height: 120px; overflow: auto">
+        <div style="height: 900px">Long list</div>
+      </div>
+    </main>
+    <div id="loading">Loading</div>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const out = (text) => ($("out").textContent = text);
+      for (const b of document.querySelectorAll("[data-row]"))
+        b.onclick = () => out("editing " + b.dataset.row);
+
+      const customer = $("customer");
+      customer.addEventListener("input", () =>
+        // As a form that checks with its server first.
+        setTimeout(() => ($("save").disabled = !customer.value), 300),
+      );
+      $("save").onclick = async () => {
+        const res = await fetch("/refuse", { method: "POST", body: "{}" });
+        if (res.ok) return;
+        const alert = document.createElement("div");
+        alert.setAttribute("role", "alert");
+        alert.textContent = "Customer is on hold";
+        document.body.append(alert);
+      };
+
+      /** A list of options that opens a moment later, somewhere else in the document. */
+      function list(owner, options, pick) {
+        document.querySelector("[role=listbox]")?.remove();
+        const box = document.createElement("ul");
+        box.setAttribute("role", "listbox");
+        for (const text of options) {
+          const li = document.createElement("li");
+          li.setAttribute("role", "option");
+          li.textContent = text;
+          li.onclick = () => {
+            pick(text);
+            box.remove();
+          };
+          box.append(li);
+        }
+        const r = owner.getBoundingClientRect();
+        box.style.left = r.left + "px";
+        box.style.top = r.bottom + scrollY + "px";
+        document.body.append(box);
+      }
+      $("carrier").onclick = () =>
+        setTimeout(
+          () => list($("carrier"), ["None", "Air", "Sea"], (t) => ($("carrier").textContent = t)),
+          200,
+        );
+      const cities = ["Montreal", "Montpellier", "Toronto"];
+      $("city").addEventListener("input", (e) => {
+        if (!e.isTrusted) return;
+        const typed = $("city").value.toLowerCase();
+        setTimeout(() => {
+          const found = cities.filter((c) => c.toLowerCase().startsWith(typed));
+          list($("city"), found, (t) => {
+            $("city").value = t;
+            $("city").dataset.picked = t;
+          });
+        }, 200);
+      });
+
+      /** Covers the page for `ms`, as a page that is loading does. */
+      window.cover = (ms) => {
+        $("loading").style.display = "block";
+        if (ms) setTimeout(() => ($("loading").style.display = "none"), ms);
+      };
+    </script>
+  </body>
+</html>

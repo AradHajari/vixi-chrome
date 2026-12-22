@@ -1,6 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { aim, clipName, cursorLabel, hostLabel, safeName } from "../src/background/tools/cursor";
-import { keyMayOpenPopup } from "../src/background/tools/index";
+import { keyMayOpenPopup } from "../src/background/tools/act";
+import type { Scope } from "../src/background/tools/common";
+import {
+  STATUS,
+  aim,
+  clipName,
+  cursorLabel,
+  follower,
+  hostLabel,
+  safeName,
+  showStatus,
+} from "../src/background/tools/cursor";
 import { CURSOR_STRINGS, LOCALES, STRINGS } from "../src/page/overlay-i18n";
 import type { OverlayMsg } from "../src/page/overlay";
 
@@ -159,127 +169,143 @@ describe("cursor strings", () => {
   });
 });
 
-describe("aim (the message flow of a tool call)", () => {
+type Cursor = Omit<OverlayMsg, "type" | "op">;
+/** A tab whose page answers cursor messages with `ms` of glide. */
+function onScreen(o: { ms?: number; active?: boolean; window?: string; batch?: boolean } = {}) {
+  vi.stubGlobal("chrome", {
+    tabs: { get: async () => ({ active: o.active ?? true, windowId: 1 }) },
+    windows: { get: async () => ({ state: o.window ?? "normal" }) },
+  });
+  const sent: Cursor[] = [];
+  const said: Array<string | undefined> = [];
+  const workspace = {
+    cursor: async (_tab: number, m: Cursor) => {
+      sent.push(m);
+      return o.ms ?? 0;
+    },
+    status: async (_tab: number, key?: string) => void said.push(key),
+  };
+  const s = {
+    d: { workspace },
+    t: { id: 1 },
+    ctx: o.batch ? { batch: { more: true } } : {},
+    signal: new AbortController().signal,
+  } as unknown as Scope;
+  return { sent, said, s };
+}
+
+describe("aim: the cursor goes to what an action is for, before the action", () => {
   afterEach(() => vi.unstubAllGlobals());
-  function deps(state: "active" | "takeover" = "active", ms = 0, shown = true) {
-    vi.stubGlobal("chrome", { tabs: { get: async () => ({ active: shown }) } });
-    const sent: Array<Omit<OverlayMsg, "type" | "op">> = [];
-    const workspace = {
-      stateOf: () => state,
-      cursor: async (_tab: number, m: Omit<OverlayMsg, "type" | "op">) => {
-        sent.push(m);
-        return ms;
-      },
-    };
-    return { sent, d: { workspace } as never };
-  }
+  const took = async (p: Promise<unknown>) => {
+    const started = Date.now();
+    await p;
+    return Date.now() - started;
+  };
 
-  it("sends a cursor message with the label and the point for {x, y} and waits for the glide", async () => {
-    const { sent, d } = deps("active", 30);
-    const t0 = Date.now();
-    await aim(d, 1, "click", { x: 120, y: 80 });
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(25);
-    expect(sent).toEqual([{ action: "click", labelKey: "clickAny", x: 120, y: 80 }]);
+  it("waits until the cursor has arrived, in a batch too, and says that it did", async () => {
+    const { sent, s } = onScreen({ ms: 160, batch: true });
+    let waited = false;
+    const ms = await took(
+      aim(s, "click", {}, { x: 120, y: 80, name: "Save" }).then((w) => (waited = w)),
+    );
+    expect(sent).toEqual([
+      { action: "click", labelKey: "click", labelArg: "Save", x: 120, y: 80, brief: true },
+    ]);
+    expect(waited).toBe(true);
+    expect(ms).toBeGreaterThanOrEqual(155);
   });
 
-  it("does not wait for a glide nobody sees in a background tab", async () => {
-    const { sent, d } = deps("active", 5000, false);
-    const t0 = Date.now();
-    await aim(d, 1, "click", { x: 120, y: 80 });
-    expect(Date.now() - t0).toBeLessThan(500);
-    expect(sent).toHaveLength(1);
-  });
-
-  it("does not wait when asked not to, and sends no point for a call without a target", async () => {
-    const { sent, d } = deps("active", 5000);
-    const t0 = Date.now();
-    await aim(d, 1, "navigate", { url: "https://example.com/a?b=1" }, { wait: false });
-    expect(Date.now() - t0).toBeLessThan(500);
+  it("does not wait where nobody can see it, or without a point to go to", async () => {
+    for (const hidden of [{ active: false }, { window: "minimized" }]) {
+      const { sent, s } = onScreen({ ms: 700, ...hidden });
+      expect(await took(aim(s, "click", {}, { x: 120, y: 80 }))).toBeLessThan(300);
+      expect(sent).toHaveLength(1);
+    }
+    const { sent, s } = onScreen({ ms: 700 });
+    const url = "https://example.com/a?b=1";
+    expect(await took(aim(s, "navigate", { url }))).toBeLessThan(300);
     expect(sent).toEqual([{ action: "move", labelKey: "open", labelArg: "example.com" }]);
   });
 
-  it("typing and scrolling carry coordinates when targeted, and rest when untargeted (never leaking typed text)", async () => {
-    const { sent, d } = deps();
-    await aim(d, 1, "type", { x: 50, y: 60, text: "secret" });
-    await aim(d, 1, "scroll", { x: 50, y: 60, direction: "down" }, { wait: false });
-    await aim(d, 1, "scroll", { direction: "up" }, { wait: false });
-    expect(sent[0]).toEqual({ action: "type", labelKey: "typeAny", x: 50, y: 60 });
-    expect(sent[1]).toMatchObject({ action: "scroll", labelKey: "scrollDown", x: 50, y: 60 });
-    expect(sent[2]).toMatchObject({ action: "scroll", labelKey: "scrollUp" });
-    expect(sent[2]).not.toHaveProperty("x");
-    expect(JSON.stringify(sent)).not.toContain("secret");
+  it("never sends typed text, and never a point where there is none", async () => {
+    const { sent, s } = onScreen();
+    await aim(s, "type", { text: "secret" }, { x: 50, y: 60 });
+    await aim(s, "scroll", { direction: "up" });
+    expect(sent).toEqual([
+      { action: "type", labelKey: "typeAny", x: 50, y: 60 },
+      { action: "scroll", labelKey: "scrollUp", dir: "up" },
+    ]);
   });
 
   it("double click and right click are their own mouse actions", async () => {
-    const { sent, d } = deps();
-    await aim(d, 1, "click", { x: 5, y: 6, double: true });
-    await aim(d, 1, "click", { x: 5, y: 6, button: "right" });
+    const { sent, s } = onScreen();
+    await aim(s, "click", { double: true }, { x: 5, y: 6 });
+    await aim(s, "click", { button: "right" }, { x: 5, y: 6 });
     expect(sent[0]).toMatchObject({ action: "dblclick", labelKey: "dblclickAny", x: 5, y: 6 });
     expect(sent[1]).toMatchObject({ action: "rightclick", labelKey: "rightclickAny", x: 5, y: 6 });
   });
 
-  it("asks for a quick glide in a batch, and still waits for the cursor to arrive before it clicks", async () => {
-    const { sent, d } = deps("active", 160);
-    const t0 = Date.now();
-    await aim(d, 1, "click", { x: 120, y: 80 }, { brief: true });
-    expect(sent[0]).toMatchObject({ brief: true });
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(155);
-  });
-
-  it("keyMayOpenPopup only watches for popups on Enter/Space, not editing shortcuts like Meta+a or Ctrl+c", () => {
-    expect(keyMayOpenPopup("Enter")).toBe(true);
-    expect(keyMayOpenPopup("Return")).toBe(true);
-    expect(keyMayOpenPopup("Meta+Enter")).toBe(true);
-    expect(keyMayOpenPopup("Space")).toBe(true);
-    expect(keyMayOpenPopup("Meta+a")).toBe(false);
-    expect(keyMayOpenPopup("Control+c")).toBe(false);
-    expect(keyMayOpenPopup("Control+v")).toBe(false);
-    expect(keyMayOpenPopup("Meta+z")).toBe(false);
-    expect(keyMayOpenPopup("Tab")).toBe(false);
-    expect(keyMayOpenPopup("Escape")).toBe(false);
-  });
-
-  it("shows nothing while the user has the tab", async () => {
-    const { sent, d } = deps("takeover");
-    await aim(d, 1, "click", { x: 1, y: 2 });
-    expect(sent).toEqual([]);
-  });
-
   it("never fails the tool call when the page cannot show a cursor", async () => {
-    const d = {
-      workspace: {
-        stateOf: () => "active",
-        cursor: async () => {
-          throw new Error("boom");
-        },
-      },
-    } as never;
-    await expect(aim(d, 1, "click", { x: 1, y: 2 })).resolves.toBeNull();
+    const { s } = onScreen();
+    (s.d.workspace as unknown as { cursor: unknown }).cursor = () =>
+      Promise.reject(new Error("boom"));
+    await expect(aim(s, "click", {}, { x: 1, y: 2 })).resolves.toBe(false);
+  });
+
+  it("follows a moving pointer about 25 times a second, and only where it can be seen", async () => {
+    const stroke = async (o: Parameters<typeof onScreen>[0]) => {
+      const { sent, s } = onScreen(o);
+      const follow = await follower(s.d, 1, "dragAny");
+      for (let x = 0; x < 50; x++) follow({ x, y: 0 });
+      follow({ x: 50, y: 0 }, true); // the end of the stroke always shows
+      return sent.map((m) => m.x);
+    };
+    expect(await stroke({})).toEqual([0, 50]);
+    expect(await stroke({ active: false })).toEqual([]);
   });
 });
 
-describe("look labels (read-only steps)", () => {
-  it("every look label exists in every locale", async () => {
-    const { CURSOR_STRINGS } = await import("../src/page/overlay-i18n");
-    const { LOOK_LABEL } = await import("../src/background/tools/cursor");
-    for (const [loc, table] of Object.entries(CURSOR_STRINGS)) {
-      for (const key of new Set(Object.values(LOOK_LABEL)))
+it("keyMayOpenPopup only watches for popups on Enter/Space, not editing shortcuts like Meta+a or Ctrl+c", () => {
+  for (const key of ["Enter", "Return", "Meta+Enter", "Space"])
+    expect(keyMayOpenPopup(key), key).toBe(true);
+  for (const key of ["Meta+a", "Control+c", "Control+v", "Meta+z", "Tab", "Escape"])
+    expect(keyMayOpenPopup(key), key).toBe(false);
+});
+
+describe("what the bar says about a step that points nowhere", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("has words in every language for the tools that only read or wait", () => {
+    for (const tool of "snapshot text screenshot dom find evaluate wait console errors network dialog".split(
+      " ",
+    ))
+      expect(STATUS[`browser.${tool}`], tool).toBeTruthy();
+    for (const [loc, table] of Object.entries(CURSOR_STRINGS))
+      for (const key of [...Object.values(STATUS), "stillWorking" as const])
         expect(table[key], `${loc}.${key}`).toBeTruthy();
-    }
   });
-  it("covers the tools that only read or wait", async () => {
-    const { LOOK_LABEL } = await import("../src/background/tools/cursor");
-    expect(LOOK_LABEL["browser.snapshot"]).toBe("reading");
-    expect(LOOK_LABEL["browser.screenshot"]).toBe("viewing");
-    expect(LOOK_LABEL["browser.find"]).toBe("searching");
-    expect(LOOK_LABEL["browser.evaluate"]).toBe("working");
-    expect(LOOK_LABEL["browser.upload"]).toBe("upload");
-    expect(LOOK_LABEL["browser.wait"]).toBe("waiting");
-    expect(LOOK_LABEL["browser.click"]).toBeUndefined();
+
+  it("says it for as long as the step runs", () => {
+    vi.useFakeTimers();
+    const { said, s } = onScreen();
+    const end = showStatus(s.d, 1, "browser.wait");
+    expect(said).toEqual(["waiting"]);
+    vi.advanceTimersByTime(5_000);
+    expect(said).toEqual(["waiting", "waiting"]); // or the page takes it down
+    end();
+    vi.advanceTimersByTime(60_000);
+    expect(said).toEqual(["waiting", "waiting", undefined]);
   });
-  it("leaves no tab tool without a word on screen (the pointer tools set their own)", async () => {
-    const { LOOK_LABEL } = await import("../src/background/tools/cursor");
-    for (const name of ["console", "errors", "network", "dialog"])
-      expect(LOOK_LABEL[`browser.${name}`], name).toBeTruthy();
+
+  it("says nothing about an action, which has the cursor, unless it takes long", () => {
+    vi.useFakeTimers();
+    const { said, s } = onScreen();
+    showStatus(s.d, 1, "browser.click")();
+    const end = showStatus(s.d, 1, "browser.click");
+    vi.advanceTimersByTime(3_900);
+    expect(said).toEqual([]);
+    vi.advanceTimersByTime(200);
+    end();
+    expect(said).toEqual(["stillWorking", undefined]);
   });
 });

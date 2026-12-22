@@ -79,12 +79,18 @@ export const sleep = (ms: number, signal?: AbortSignal) =>
 export const LOAD_TIMEOUT_MS = 30_000;
 
 /**
- * Runs `act` (which navigates a tab) and waits until the load finishes (<= timeout).
+ * Runs `act` (which navigates a tab) and waits until the load finishes (<= timeout), or until `usable` says that what is
+ * still loading does not matter.
  * Same-document navigations and bfcache restores that never report `loading` settle after a short grace period.
  */
 export async function navigateAndWait(
   act: () => Promise<number>,
-  opts: { timeoutMs?: number; graceMs?: number; signal?: AbortSignal } = {},
+  opts: {
+    timeoutMs?: number;
+    graceMs?: number;
+    signal?: AbortSignal;
+    usable?: (tabId: number) => boolean;
+  } = {},
 ): Promise<chrome.tabs.Tab | null> {
   const timeoutMs = opts.timeoutMs ?? LOAD_TIMEOUT_MS;
   const graceMs = opts.graceMs ?? 1500;
@@ -116,6 +122,7 @@ export async function navigateAndWait(
         return null;
       }
       if (t.status === "loading") sawLoading = true;
+      if (sawLoading && !t.pendingUrl && opts.usable?.(tabId)) break;
       if (
         t.status === "complete" &&
         (sawLoading || Date.now() - started > graceMs) &&
@@ -131,28 +138,6 @@ export async function navigateAndWait(
   } catch {
     return null;
   }
-}
-
-/** Waits until the tab is no longer loading (<= timeout). Used after clicks / key presses that may navigate. */
-export async function settle(
-  tabId: number,
-  opts: { quietMs?: number; timeoutMs?: number; signal?: AbortSignal } = {},
-): Promise<chrome.tabs.Tab | null> {
-  const quiet = opts.quietMs ?? 350;
-  const timeout = opts.timeoutMs ?? 10_000;
-  const started = Date.now();
-  await sleep(quiet, opts.signal);
-  while (Date.now() - started < timeout) {
-    let t: chrome.tabs.Tab;
-    try {
-      t = await chrome.tabs.get(tabId);
-    } catch {
-      return null;
-    }
-    if (t.status !== "loading") return t;
-    await sleep(150, opts.signal);
-  }
-  return chrome.tabs.get(tabId).catch(() => null);
 }
 
 /** True when the tab is showing Chrome's own error page (DNS failure, refused, offline). */
