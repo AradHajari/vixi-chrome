@@ -99,6 +99,9 @@
         >mm</span
       >
     </div>
+    <div id="lane" style="position: relative; height: 40px">
+      <button type="button" id="moving" style="position: absolute; width: 60px">Catch me</button>
+    </div>
     <p id="out"></p>
     <script>
       const $ = (id) => document.getElementById(id);
@@ -107,6 +110,16 @@
         const b = e.target.closest("button, [role=treeitem], [role=option]");
         if (b && b.id !== "land") out(b.textContent.trim());
       });
+
+      /** Moves the button by script, which nothing tells of beforehand. */
+      window.slide = (ms) => {
+        const from = performance.now();
+        const step = (now) => {
+          $("moving").style.left = Math.min(1, (now - from) / ms) * 600 + "px";
+          if (now - from < ms) requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      };
 
       // Its options come from a server, after the list is there.
       $("land").onclick = () => {

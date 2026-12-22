@@ -8,6 +8,7 @@ import {
   type ToolDeps,
   allowDialog,
   cdpClick,
+  cdpMove,
   cdpPress,
   cdpType,
   keySequence,
@@ -119,11 +120,16 @@ export function pointIn(args: ToolArgs, orElse = "x and y"): { x: number; y: num
   return { x, y };
 }
 
+/** How often a moving element is followed before it is clicked where it is. */
+const FOLLOWS = 10;
+
 interface Clicking {
   button: string;
   double: boolean;
   clicks: number;
   modifiers: unknown;
+  /** Also on what covers it. */
+  force?: boolean;
 }
 const PLAIN_CLICK: Clicking = { button: "left", double: false, clicks: 1, modifiers: undefined };
 
@@ -150,13 +156,41 @@ function clickAt(s: Scope, at: { x: number; y: number }, el: Found | null, how: 
         s.d.cdp,
         id,
         () =>
-          withKeysHeld(s.d.cdp, id, mask, () =>
-            cdpClick(s.d.cdp, id, at.x, at.y, how.button, how.double, how.clicks, mask),
-          ),
+          withKeysHeld(s.d.cdp, id, mask, async () => {
+            const { x, y } = await pointAt(s, at, how.force ? null : el, mask);
+            await cdpClick(s.d.cdp, id, x, y, how.button, how.double, how.clicks, mask);
+            if (el && !how.force) await assertLanded(s, el);
+          }),
         () => clickByScript(s, at, el, how),
       ),
     [strokeArea([at])],
   );
+}
+
+/**
+ * Moves the pointer to the element, and after it when it is not there any more: a page may still be scrolling to what has
+ * just opened, and it moves between looking and pressing.
+ */
+async function pointAt(s: Scope, at: { x: number; y: number }, el: Found | null, mask: number) {
+  await cdpMove(s.d.cdp, s.t.id, at.x, at.y, mask);
+  for (let i = 0, now = el; now && i < FOLLOWS; i++) {
+    const is = await byScript<{ x: number; y: number }>(s, "aim", now).catch(() => null);
+    if (!is || Math.hypot(is.x - now.own.x, is.y - now.own.y) < 2) break;
+    await sleep(STEP_MS, s.signal);
+    at = now = await ready(s, now.by, { force: true });
+    await cdpMove(s.d.cdp, s.t.id, at.x, at.y, mask);
+  }
+  return at;
+}
+
+/** Fails when the button went down on something else than the element. */
+async function assertLanded(s: Scope, el: Found): Promise<void> {
+  const { on } = await byScript<{ on?: string }>(s, "landed", el).catch(() => ({ on: "" }));
+  if (on)
+    throw new ToolError(
+      "missed",
+      `the page moved, and the click landed on ${on} instead: look at the page before you go on`,
+    );
 }
 
 const clickByScript = (
@@ -186,7 +220,7 @@ async function stateOf(s: Scope, el: { ref?: string; frameId: number; by?: Spec 
   try {
     return await of(el);
   } catch {
-    if (!el.by?.name) return {};
+    if (!el.by) return {};
     return again(s, el.by)
       .then(of)
       .catch(() => ({}));
@@ -301,15 +335,27 @@ async function pickNative(
   return Array.isArray(value) || same(r.value) || same(label) ? r : { ...r, picked: label };
 }
 
-const isMissing = (e: unknown) => e instanceof ToolError && e.code === "no_element";
+const isMissing = (e: unknown): e is ToolError => e instanceof ToolError && e.code === "no_element";
 
-/** Picks an option of the list that belongs to `list`. Answers its name if that is not quite the one asked for. */
-async function choose(s: Scope, list: Found, value: string): Promise<string | undefined> {
+/**
+ * Picks an option of the list that belongs to `list`. Answers its name if that is not quite the one asked for. `several`: the
+ * list takes more than one, and a click on one that is picked takes it out.
+ */
+async function choose(
+  s: Scope,
+  list: Found,
+  value: string,
+  { waitMs = OPTIONS_MS, several = false } = {},
+): Promise<string | undefined> {
   const option: Spec = { name: value, frame: `f${list.frameId}`, opener: list.ref };
   const pick = async (waitMs: number) => {
     const el = await reach(s, "select", {}, option, { want: "option", waitMs });
-    if (!el.chosen) await clickAt(s, el, el, PLAIN_CLICK);
+    if (!several || el.chosen !== "sure") await clickAt(s, el, el, PLAIN_CLICK);
     await sleep(STEP_MS, s.signal);
+    if (several && el.chosen === "maybe") {
+      const now = await again(s, el.by).catch(() => el);
+      if (!now.chosen) await clickAt(s, now, now, PLAIN_CLICK);
+    }
     return el.matched;
   };
   const turn = async (start: boolean) => {
@@ -336,20 +382,30 @@ async function choose(s: Scope, list: Found, value: string): Promise<string | un
     }
     if (!done) await turn(true);
   }
-  return done ? done.matched : pick(OPTIONS_MS - LIST_OPENS_MS);
+  return done ? done.matched : pick(waitMs - LIST_OPENS_MS);
 }
 
 /** Opens a list and picks an option; one that is not in it is typed, if the list takes that, for lists that search. */
-async function openAndChoose(s: Scope, list: Found, value: string): Promise<string | undefined> {
+async function openAndChoose(
+  s: Scope,
+  list: Found,
+  value: string,
+  several = false,
+): Promise<string | undefined> {
   if (!list.open && !(await listOpen(s, list))) {
     await byScript(s, "will_open", list);
     await clickAt(s, list, list, PLAIN_CLICK);
   }
+  const typable = list.control === "suggest";
+  const has = (e: unknown) => isMissing(e) && e.message.includes("The list has");
   try {
-    return await choose(s, list, value).catch(async (e) => {
-      if (list.control !== "suggest" || !isMissing(e)) throw e;
+    const waitMs = typable ? LIST_OPENS_MS : OPTIONS_MS;
+    return await choose(s, list, value, { waitMs, several }).catch(async (e) => {
+      if (!typable || !isMissing(e)) throw e;
       await typeInto(s, list, { text: value, clear: true, submit: false });
-      return choose(s, list, value);
+      return choose(s, list, value, { several }).catch((e2) => {
+        throw has(e) && !has(e2) ? e : e2; // what the list had, rather than that it is empty now
+      });
     });
   } catch (e) {
     await closeList(s, list);
@@ -369,9 +425,24 @@ async function closeList(s: Scope, list: Found): Promise<void> {
     await trusted(s, 1000, () => cdpPress(s.d.cdp, s.t.id, "Escape"), []).catch(() => undefined);
 }
 
+/** The list with the cursor on it. One that is open may lie behind its options. */
+const reachList = async (s: Scope, el: Found, args: ToolArgs = {}) =>
+  el.open ? el : reach(s, "select", args, el.by);
+
 /** Picks several options. Some lists stay open for the next one, others close after each. */
 async function chooseAll(s: Scope, list: Found, values: string[]): Promise<void> {
-  for (const v of values) await openAndChoose(s, await again(s, list.by), v);
+  for (const name of values) {
+    const pick = async () => openAndChoose(s, await again(s, list.by), name, true);
+    const holds = async () =>
+      (await byScript<{ holds: boolean }>(s, "holds", await again(s, list.by), { name })).holds;
+    const had = await holds();
+    try {
+      await pick();
+    } catch (e) {
+      if (!had || !isMissing(e)) throw e; // some lists leave out what is picked
+    }
+    if (had && !(await holds())) await pick(); // the click took it out
+  }
   await closeList(s, await again(s, list.by));
 }
 
@@ -446,7 +517,7 @@ async function fillIn(
   if (Array.isArray(value) && el.control !== "select") {
     if (el.control !== "list" && el.control !== "suggest")
       throw new ToolError("invalid", "it does not take several values");
-    await chooseAll(s, await reach(s, "select", {}, el.by), value);
+    await chooseAll(s, await reachList(s, el), value);
     return undefined;
   }
   switch (el.control) {
@@ -472,7 +543,7 @@ async function fillIn(
     case "sections":
       return fillSections(s, await reach(s, "type", {}, el.by), text);
     case "list": {
-      const picked = await openAndChoose(s, await reach(s, "select", {}, el.by), text);
+      const picked = await openAndChoose(s, await reachList(s, el), text);
       return picked && `picked ${picked}`;
     }
     default: {
@@ -505,10 +576,11 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
         double: args.double === true,
         clicks: Math.min(3, Math.max(0, Math.floor(num(args.clicks) ?? 0))), // 1 / 2 / 3 (triple); `double` is 2
         modifiers: args.modifiers,
+        force: args.force === true,
       };
       modMask(args.modifiers); // validated first: a bad name must not click
       const at = hasTarget(args) ? null : pointIn(args);
-      const el = at ? null : await reach(s, "click", args, args, { force: args.force === true });
+      const el = at ? null : await reach(s, "click", args, args, { force: how.force });
       let hit = "";
       if (at) {
         await aim(s, "click", args, at);
@@ -608,7 +680,7 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
         throw new ToolError("invalid", "pass value or label");
       const el = await ready(s, args, { want: "control", exists: true });
       if (el.control === "list" || el.control === "suggest") {
-        const list = await reach(s, "select", args, el.by);
+        const list = await reachList(s, el, args);
         if (Array.isArray(args.value)) {
           await chooseAll(s, list, args.value.map(str));
           return { selected: args.value.length, ...(await afterAction(s)) };

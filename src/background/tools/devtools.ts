@@ -6,6 +6,7 @@ import { afterAction, pointIn, reach } from "./act";
 import {
   type ToolDeps,
   cdpClick,
+  cdpMove,
   needsDebugger,
   num,
   str,
@@ -387,6 +388,7 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
             start = await spotAt(id, from).catch(() => null);
             const select = start?.pane === true;
             if (select) {
+              await cdpMove(cdp, id, from.x, from.y);
               await cdpClick(cdp, id, from.x, from.y, "left", false);
               await sleep(SELECT_MS, s.signal);
               start = await spotAt(id, from).catch(() => null);

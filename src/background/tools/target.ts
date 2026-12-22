@@ -36,8 +36,8 @@ interface Resolved {
     "text" | "suggest" | "select" | "list" | "checkbox" | "radio" | "value" | "sections" | "file";
   /** Its list is open. */
   open?: boolean;
-  /** An option of a list for several that is picked already: a click would take it out. */
-  chosen?: boolean;
+  /** An option that says it is picked. "maybe": in some lists this only means the one that the arrow keys are at. */
+  chosen?: "sure" | "maybe";
   /** Role and name, when they are not quite the ones asked for. */
   matched?: string;
   name?: unknown;
@@ -58,7 +58,9 @@ export type Spec = ToolArgs & {
 /** An element, with its point in the pixels of the whole tab and its ref in its own frame. */
 export interface Found extends Resolved {
   frameId: number;
-  /** The one of the specs that found it, to find it again: a page may draw it anew. */
+  /** The point in its own frame. */
+  own: { x: number; y: number };
+  /** The one of the specs that found it, with its ref: finds it again, by the ref or, once the page has drawn it anew, as before. */
   by: Spec;
 }
 
@@ -92,7 +94,12 @@ async function locate(tabId: number, spec: Spec, need: Need, quiet: boolean): Pr
   const { ref, selector, name, role, near } = args;
   const want = spec.want ?? need.want;
   const how = { want, opener: spec.opener, middle: need.middle, quiet };
-  const by = { ...spec, ...(want ? { want } : {}) };
+  const found = (el: Resolved, at: number): Found => ({
+    ...el,
+    frameId: at,
+    own: { x: r.x, y: r.y },
+    by: { ...spec, want, ref: refOf({ ref: el.ref, frameId: at }) },
+  });
   const ask = (at: number, what: ToolArgs, scroll = !need.still) =>
     agentCall<Resolved>(
       tabId,
@@ -123,11 +130,11 @@ async function locate(tabId: number, spec: Spec, need: Need, quiet: boolean): Pr
     at = one[0]!.frameId;
     r = await ask(at, { ref: one[0]!.result.ref });
   }
-  if (!at) return { ...r, frameId: 0, by };
+  if (!at) return found(r, 0);
   // Nothing of the frame's own covers it; something of the pages around it still may, or it is scrolled away there.
   const points = await outward(tabId, at, r);
   const { x, y } = points.at(-1)!;
-  const el: Found = { ...r, x, y, frameId: at, by };
+  const el = found({ ...r, x, y }, at);
   for (const p of points) {
     const { hit, ref } = await agentCall<{ hit: string; ref?: string }>(
       tabId,
@@ -199,7 +206,8 @@ export async function ready(s: Scope, spec: Spec | Spec[], need: Need = {}): Pro
         why = problem(found, need);
         break;
       } catch (e) {
-        if (!isMissing(e) || (e.code === "no_element" && one.ref != null)) throw e;
+        const onlyRef = one.ref != null && !one.name && !one.selector;
+        if (!isMissing(e) || (e.code === "no_element" && onlyRef)) throw e;
         why ??= e;
       }
     }

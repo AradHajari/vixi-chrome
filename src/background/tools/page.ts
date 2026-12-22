@@ -40,6 +40,8 @@ const TRANSIENT =
 
 export type AgentFn =
   | "at"
+  | "aim"
+  | "landed"
   | "snapshot"
   | "text"
   | "resolve"
@@ -69,6 +71,7 @@ export type AgentFn =
   | "focused"
   | "will_open"
   | "list_open"
+  | "holds"
   | "turn_list";
 
 /** Not to be done a second time when the page goes away before it has answered. */

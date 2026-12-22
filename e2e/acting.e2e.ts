@@ -230,6 +230,14 @@ describe("controls that are drawn by the page", () => {
     const short = await refusal({ kind: "fill", fields: [{ name: "Start", value: "5/6" }] });
     expect(short).toContain("it has the parts Month, Day, Year");
   });
+
+  it("leaves what is picked already as it is", async () => {
+    await act({ kind: "select", name: "Sauces", values: ["Mayo", "Ketchup"] });
+    await act({ kind: "select", name: "Sides", values: ["Salad", "Rice"] });
+    const chips = async (id: string) => (await page.locator(`#${id} b`).allTextContents()).sort();
+    expect(await chips("toggling")).toEqual(["Ketchup", "Mayo", "Pesto"]);
+    expect(await chips("shrinking")).toEqual(["Fries", "Rice", "Salad"]);
+  });
 });
 
 describe("what an action answers", () => {
@@ -320,6 +328,12 @@ describe("what only looks right", () => {
     });
     expect(await refusal({ kind: "type", name: "Serial", text: "x" })).toContain("read-only");
     expect(await page.locator("#serial").inputValue()).toBe("immutable-42");
+  });
+
+  it("follows what is still moving", async () => {
+    await page.evaluate("slide(500)");
+    await act({ kind: "click", selector: "#moving" });
+    expect(await said()).toBe("Catch me");
   });
 
   it("clicks the label of a checkbox that is parked off the page", async () => {

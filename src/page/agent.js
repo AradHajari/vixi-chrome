@@ -213,18 +213,18 @@
   }
 
   /**
-   * Element for {ref}, {selector} or {name}; with `allowFocused`, falls back to the focused element. `prefix`: how the caller
-   * writes the refs of this frame, for the messages.
+   * Element for {ref}, {selector} or {name}, whichever is given first and still on the page; with `allowFocused`, falls back to
+   * the focused element. `prefix`: how the caller writes the refs of this frame, for the messages.
    */
   function target(a, allowFocused) {
     if (a.ref != null && a.ref !== "") {
       var el = byRef(a.ref);
-      if (!el)
+      if (el) return el;
+      if (!a.selector && !a.name)
         throw new Fail(
           "no_element",
           "no element with ref " + a.ref + ": the page replaced it (take a new snapshot)",
         );
-      return el;
     }
     if (a.selector) {
       var s = deepQuery(String(a.selector));
@@ -1406,15 +1406,33 @@
     res.control = controlKind(el);
     if (el.getAttribute("aria-expanded") === "true" || el.getAttribute("role") === "listbox")
       res.open = true;
-    if (
-      el.getAttribute("role") === "option" &&
-      el.getAttribute("aria-selected") === "true" &&
-      closestOut(el, "[aria-multiselectable=true]")
-    )
-      res.chosen = true;
+    if (a.want === "option" && el.getAttribute("aria-selected") === "true")
+      res.chosen = closestOut(el, "[aria-multiselectable=true]") ? "sure" : "maybe";
     var is = a.name && !a.ref && !a.selector ? roleAndName(el) : null;
     if (is && plain(is.name) !== plain(a.name)) res.matched = is.role + " " + q(is.name);
     return res;
+  }
+
+  // The element that the next press of the button is for, and what that press was on when it was something else.
+  var aimed = null;
+  var pressedOn = "";
+  /** Called with the pointer on the element `ref`: where it has to be now, if the page has moved. */
+  function aim(a) {
+    var res = resolve({ ref: a.ref, scroll: false });
+    aimed = byRef(a.ref);
+    pressedOn = "";
+    return res;
+  }
+  function onPress(e) {
+    if (!e.isTrusted || !aimed) return;
+    var top = e.composedPath()[0];
+    if (top.nodeType === 1 && !reaches(aimed, top)) pressedOn = describeEl(top);
+    aimed = null;
+  }
+  /** What got the press instead of the element it was for; "" when it was that. */
+  function landed() {
+    aimed = null;
+    return { on: pressedOn };
   }
 
   /** How a form control is filled in. */
@@ -3280,9 +3298,11 @@
     var roles = role ? [role].concat(FIND_ROLES[role] || []) : null;
     var asked = (role ? role + " " : "") + q(clip(a.name, 80));
     var there = function (el) {
+      if (layoutAvailable() && !shownParts(el).length) return false;
+      // While its list is open some libraries mark all of the page behind the list as hidden, the control too.
       return (
-        !closestOut(el, "[hidden],[aria-hidden=true],[inert]") &&
-        (!layoutAvailable() || shownParts(el).length > 0)
+        el.getAttribute("aria-expanded") === "true" ||
+        !closestOut(el, "[hidden],[aria-hidden=true],[inert]")
       );
     };
     var fits = [];
@@ -3357,22 +3377,28 @@
     return {};
   }
 
-  /** The list that a control says it opened, by id. */
+  /** The list that a control says it opened, by id; not the box in it that shows the value, which some point to as well. */
   function listOf(control) {
-    var ids =
-      control && (control.getAttribute("aria-controls") || control.getAttribute("aria-owns"));
-    var rootNode = control && control.getRootNode();
-    return ids
-      ? ids
-          .split(/\s+/)
-          .map(function (id) {
-            return (
-              (rootNode.getElementById && rootNode.getElementById(id)) ||
-              document.getElementById(id)
-            );
-          })
-          .filter(Boolean)[0]
-      : null;
+    if (!control) return null;
+    var ids = ["aria-owns", "aria-controls"].map(function (at) {
+      return control.getAttribute(at) || "";
+    });
+    var rootNode = control.getRootNode();
+    return (
+      ids
+        .join(" ")
+        .split(/\s+/)
+        .map(function (id) {
+          return (
+            id &&
+            ((rootNode.getElementById && rootNode.getElementById(id)) ||
+              document.getElementById(id))
+          );
+        })
+        .filter(function (el) {
+          return el && !contains(control, el);
+        })[0] || null
+    );
   }
 
   /**
@@ -3399,7 +3425,8 @@
       return !opened.before.has(el) && el !== control;
     };
     options = options.filter(cameUp);
-    if (options.length) return options;
+    // Without the role of one it may be anything that came up meanwhile, when the control says that no list is open.
+    if (options.length || control.getAttribute("aria-expanded") === "false") return options;
     var rows = shownRows(ROWS).filter(cameUp);
     var beside = box && box.parentElement ? inside(box.parentElement, rows) : [];
     return beside.length ? beside : rows;
@@ -3417,6 +3444,33 @@
           ? expanded === "true"
           : opened.control === control && optionsOf(a.ref).length > 0),
     };
+  }
+
+  /** Whether the control `ref` shows `name` as one of the values it has, outside its list. */
+  function holds(a) {
+    var control = byRef(a.ref);
+    var box = null;
+    for (var n = control; n; n = around(n)) {
+      if (n.getBoundingClientRect().height > 160) break;
+      if (n.querySelectorAll("input:not([type=hidden]),select,textarea").length > 1) break;
+      box = n;
+    }
+    if (!box) return { holds: false };
+    var list = listOf(control);
+    var want = ", " + plain(a.name) + ", ";
+    var found = deepRoots().some(function (r) {
+      var inside = r === box.getRootNode() ? box : r.host && contains(box, r.host) ? r : null;
+      if (!inside) return false;
+      var words = document.createTreeWalker(inside, 4, null);
+      for (var node = words.nextNode(); node; node = words.nextNode()) {
+        var el = node.parentElement;
+        if ((", " + plain(node.nodeValue) + ", ").indexOf(want) < 0) continue;
+        if (!el || !isShown(el) || (list && contains(list, el))) continue;
+        if (!closestOut(el, "[role=listbox],[role=option]")) return true;
+      }
+      return false;
+    });
+    return { holds: found };
   }
 
   /**
@@ -4153,7 +4207,10 @@
     return r;
   }
 
+  root.addEventListener("pointerdown", onPress, { capture: true, passive: true });
+
   root.__vixiAgentCleanup = function () {
+    root.removeEventListener("pointerdown", onPress, { capture: true });
     root.removeEventListener("message", onMessage, true);
     ACT_EVENTS.forEach(function (t) {
       root.removeEventListener(t, onUser, { capture: true });
@@ -4214,6 +4271,8 @@
     snapshot: api(snapshot),
     text: api(text),
     resolve: api(resolve),
+    aim: api(aim),
+    landed: api(landed),
     state: api(state),
     sections: api(sections),
     focus: api(focus),
@@ -4241,6 +4300,7 @@
     focused: api(focused),
     will_open: api(will_open),
     list_open: api(list_open),
+    holds: api(holds),
     turn_list: api(turn_list),
   };
   try {

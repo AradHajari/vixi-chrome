@@ -138,7 +138,27 @@ export async function withKeysHeld<T>(
   }
 }
 
-/** `clicks` 1-3 (double = 2); `modifiers` is a CDP bitmask (keymap.modMask) held for the whole click. */
+export async function cdpMove(
+  cdp: CdpManager,
+  tabId: number,
+  x: number,
+  y: number,
+  modifiers = 0,
+): Promise<void> {
+  await cdp.send(tabId, "Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    x,
+    y,
+    button: "none",
+    buttons: 0,
+    modifiers,
+  });
+}
+
+/**
+ * Presses where the pointer is. `clicks` 1-3 (double = 2); `modifiers` is a CDP bitmask (keymap.modMask) held for the whole
+ * click.
+ */
 export async function cdpClick(
   cdp: CdpManager,
   tabId: number,
@@ -151,14 +171,6 @@ export async function cdpClick(
 ): Promise<void> {
   const b = button === "right" ? "right" : button === "middle" ? "middle" : "left";
   const buttons = b === "left" ? 1 : b === "right" ? 2 : 4;
-  await cdp.send(tabId, "Input.dispatchMouseEvent", {
-    type: "mouseMoved",
-    x,
-    y,
-    button: "none",
-    buttons: 0,
-    modifiers,
-  });
   const n = clicks >= 1 ? Math.min(3, Math.floor(clicks)) : double ? 2 : 1;
   for (let i = 1; i <= n; i++) {
     await cdp.send(tabId, "Input.dispatchMouseEvent", {

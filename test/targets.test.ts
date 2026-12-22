@@ -152,6 +152,28 @@ describe("a list that is open", () => {
   });
 });
 
+describe("a press of the button", () => {
+  const press = (id: string) => {
+    const e = new PointerEvent("pointerdown", { bubbles: true, composed: true });
+    Object.defineProperty(e, "isTrusted", { value: true });
+    document.getElementById(id)!.dispatchEvent(e);
+  };
+
+  it("tells whether it was on the element that it was for", () => {
+    install(`<button id="a"><b id="in">Save</b></button><button id="b">Delete</button>`);
+    const { ref } = call("resolve", { selector: "#a" });
+    call("aim", { ref });
+    press("in");
+    expect(call("landed")).toEqual({ on: "" });
+    call("aim", { ref });
+    press("b");
+    expect(call("landed")).toEqual({ on: "button#b" });
+    press("b"); // not Vixi's
+    call("aim", { ref });
+    expect(call("landed")).toEqual({ on: "" }); // another document got it: nothing is known
+  });
+});
+
 describe("what a page holds", () => {
   it("is never said of a secret, whatever is asked", () => {
     install(`<label for="p">Password</label><input id="p" type="password" value="s3cret-1">

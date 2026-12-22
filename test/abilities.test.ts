@@ -393,7 +393,7 @@ describe("helpers behind the new tool arguments", () => {
     sent.length = 0;
     await cdpClick(cdp as never, 1, 10, 20, "right", true);
     expect(sent.filter((e) => e.type === "mousePressed")).toHaveLength(2);
-    expect(sent[1]).toMatchObject({ button: "right", buttons: 2, modifiers: 0 });
+    expect(sent[0]).toMatchObject({ button: "right", buttons: 2, modifiers: 0 });
   });
 
   it("filters console entries by level and text", () => {

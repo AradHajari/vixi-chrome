@@ -80,6 +80,23 @@
     >
       <span>None</span>
     </div>
+    <h2>Several, two of them picked</h2>
+    <div
+      class="control"
+      id="toggling"
+      role="combobox"
+      aria-label="Sauces"
+      aria-expanded="false"
+      tabindex="0"
+    ></div>
+    <div
+      class="control"
+      id="shrinking"
+      role="combobox"
+      aria-label="Sides"
+      aria-expanded="false"
+      tabindex="0"
+    ></div>
     <h2>Date</h2>
     <div role="group" aria-label="Start" id="start">
       <span role="spinbutton" contenteditable="true" aria-label="Month" aria-valuemax="12">MM</span
@@ -147,6 +164,24 @@
           document.querySelector(".popup").remove();
         } else popup($("inside"), options(["Steak", "Pizza"]), $("inside"));
       };
+
+      // Neither says which options are picked. In one a click on such an option takes it out, the other leaves it out of its list.
+      const chips = (owner, names, had, leavesOut) => {
+        const has = new Set(had);
+        const draw = () => (owner.innerHTML = [...has].map((n) => `<b>${n}</b> `).join(""));
+        draw();
+        owner.onclick = () => {
+          const box = popup(owner, options(names.filter((n) => !leavesOut || !has.has(n))));
+          box.onclick = (e) => {
+            const name = e.target.textContent;
+            if (!has.delete(name)) has.add(name);
+            draw();
+            box.remove();
+          };
+        };
+      };
+      chips($("toggling"), ["Mayo", "Ketchup", "Pesto"], ["Mayo", "Pesto"], false);
+      chips($("shrinking"), ["Fries", "Salad", "Rice"], ["Fries", "Rice"], true);
 
       const picked = new Set();
       const several = $("several");
