@@ -3,7 +3,7 @@
 import { type ToolArgs, ToolError, type ToolFn } from "../dispatcher";
 import { CdpDialogOpen } from "./cdp";
 import { type Scope, type ToolDeps, num, str, tabTool, trusted, withCdp } from "./common";
-import { aim } from "./cursor";
+import { BATCH_GLIDE_CAP_MS, aim } from "./cursor";
 import { toTopCoords } from "./frames";
 import { agentCall, frameOf } from "./page";
 import { clipWhole, redactBody } from "../../shared/redact";
@@ -95,55 +95,64 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
       const ms = Math.max(0, Math.min(num(args.duration_ms) ?? 450, 5000));
       const { frameId, args: fa } = frameOf(args);
       let info: Record<string, unknown> = {};
-      await trusted(d, id, 3600 + ms, async () => {
-        await aim(d, id, "hover", args, { signal: s.signal });
-        return withCdp(
-          cdp,
-          id,
-          async () => {
-            const p = await pointFor(id, hasTarget ? args : { x: args.x, y: args.y }, "target");
-            // A real pointer: move near, then onto the point (mouseenter/mouseover/:hover/tooltips all fire from trusted moves).
-            await cdp.send(id, "Input.dispatchMouseEvent", {
-              type: "mouseMoved",
-              x: Math.max(0, p.x - 6),
-              y: Math.max(0, p.y - 4),
-              button: "none",
-              buttons: 0,
-            });
-            await cdp.send(id, "Input.dispatchMouseEvent", {
-              type: "mouseMoved",
-              x: p.x,
-              y: p.y,
-              button: "none",
-              buttons: 0,
-            });
-            if (ms) await sleep(ms, s.signal);
-            info = hasTarget
-              ? await agentCall<Record<string, unknown>>(
-                  id,
-                  "hover_info",
-                  { ref: fa.ref, selector: fa.selector },
-                  frameId,
-                )
-              : await agentCall<Record<string, unknown>>(id, "hover", {
-                  x: args.x,
-                  y: args.y,
-                  synthetic: false,
-                });
-            info = { ...info, x: p.x, y: p.y, trusted: true };
-          },
-          async () => {
-            info = await agentCall<Record<string, unknown>>(
-              id,
-              "hover",
-              { ref: fa.ref, selector: fa.selector, x: args.x, y: args.y },
-              frameId,
-            );
-            if (ms) await sleep(ms, s.signal);
-            info = { ...info, trusted: false };
-          },
-        );
-      });
+      await trusted(
+        d,
+        id,
+        3600 + ms,
+        async () => {
+          await aim(d, id, "hover", args, {
+            maxWaitMs: s.ctx.batch ? BATCH_GLIDE_CAP_MS : undefined,
+            signal: s.signal,
+          });
+          return withCdp(
+            cdp,
+            id,
+            async () => {
+              const p = await pointFor(id, hasTarget ? args : { x: args.x, y: args.y }, "target");
+              // A real pointer: move near, then onto the point (mouseenter/mouseover/:hover/tooltips all fire from trusted moves).
+              await cdp.send(id, "Input.dispatchMouseEvent", {
+                type: "mouseMoved",
+                x: Math.max(0, p.x - 6),
+                y: Math.max(0, p.y - 4),
+                button: "none",
+                buttons: 0,
+              });
+              await cdp.send(id, "Input.dispatchMouseEvent", {
+                type: "mouseMoved",
+                x: p.x,
+                y: p.y,
+                button: "none",
+                buttons: 0,
+              });
+              if (ms) await sleep(ms, s.signal);
+              info = hasTarget
+                ? await agentCall<Record<string, unknown>>(
+                    id,
+                    "hover_info",
+                    { ref: fa.ref, selector: fa.selector },
+                    frameId,
+                  )
+                : await agentCall<Record<string, unknown>>(id, "hover", {
+                    x: args.x,
+                    y: args.y,
+                    synthetic: false,
+                  });
+              info = { ...info, x: p.x, y: p.y, trusted: true };
+            },
+            async () => {
+              info = await agentCall<Record<string, unknown>>(
+                id,
+                "hover",
+                { ref: fa.ref, selector: fa.selector, x: args.x, y: args.y },
+                frameId,
+              );
+              if (ms) await sleep(ms, s.signal);
+              info = { ...info, trusted: false };
+            },
+          );
+        },
+        s.ctx,
+      );
       return { hovered: true, ...info };
     }),
 
@@ -203,7 +212,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
         s.t.id,
         typeof args.value === "string" || typeof args.value === "number" ? "type" : "click",
         args,
-        { signal: s.signal },
+        { wait: false, signal: s.signal },
       );
       return agentCall(
         s.t.id,
@@ -415,23 +424,34 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
       };
       // What sits under the start point, and where: a drag that moved nothing should not read as a success.
       let start: { ref: string; at: { x: number; y: number } } | null = null;
-      const res = await trusted(d, id, 5000, async () => {
-        await aim(d, id, "drag", args, { spec: args.from, to: args.to, signal: s.signal });
-        start = await sourceAt(id, args.from).catch(() => null);
-        return withCdp(cdp, id, run, async () => {
-          const r = await agentCall<Record<string, unknown>>(id, "drag", {
-            from: args.from,
+      const res = await trusted(
+        d,
+        id,
+        5000,
+        async () => {
+          await aim(d, id, "drag", args, {
+            spec: args.from,
             to: args.to,
-            dx: args.dx,
-            dy: args.dy,
-            steps,
+            maxWaitMs: s.ctx.batch ? BATCH_GLIDE_CAP_MS : undefined,
+            signal: s.signal,
           });
-          return { ...r, mode: `${String(r.mode)} (synthetic)` };
-        }).catch((e) => {
-          if (e instanceof CdpDialogOpen) return { dragged: true };
-          throw e;
-        });
-      });
+          start = await sourceAt(id, args.from).catch(() => null);
+          return withCdp(cdp, id, run, async () => {
+            const r = await agentCall<Record<string, unknown>>(id, "drag", {
+              from: args.from,
+              to: args.to,
+              dx: args.dx,
+              dy: args.dy,
+              steps,
+            });
+            return { ...r, mode: `${String(r.mode)} (synthetic)` };
+          }).catch((e) => {
+            if (e instanceof CdpDialogOpen) return { dragged: true };
+            throw e;
+          });
+        },
+        s.ctx,
+      );
       const after = await afterAction(id, s);
       const moved =
         start && "mode" in res && res.mode === "pointer" ? await movedSince(id, start) : null;

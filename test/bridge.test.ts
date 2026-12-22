@@ -104,6 +104,31 @@ describe("browser.batch", () => {
     const short = await runBatch(tools, { steps: [{ tool: "batch" }] }, ctx());
     expect(short.results[0]).toMatchObject({ ok: false, error: { code: "invalid" } });
   });
+
+  it("marks intermediate vs final batch steps in ToolContext so steps skip redundant waits", async () => {
+    const seen: Array<{ step: number; total: number; last: boolean } | undefined> = [];
+    const rec = {
+      "browser.click": async (
+        _a: unknown,
+        c: { batch?: { step: number; total: number; last: boolean } },
+      ) => {
+        seen.push(
+          c.batch ? { step: c.batch.step, total: c.batch.total, last: c.batch.last } : undefined,
+        );
+        return { clicked: true };
+      },
+    };
+    await runBatch(
+      rec,
+      { steps: [{ tool: "click" }, { tool: "click" }, { tool: "click" }] },
+      ctx(),
+    );
+    expect(seen).toEqual([
+      { step: 0, total: 3, last: false },
+      { step: 1, total: 3, last: false },
+      { step: 2, total: 3, last: true },
+    ]);
+  });
 });
 
 describe("browser.handoff wait", () => {

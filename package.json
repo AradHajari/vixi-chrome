@@ -1,6 +1,6 @@
 {
   "name": "vixi-chrome",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "Let coding agents use your real, signed-in Chrome through MCP, in background tabs.",
   "license": "Apache-2.0",

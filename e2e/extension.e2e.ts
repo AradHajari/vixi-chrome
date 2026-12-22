@@ -295,6 +295,36 @@ describe("a real browser", () => {
     await Promise.all([user.close(), later.close(), agent.close()]);
   });
 
+  it("runs a 20-step active-tab chrome_batch cleanly and briskly without cursor/settle stall", async () => {
+    const { tab } = JSON.parse(
+      textOf(await ok("chrome_open", { url: `${siteOrigin}/form`, foreground: true })),
+    ) as { tab: string };
+    const steps: Array<{ tool: string; args: Record<string, unknown> }> = [];
+    for (let k = 0; k < 5; k++) {
+      steps.push(
+        { tool: "click", args: { selector: "#name" } },
+        { tool: "press", args: { key: "Control+a" } },
+        { tool: "type", args: { selector: "#name", text: `Row ${k}` } },
+        { tool: "press", args: { key: "Tab" } },
+      );
+    }
+    const t0 = Date.now();
+    const batch = JSON.parse(textOf(await ok("chrome_batch", { tab, steps }))) as {
+      ok: boolean;
+      results: Array<{ ok: boolean }>;
+    };
+    const elapsed = Date.now() - t0;
+    expect(batch.ok).toBe(true);
+    expect(batch.results).toHaveLength(20);
+    // Previously ~8-11 s on an active tab due to per-step 300-450 ms cursor/popup/settle sleeps; now ~1-2 s.
+    expect(elapsed).toBeLessThan(4500);
+    const val = textOf(
+      await ok("chrome_evaluate", { tab, expression: 'document.querySelector("#name").value' }),
+    );
+    expect(val).toContain("Row 4");
+    await ok("chrome_close", { tab });
+  });
+
   it("refuses what it must refuse", async () => {
     const own = await call("chrome_open", { url: `${vixi.srv.bridge.origin}/pair` });
     expect(own.isError).toBe(true);

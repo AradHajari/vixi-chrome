@@ -24,6 +24,8 @@ export interface Aim {
 const MAX_NAME = 40;
 /** The longest the real input waits for the cursor to arrive (the glide is 260-450 ms; a drag adds its second leg). */
 export const MAX_GLIDE_MS = 800;
+/** Short cap for intermediate/batched pointer steps so active-tab batches stay brisk while still gliding visibly. */
+export const BATCH_GLIDE_CAP_MS = 90;
 
 /** One line, no control characters, at most `max` characters (an ellipsis marks the cut). Empty for non-strings. */
 export function clipName(v: unknown, max = MAX_NAME): string {
@@ -181,6 +183,8 @@ export interface AimOpts {
   scrollTo?: boolean;
   /** Wait for the cursor to arrive before the real input (default true). */
   wait?: boolean;
+  /** Cap the wait in ms (defaults to MAX_GLIDE_MS). */
+  maxWaitMs?: number;
   signal?: AbortSignal;
 }
 
@@ -239,7 +243,7 @@ export async function aim(
         () => false,
       ));
     if (shown && o.wait !== false) {
-      await sleep(Math.min(ms, MAX_GLIDE_MS), o.signal);
+      await sleep(Math.min(ms, o.maxWaitMs ?? MAX_GLIDE_MS), o.signal);
       return null; // the page had time to move
     }
     return at?.resolved ? { ...at.resolved, x: at.x, y: at.y } : null;

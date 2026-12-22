@@ -612,7 +612,7 @@ function build(): Api {
       if (action === "click" || action === "dblclick" || action === "rightclick") {
         wait(click, total);
         // Repeated clicks on the same spot (e.g. clicking "Next" in a batch) still get a brief visual beat for the ripple.
-        if (total === 0 && !reduced()) total = 180;
+        if (total === 0 && !reduced()) total = 80;
       }
       if (action === "dblclick") wait(click, total + (reduced() ? 0 : 170));
       if (action === "drag" && m.to && finite(m.to.x) && finite(m.to.y)) {

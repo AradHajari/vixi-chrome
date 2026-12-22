@@ -131,7 +131,7 @@ describe("overlay cursor", () => {
     expect(cur().getAttribute("data-action")).toBe("hover");
     // repeated clicks at the same spot still get a short beat so each batch click visibly ripples
     expect(send({ op: "cursor", x: 300, y: 200, action: "click", labelKey: "clickAny" }).ms).toBe(
-      180,
+      80,
     );
   });
 

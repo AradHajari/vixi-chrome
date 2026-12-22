@@ -158,11 +158,26 @@ export interface BatchStepResult {
   error?: { code: string; message: string };
 }
 
+const TRUSTED_BATCH_TOOLS = new Set([
+  "browser.click",
+  "browser.type",
+  "browser.press",
+  "browser.hover",
+  "browser.drag",
+  "browser.mouse",
+  "browser.draw",
+]);
+
 /**
  * browser.batch: steps in order, fail-fast unless continueOnError. Every step runs against the batch's `tab` unless it names
  * its own: a step that opens a new tab does not move later steps there (the result echoes the batch `tab`).
  */
-export async function runBatch(tools: Record<string, ToolFn>, args: ToolArgs, ctx: ToolContext) {
+export async function runBatch(
+  tools: Record<string, ToolFn>,
+  args: ToolArgs,
+  ctx: ToolContext,
+  d?: ToolDeps,
+) {
   const steps = args.steps;
   if (!Array.isArray(steps) || steps.length === 0)
     throw new ToolError("invalid", "steps must be a non-empty array of {tool, args}");
@@ -182,60 +197,97 @@ export async function runBatch(tools: Record<string, ToolFn>, args: ToolArgs, ct
     }
     return rest;
   };
-  for (const [i, raw] of steps.entries()) {
-    if (ctx.signal.aborted) throw ctx.signal.reason;
-    const step = (raw ?? {}) as { tool?: unknown; args?: unknown };
-    const named = str(step.tool);
-    const tool = !named || tools[named] || named.includes(".") ? named : `browser.${named}`;
-    const stepArgs =
-      step.args && typeof step.args === "object" && !Array.isArray(step.args)
-        ? (step.args as ToolArgs)
-        : {};
-    let r: BatchStepResult;
-    const fn = tools[tool];
-    if (tool === "browser.batch")
-      r = {
-        tool,
-        ok: false,
-        error: { code: "invalid", message: "browser.batch cannot be nested" },
-      };
-    else if (!fn)
-      r = {
-        tool,
-        ok: false,
-        error: { code: "unknown_tool", message: `no tool ${JSON.stringify(tool)}` },
-      };
-    else if (!BATCH_TOOLS.has(tool))
-      r = {
-        tool,
-        ok: false,
-        error: {
-          code: "not_allowed",
-          message: `${tool} cannot run in a batch: call it on its own`,
-        },
-      };
-    else {
-      try {
-        const result = await fn(
-          { ...(tab != null ? { tab } : {}), ...stepArgs },
-          { ...ctx, callId: `${ctx.callId}#${i}`, tool },
-        );
-        r = { tool, ok: true, result: samePage(result) };
-      } catch (e) {
-        if (ctx.signal.aborted) throw ctx.signal.reason;
+
+  // Resolve the shared batch tab once so we hold a single `trusted()` lock across all steps on that tab instead of
+  // toggling `agentCall("busy")` + overlay click-through twice per step.
+  let batchTabId: number | undefined;
+  if (d) {
+    const resolved = await d.workspace.resolveTab(tab).catch(() => null);
+    if (resolved?.id != null) batchTabId = resolved.id;
+  }
+  const needsTrustedLock =
+    d != null &&
+    batchTabId != null &&
+    steps.some((raw) => {
+      const named = str((raw as { tool?: unknown } | null)?.tool);
+      const tool = !named || tools[named] || named.includes(".") ? named : `browser.${named}`;
+      return TRUSTED_BATCH_TOOLS.has(tool);
+    });
+
+  const runSteps = async (trustedTabId?: number) => {
+    for (const [i, raw] of steps.entries()) {
+      if (ctx.signal.aborted) throw ctx.signal.reason;
+      const step = (raw ?? {}) as { tool?: unknown; args?: unknown };
+      const named = str(step.tool);
+      const tool = !named || tools[named] || named.includes(".") ? named : `browser.${named}`;
+      const stepArgs =
+        step.args && typeof step.args === "object" && !Array.isArray(step.args)
+          ? (step.args as ToolArgs)
+          : {};
+      let r: BatchStepResult;
+      const fn = tools[tool];
+      if (tool === "browser.batch")
         r = {
           tool,
           ok: false,
-          error:
-            e instanceof ToolError
-              ? { code: e.code, message: e.message }
-              : { code: "invalid", message: (e as Error)?.message ?? String(e) },
+          error: { code: "invalid", message: "browser.batch cannot be nested" },
         };
+      else if (!fn)
+        r = {
+          tool,
+          ok: false,
+          error: { code: "unknown_tool", message: `no tool ${JSON.stringify(tool)}` },
+        };
+      else if (!BATCH_TOOLS.has(tool))
+        r = {
+          tool,
+          ok: false,
+          error: {
+            code: "not_allowed",
+            message: `${tool} cannot run in a batch: call it on its own`,
+          },
+        };
+      else {
+        try {
+          const result = await fn(
+            { ...(tab != null ? { tab } : {}), ...stepArgs },
+            {
+              ...ctx,
+              callId: `${ctx.callId}#${i}`,
+              tool,
+              batch: {
+                step: i,
+                total: steps.length,
+                last: i === steps.length - 1,
+                tabId: batchTabId,
+                trustedTabId,
+              },
+            },
+          );
+          r = { tool, ok: true, result: samePage(result) };
+        } catch (e) {
+          if (ctx.signal.aborted) throw ctx.signal.reason;
+          r = {
+            tool,
+            ok: false,
+            error:
+              e instanceof ToolError
+                ? { code: e.code, message: e.message }
+                : { code: "invalid", message: (e as Error)?.message ?? String(e) },
+          };
+        }
       }
+      results.push(r);
+      if (!r.ok && args.continueOnError !== true) break;
     }
-    results.push(r);
-    if (!r.ok && args.continueOnError !== true) break;
+  };
+
+  if (needsTrustedLock && d && batchTabId != null) {
+    await trusted(d, batchTabId, 6000, () => runSteps(batchTabId), ctx);
+  } else {
+    await runSteps(undefined);
   }
+
   const ok = results.length === steps.length && results.every((r) => r.ok);
   let snapshot: unknown;
   if (args.snapshot === true && tools["browser.snapshot"]) {
@@ -295,7 +347,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
   });
 
   return {
-    "browser.batch": (args, ctx) => runBatch(tools, args, ctx),
+    "browser.batch": (args, ctx) => runBatch(tools, args, ctx, d),
 
     "browser.draw": tabTool(d, "browser.draw", {}, async (args, s) => {
       const id = s.t.id;
@@ -347,41 +399,46 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
           .cursor(id, { action: "drag", labelKey: "drawing", x: p.x, y: p.y, live: true })
           .catch(() => 0);
       };
-      await trusted(d, id, (duration + STROKE_GAP_MS) * paths.length + 3000, () =>
-        withCdp(
-          cdp,
-          id,
-          async () => {
-            for (const path of paths) {
-              const pause = duration / Math.max(1, path.length - 1);
-              await mouse(id, "mouseMoved", path[0]!, "none", 0, modifiers);
-              follow(path[0]!, true);
-              await mouse(id, "mousePressed", path[0]!, button, BUTTONS[button]!, modifiers);
-              let at = path[0]!;
-              try {
-                let owed = 0;
-                for (const p of path.slice(1)) {
-                  await mouse(id, "mouseMoved", p, button, BUTTONS[button]!, modifiers);
-                  follow(p);
-                  at = p;
-                  owed += pause;
-                  if (owed >= 8) {
-                    // sleep in >= 8 ms slices: timers are not finer than that
-                    await sleep(owed, s.signal);
-                    owed = 0;
+      await trusted(
+        d,
+        id,
+        (duration + STROKE_GAP_MS) * paths.length + 3000,
+        () =>
+          withCdp(
+            cdp,
+            id,
+            async () => {
+              for (const path of paths) {
+                const pause = duration / Math.max(1, path.length - 1);
+                await mouse(id, "mouseMoved", path[0]!, "none", 0, modifiers);
+                follow(path[0]!, true);
+                await mouse(id, "mousePressed", path[0]!, button, BUTTONS[button]!, modifiers);
+                let at = path[0]!;
+                try {
+                  let owed = 0;
+                  for (const p of path.slice(1)) {
+                    await mouse(id, "mouseMoved", p, button, BUTTONS[button]!, modifiers);
+                    follow(p);
+                    at = p;
+                    owed += pause;
+                    if (owed >= 8) {
+                      // sleep in >= 8 ms slices: timers are not finer than that
+                      await sleep(owed, s.signal);
+                      owed = 0;
+                    }
                   }
+                } finally {
+                  // Also on abort / error: a button left down would turn the user's next move into a drag.
+                  await mouse(id, "mouseReleased", at, button, 0, modifiers).catch(() => undefined);
+                  follow(at, true);
                 }
-              } finally {
-                // Also on abort / error: a button left down would turn the user's next move into a drag.
-                await mouse(id, "mouseReleased", at, button, 0, modifiers).catch(() => undefined);
-                follow(at, true);
+                // A frame between strokes: apps that read input once per frame would merge this release with the next press.
+                await sleep(STROKE_GAP_MS, s.signal);
               }
-              // A frame between strokes: apps that read input once per frame would merge this release with the next press.
-              await sleep(STROKE_GAP_MS, s.signal);
-            }
-          },
-          needsDebugger("browser.draw"),
-        ),
+            },
+            needsDebugger("browser.draw"),
+          ),
+        s.ctx,
       );
       return {
         drawn: true,
@@ -428,22 +485,27 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
             : { action: "move", x, y },
         )
         .catch(() => 0);
-      await trusted(d, id, 1500, () =>
-        withCdp(
-          cdp,
-          id,
-          async () => {
-            return mouse(
-              id,
-              type,
-              { x, y },
-              action === "move" ? moveButton : button,
-              buttons,
-              modifiers,
-            );
-          },
-          needsDebugger("browser.mouse"),
-        ),
+      await trusted(
+        d,
+        id,
+        1500,
+        () =>
+          withCdp(
+            cdp,
+            id,
+            async () => {
+              return mouse(
+                id,
+                type,
+                { x, y },
+                action === "move" ? moveButton : button,
+                buttons,
+                modifiers,
+              );
+            },
+            needsDebugger("browser.mouse"),
+          ),
+        s.ctx,
       );
       if (after) heldButtons.set(id, after);
       else heldButtons.delete(id);

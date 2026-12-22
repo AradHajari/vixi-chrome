@@ -60,7 +60,10 @@ export async function trusted<T>(
   tabId: number,
   ms: number,
   fn: () => Promise<T>,
+  ctx?: ToolContext,
 ): Promise<T> {
+  // An enclosing batch already holds the busy + click-through lock on this tab.
+  if (ctx?.batch?.trustedTabId === tabId) return fn();
   const dialogOpen = () => d.cdp.hasLog(tabId) && !!d.cdp.log(tabId).dialog;
   await agentCall(tabId, "busy", { ms }).catch(() => undefined);
   await d.workspace.lock(tabId, true);
@@ -264,7 +267,9 @@ export function tabTool(
     if (!(o.closeOwn && (await d.workspace.ownedIds()).has(t.id))) assertAllowedTab(t);
     if (!o.dialogOk && d.cdp.hasLog(t.id) && d.cdp.log(t.id).dialog)
       throw dialogError(d.cdp.log(t.id).dialog!);
-    if (!o.closeOwn) await d.workspace.setCurrent(t.id);
+    const midBatchSameTab =
+      !!ctx.batch && !ctx.batch.last && ctx.batch.tabId === t.id && !o.closeOwn;
+    if (!o.closeOwn && !midBatchSameTab) await d.workspace.setCurrent(t.id);
     if (o.noAttach) await d.workspace.assertAllowed(t.id);
     else await d.workspace.enter(t.id);
 
@@ -293,7 +298,7 @@ export function tabTool(
         const now = await chrome.tabs.get(t.id).catch(() => null);
         if (now) assertAllowedTab(now);
       }
-      return o.noActivity ? res : await decorate(d, t.id, res);
+      return o.noActivity ? res : await decorate(d, t.id, res, midBatchSameTab);
     } catch (e) {
       if (e instanceof CdpDialogOpen) throw dialogError(e.dialog);
       throw e;
@@ -305,8 +310,13 @@ export function tabTool(
   };
 }
 
-/** Adds `dialog_open` and `user_activity` to an object result. */
-export async function decorate(d: ToolDeps, tabId: number, res: unknown): Promise<unknown> {
+/** Adds `dialog_open` and `user_activity` to an object result. `skipActivity` defers the IPC poll to the batch's last step. */
+export async function decorate(
+  d: ToolDeps,
+  tabId: number,
+  res: unknown,
+  skipActivity = false,
+): Promise<unknown> {
   if (!res || typeof res !== "object" || Array.isArray(res)) return res;
   const out = res as Record<string, unknown>;
   const dlg = d.cdp.hasLog(tabId) ? d.cdp.log(tabId).dialog : null;
@@ -319,7 +329,7 @@ export async function decorate(d: ToolDeps, tabId: number, res: unknown): Promis
     };
     return out;
   }
-  if (out.tab_closed) return out;
+  if (out.tab_closed || skipActivity) return out;
   try {
     const a = await agentCall<{
       changed: boolean;

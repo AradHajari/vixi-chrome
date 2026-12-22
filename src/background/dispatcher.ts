@@ -9,10 +9,19 @@ export class ToolError extends Error {
   }
 }
 
+export interface BatchContext {
+  step: number;
+  total: number;
+  last: boolean;
+  tabId?: number;
+  trustedTabId?: number;
+}
+
 export interface ToolContext {
   callId: string;
   tool: string;
   signal: AbortSignal;
+  batch?: BatchContext;
 }
 
 export type ToolArgs = Record<string, unknown>;

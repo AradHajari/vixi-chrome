@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { aim, clipName, cursorLabel, hostLabel, safeName } from "../src/background/tools/cursor";
+import {
+  BATCH_GLIDE_CAP_MS,
+  aim,
+  clipName,
+  cursorLabel,
+  hostLabel,
+  safeName,
+} from "../src/background/tools/cursor";
+import { keyMayOpenPopup } from "../src/background/tools/index";
 import { CURSOR_STRINGS, LOCALES, STRINGS } from "../src/page/overlay-i18n";
 import type { OverlayMsg } from "../src/page/overlay";
 
@@ -227,6 +235,30 @@ describe("aim (the message flow of a tool call)", () => {
     await aim(d, 1, "click", { x: 5, y: 6, button: "right" });
     expect(sent[0]).toMatchObject({ action: "dblclick", labelKey: "dblclickAny", x: 5, y: 6 });
     expect(sent[1]).toMatchObject({ action: "rightclick", labelKey: "rightclickAny", x: 5, y: 6 });
+  });
+
+  it("caps glide wait to maxWaitMs (used for snappy active-tab chrome_batch steps)", async () => {
+    const { sent, d } = deps("active", 450);
+    const t0 = Date.now();
+    await aim(d, 1, "click", { x: 120, y: 80 }, { maxWaitMs: 30 });
+    const elapsed = Date.now() - t0;
+    expect(elapsed).toBeGreaterThanOrEqual(25);
+    expect(elapsed).toBeLessThan(200);
+    expect(BATCH_GLIDE_CAP_MS).toBeLessThanOrEqual(100);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("keyMayOpenPopup only watches for popups on Enter/Space, not editing shortcuts like Meta+a or Ctrl+c", () => {
+    expect(keyMayOpenPopup("Enter")).toBe(true);
+    expect(keyMayOpenPopup("Return")).toBe(true);
+    expect(keyMayOpenPopup("Meta+Enter")).toBe(true);
+    expect(keyMayOpenPopup("Space")).toBe(true);
+    expect(keyMayOpenPopup("Meta+a")).toBe(false);
+    expect(keyMayOpenPopup("Control+c")).toBe(false);
+    expect(keyMayOpenPopup("Control+v")).toBe(false);
+    expect(keyMayOpenPopup("Meta+z")).toBe(false);
+    expect(keyMayOpenPopup("Tab")).toBe(false);
+    expect(keyMayOpenPopup("Escape")).toBe(false);
   });
 
   it("shows nothing while the user has the tab", async () => {
