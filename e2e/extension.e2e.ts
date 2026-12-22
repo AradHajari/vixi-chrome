@@ -177,20 +177,34 @@ describe("a real browser", () => {
     await ok("chrome_close", { tab });
   });
 
-  it("draws a stroke in the time asked for, through enough points to keep its shape", async () => {
+  it("draws a stroke in the time asked for, and a quick circle still comes out round", async () => {
     const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/form` })));
     const evaluate = async (expression: string) =>
-      JSON.parse(textOf(await ok("chrome_evaluate", { tab, expression }))).value as number;
-    await evaluate("window.moves = 0; addEventListener('pointermove', () => moves++); 0");
-    const points = Array.from({ length: 12 }, (_, i) => ({
-      x: 100 + i * 50,
-      y: 300 + (i % 2) * 60,
-    }));
+      JSON.parse(textOf(await ok("chrome_evaluate", { tab, expression }))).value;
+    await evaluate(
+      "window.at = []; addEventListener('pointermove', (e) => at.push([e.x, e.y])); 0",
+    );
+    const line = [0, 1, 2, 3].map((i) => ({ x: 50 + i * 200, y: 100 }));
     const started = Date.now();
-    await ok("chrome_draw", { tab, points, smooth: true, durationMs: 400 });
-    // One frame per point, as before, took 2.4 s.
-    expect(Date.now() - started).toBeLessThan(1500);
-    expect(await evaluate("moves")).toBeGreaterThan(20);
+    await ok("chrome_draw", { tab, points: line, durationMs: 300 });
+    expect(Date.now() - started).toBeLessThan(1200); // a frame for each of its points would take 1.7 s
+
+    await evaluate("at.length = 0");
+    const circle = Array.from({ length: 17 }, (_, i) => ({
+      x: 300 + 100 * Math.cos((i * Math.PI) / 8),
+      y: 300 + 100 * Math.sin((i * Math.PI) / 8),
+    }));
+    await ok("chrome_draw", { tab, points: circle, smooth: true, durationMs: 100 });
+    const angles = ((await evaluate("at")) as [number, number][]).map(([x, y]) =>
+      Math.atan2(y - 300, x - 300),
+    );
+    const steps = angles
+      .slice(2)
+      .map((a, i) =>
+        Math.abs(Math.atan2(Math.sin(a - angles[i + 1]!), Math.cos(a - angles[i + 1]!))),
+      );
+    // Straight lines between what the page saw stay within 2 px of the circle.
+    expect(100 * (1 - Math.cos(Math.max(...steps) / 2))).toBeLessThan(2);
     await ok("chrome_close", { tab });
   });
 

@@ -9,6 +9,7 @@ import {
   drawPath,
   handoffs,
   runBatch,
+  shapePoints,
   TARGET_WAIT_MS,
   waitForHandoff,
 } from "../src/background/tools/extra";
@@ -214,6 +215,30 @@ describe("browser.handoff wait", () => {
 });
 
 describe("browser.draw path", () => {
+  it("knows which points hold a stroke's shape: corners, enough of a curve to look round, nothing on a straight line", () => {
+    const line = drawPath([
+      { x: 0, y: 0 },
+      { x: 600, y: 0 },
+    ]);
+    expect([...shapePoints(line)]).toEqual([0, line.length - 1]);
+    const corner = drawPath([
+      { x: 0, y: 0 },
+      { x: 300, y: 0 },
+      { x: 300, y: 300 },
+    ]);
+    expect(shapePoints(corner).size).toBe(3);
+
+    const circle = Array.from({ length: 361 }, (_, deg) => ({
+      x: 100 * Math.cos((deg * Math.PI) / 180),
+      y: 100 * Math.sin((deg * Math.PI) / 180),
+    }));
+    const kept = [...shapePoints(circle)].sort((a, b) => a - b);
+    expect(kept.length).toBeLessThan(40);
+    // A gap of g degrees leaves the circle by 100 (1 - cos(g / 2)) px.
+    const widest = Math.max(...kept.slice(1).map((k, i) => k - kept[i]!));
+    expect(100 * (1 - Math.cos((widest * Math.PI) / 360))).toBeLessThanOrEqual(1.01);
+  });
+
   it("interpolates straight segments, first and last points exact", () => {
     const p = drawPath(
       [

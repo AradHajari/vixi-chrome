@@ -114,6 +114,44 @@ export function drawPath(points: Point[], o: { smooth?: boolean; steps?: number 
   return out.map((p) => ({ x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100 }));
 }
 
+/** How far (px) a stroke may stray from its path. */
+const SHAPE_TOLERANCE = 1;
+
+/**
+ * The points of a path that hold its shape: without them, straight lines between the rest would stray further than the
+ * tolerance (Douglas-Peucker). Corners, and as many points of a curve as it takes to look round.
+ */
+export function shapePoints(path: Point[], tolerance = SHAPE_TOLERANCE): Set<number> {
+  const keep = new Set([0, path.length - 1]);
+  const spans: [number, number][] = [[0, path.length - 1]];
+  for (let span = spans.pop(); span; span = spans.pop()) {
+    const [from, to] = span;
+    const a = path[from]!;
+    const b = path[to]!;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const length2 = dx * dx + dy * dy;
+    let farthest = -1;
+    let most = tolerance;
+    for (let i = from + 1; i < to; i++) {
+      const p = path[i]!;
+      // To the nearest point of the segment, not of the line through it: a loop ends where it began.
+      const t = length2
+        ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / length2))
+        : 0;
+      const off = Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+      if (off > most) {
+        most = off;
+        farthest = i;
+      }
+    }
+    if (farthest < 0) continue;
+    keep.add(farthest);
+    spans.push([from, farthest], [farthest, to]);
+  }
+  return keep;
+}
+
 function parsePoints(v: unknown, what: string): Point[] {
   if (!Array.isArray(v) || v.length < 2)
     throw new ToolError("invalid", `${what} needs at least 2 points [{x, y}, …]`);
@@ -354,8 +392,10 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
                 follow(path[0]!, true);
                 await mouse(id, "mousePressed", path[0]!, button, BUTTONS[button]!, modifiers);
                 let at = path[0]!;
-                // Chrome answers a move when the page has drawn a frame. Waiting for each answer would cost a frame per
-                // point whatever the duration, so the moves go out by the clock and the answers are collected.
+                // Chrome gives a page one move per frame, the latest, and answers when it has. Waiting for every answer
+                // would cost a frame per point whatever the duration; waiting for none would cut corners off a quick
+                // curve. So the moves go out by the clock, and only the points that hold the shape are waited for.
+                const shape = shapePoints(path);
                 const started = performance.now();
                 const moves: Promise<unknown>[] = [];
                 try {
@@ -365,6 +405,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
                     sent.catch(() => undefined); // reported below
                     moves.push(sent);
                     follow(at);
+                    if (shape.has(i)) await sent;
                     const early = started + (duration * i) / (path.length - 1) - performance.now();
                     if (early >= 8) await sleep(early, s.signal); // timers are not finer than that
                   }

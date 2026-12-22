@@ -984,7 +984,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       name: "chrome_draw",
       title: "Draw",
       description:
-        "Drags the mouse along a path (canvas, signatures, whiteboards): points for one stroke or strokes for several (at most 50), in viewport coordinates. durationMs is the time per stroke (default 400).",
+        "Drags the mouse along a path (canvas, signatures, whiteboards): points for one stroke or strokes for several (at most 50), in viewport coordinates. durationMs is the time per stroke (default 400; a tight curve takes longer, to stay round).",
       inputSchema: schema({
         ...withTab,
         points: { type: "array", items: point },

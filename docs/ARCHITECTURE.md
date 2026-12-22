@@ -175,10 +175,12 @@ alone for a minute instead of ending the call; Stop is in the tab's own bar. Mea
 fails with the same "already attached" as for someone else's. Vixi then sends a harmless command. Only the owner's commands
 go through, so the answer tells which it is.
 
-**Drawing goes by the clock.** Chrome answers a mouse move only when the page has drawn a frame. Sending a stroke point by
-point, each after the answer to the last, costs a sixtieth of a second per point, so a stroke meant to take 150 ms took three
-seconds. The moves are therefore sent at the times they are due, and the answers collected before the button is released.
-A page that falls behind merges a few points, as it does with a fast hand on a real mouse.
+**Drawing goes by the clock, and slows down for curves.** Chrome gives a page one mouse move per frame, the latest, and
+answers a move once the page has had it. Waiting for every answer costs a frame per point, so a stroke meant to take 150 ms
+took three seconds. Waiting for none turns a quick circle into an octagon, because the moves in between are dropped. So the
+moves are sent at the times they are due, and Vixi waits only for those that hold the shape: the fewest points between which
+straight lines stay within one pixel of the path (Douglas-Peucker). A straight stroke needs two and takes the time asked
+for; a tight spiral needs many and takes a little longer.
 
 ## Batches: when to wait
 
