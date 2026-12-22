@@ -37,22 +37,17 @@ coordinates there: 119 steps in 16 batches.
 
 ![Gemini Helium paints The Starry Night in jspaint](docs/media/paint-demo.gif)
 
-**A CPU, rebuilt from its silicon** (below, a time-lapse of two hours). Five **Claude Sonnet 5.6** agents worked out how the
-6502, the CPU of the Apple II, is built from the 3,510 transistors of the real chip, and rebuilt it in
-[CircuitVerse](https://circuitverse.org), a logic simulator that is one large canvas. Four agents took a part each (arithmetic
-unit, control unit, registers and buses, program counter and flags); the fifth joined the parts, added memory and a screen,
-and ran a 6502 program on it. That took 1,472 tool calls with 10,180 steps, 568 of the calls batches.
-
-The agents built the CPU in 2 hours. From the request to the published demo it took 2 hours and 24 minutes. Reworking, testing
-and publishing the browser tool itself took about 15 and a half hours.
+**A CPU, rebuilt from its silicon** (below, a time-lapse). Five **Claude Sonnet 5.6** agents work out how the 6502, the CPU of
+the Apple II, is built from the 3,510 transistors of the real chip. They rebuild it in [CircuitVerse](https://circuitverse.org),
+a logic simulator that is one large canvas, and run a program on it.
 
 ![Claude Sonnet 5.6 rebuilds the 6502 in a logic simulator and runs a program on it](docs/media/cpu-demo.gif)
 
-The rebuilt CPU was then compared with a transistor-level simulation of the chip on random programs: address, data, read or
-write, and every register were the same in all 35,924 cycles. It has no interrupt inputs, and undocumented instructions do
-nothing. Elements were placed and wired by mouse and keyboard; the contents of the control tables were loaded as data, and the
-four parts were imported into one project. The transistor data is by Greg James and the
-[Visual 6502 project](http://www.visual6502.org).
+- **Time:** the agents built it in 2 hours. From the request to the published demo it took 2 hours and 24 minutes. The browser tool itself took about 15 and a half hours to rework, test and publish.
+- **Work:** 1,472 tool calls with 10,180 steps. Four agents built one part each: the arithmetic unit, the control unit, the registers and buses, and the program counter and flags. The fifth joined the parts and added memory and a screen.
+- **Check:** on random programs, the rebuilt CPU did the same as a simulation of the real chip in all 35,924 cycles: address, data, read or write, and every register.
+- **Limits:** no interrupts, and undocumented instructions do nothing. The contents of the control tables were loaded as data, and the parts were imported into one project.
+- **Credit:** the transistor data is by Greg James and the [Visual 6502 project](http://www.visual6502.org).
 
 ## Quick start
 
