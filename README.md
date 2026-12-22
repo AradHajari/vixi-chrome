@@ -145,10 +145,12 @@ somewhere it can stay.
    popup. After that the browser reconnects by itself.
 
 **Update:** `git pull && npm ci && npm run build:all`. The extension notices its new files and restarts within about a
-minute, once no agent is using a tab; the reload arrow on its card in `chrome://extensions` does it at once. Keep
-**Developer mode** on: without it, Chrome turns the extension off when it restarts. **Remove:** `node dist-mcp/cli.mjs
-unpair all`, `node dist-mcp/cli.mjs stop`, then delete the extension, the server entry in your client and
-`~/.vixi/chrome-extension`.
+minute, once no agent is using a tab; the reload arrow on its card in `chrome://extensions` does it at once. Update while no
+agent works in Chrome: until the restart, its calls on a page fail. Keep **Developer mode** on: without it, Chrome turns the
+extension off when it restarts.
+
+**Remove:** `node dist-mcp/cli.mjs unpair all`, `node dist-mcp/cli.mjs stop`, then delete the extension, the server entry in
+your client and `~/.vixi/chrome-extension`.
 
 ## Staying in control
 
