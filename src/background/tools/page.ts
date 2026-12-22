@@ -1,11 +1,11 @@
 // Bridge to the page agent (src/page/agent.js) through chrome.scripting, in the extension's isolated world.
 // `frameId` 0 is the top frame; other frames are addressed by their chrome frame id (refs `f<frameId>:e12`).
-import { ToolError } from "../hnp";
+import { ToolError } from "../dispatcher";
 import { blockedError, pageGuardPattern } from "./policy";
 
 export const AGENT_FILE = "page/agent.js";
 /** Must equal VERSION in page/agent.js: a tab still running an older agent gets the new one injected. */
-export const AGENT_VERSION = "12";
+export const AGENT_VERSION = "13";
 
 /** Chrome's error page (a mistyped or unreachable address): chrome-error:// documents and the scripting/CDP texts for them. */
 export const PAGE_LOAD_FAILED_RE = /showing error page|chrome-error:\/\/|net::ERR_[A-Z_]+/i;
@@ -38,7 +38,6 @@ const TRANSIENT =
   /Frame with ID \d+ was removed|frame was removed|No frame with id|Execution context was destroyed|The page has been unloaded|back\/forward cache|Cannot access contents of the page.*document/i;
 
 export type AgentFn =
-  | "info"
   | "at"
   | "snapshot"
   | "text"
@@ -50,13 +49,11 @@ export type AgentFn =
   | "select"
   | "scroll"
   | "check"
-  | "wait"
   | "dom"
   | "hover"
   | "hover_info"
   | "find"
   | "form_input"
-  | "storage"
   | "drag"
   | "put_file"
   | "upload"
@@ -97,7 +94,8 @@ async function exec(
     target: { tabId, frameIds: [frameId] },
     world: "ISOLATED",
     func: (name: string, a: string, want: string, guard: string) => {
-      if (new RegExp(guard, "i").test((location.host || location.origin).replace(/\.(?=:|$)/, ""))) return { __blocked: true }; // policy.ts, checked inside the document
+      if (new RegExp(guard, "i").test((location.host || location.origin).replace(/\.(?=:|$)/, "")))
+        return { __blocked: true }; // policy.ts, checked inside the document
       const ag = (
         globalThis as unknown as { __vixiAgent?: Record<string, unknown> & { version?: string } }
       ).__vixiAgent;
@@ -166,7 +164,10 @@ export async function agentCallAll<T = Record<string, unknown>>(
       target: { tabId, allFrames: true },
       world: "ISOLATED",
       func: (name: string, a: string, want: string, guard: string) => {
-        if (new RegExp(guard, "i").test((location.host || location.origin).replace(/\.(?=:|$)/, ""))) return { __blocked: true }; // policy.ts, checked inside the document
+        if (
+          new RegExp(guard, "i").test((location.host || location.origin).replace(/\.(?=:|$)/, ""))
+        )
+          return { __blocked: true }; // policy.ts, checked inside the document
         const ag = (
           globalThis as unknown as {
             __vixiAgent?: Record<string, unknown> & { version?: string };

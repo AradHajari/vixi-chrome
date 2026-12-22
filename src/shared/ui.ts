@@ -410,14 +410,15 @@ function offerCard(offer: { server: string }, busy: Busy): HTMLElement {
     h(
       "p",
       { class: "caption" },
-      "Vixi agents on that server will be able to see and use this browser's tabs. Only continue if you just asked your agent to connect Chrome.",
+      "The program at that address will be able to see and use this browser's tabs. Only continue if you just asked your agent to connect Chrome.",
     ),
     h("div", { class: "row" }, no, yes),
   );
 }
 
 /** A pair call that went through: a successful one answers "connecting" (the socket opens after), never "unpaired". */
-const paired = (r: Status) => r.phase === "pairing" || r.phase === "connecting" || r.phase === "online";
+const paired = (r: Status) =>
+  r.phase === "pairing" || r.phase === "connecting" || r.phase === "online";
 
 /** Manual pairing: the server address plus the one-time code from chrome_connect. */
 function pairForm(

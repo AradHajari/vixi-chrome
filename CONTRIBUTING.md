@@ -15,6 +15,7 @@ Load `dist/` as an unpacked extension to try changes in your own Chrome (`npm ru
 ## Before you open a pull request
 
 ```sh
+npm run format        # Prettier
 npm run typecheck
 npm test
 npm run test:e2e
@@ -31,6 +32,8 @@ npm run test:e2e
   isolated Chromium with the extension already paired.
 
 ## Layout
+
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together.
 
 | Path | What |
 | --- | --- |

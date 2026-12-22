@@ -1,17 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { Dispatcher, ToolError, type ToolFn } from "../src/background/hnp";
+import { Dispatcher, ToolError, type ToolFn } from "../src/background/dispatcher";
 
 function make(tools: Record<string, ToolFn>, opts: { paused?: boolean } = {}) {
-  const notes: Array<[string, unknown]> = [];
   const activity: string[] = [];
   const d = new Dispatcher({
     tools,
-    registerParams: () => ({ node_id: "dev", caps: ["browser"] }),
-    notify: (m, p) => notes.push([m, p]),
     isPaused: () => !!opts.paused,
     onActivity: (a) => activity.push(`${a.phase}:${a.tool}${a.code ? `:${a.code}` : ""}`),
   });
-  return { d, notes, activity };
+  return { d, activity };
 }
 
 const invoke = (id: unknown, params: Record<string, unknown>) => ({
@@ -39,15 +36,6 @@ describe("Dispatcher", () => {
       result: { truncated: boolean };
     };
     expect(r.result.truncated).toBe(true);
-  });
-
-  it("also sends a tool.result notification when the invoke was a notification", async () => {
-    const { d, notes } = make({ "browser.tabs": async () => ({ ok: 1 }) });
-    const r = await d.handle(invoke(undefined, { call_id: "n1", tool: "browser.tabs" }));
-    expect(r).toBeNull();
-    expect(notes).toEqual([
-      ["tool.result", { call_id: "n1", ok: true, result: { ok: 1 }, truncated: false }],
-    ]);
   });
 
   it("maps ToolError to ok:false with the error code", async () => {
@@ -117,6 +105,26 @@ describe("Dispatcher", () => {
     expect(r.result.result.error.code).toBe("cancelled");
   });
 
+  it("cancelRunning stops every running call (Pause)", async () => {
+    let signal!: AbortSignal;
+    const { d } = make({
+      "browser.batch": (_a, ctx) => {
+        signal = ctx.signal;
+        return new Promise(() => {});
+      },
+    });
+    const p = d.handle(invoke(1, { call_id: "b", tool: "browser.batch" }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(d.cancelRunning("the user paused Vixi")).toBe(1);
+    expect(signal.aborted).toBe(true);
+    expect(await p).toMatchObject({
+      result: {
+        ok: false,
+        result: { error: { code: "cancelled", message: "the user paused Vixi" } },
+      },
+    });
+  });
+
   it("runs a call_id once: a repeat joins the running call, a later repeat gets the stored result", async () => {
     let runs = 0;
     let release!: (v: unknown) => void;
@@ -157,9 +165,6 @@ describe("Dispatcher", () => {
       error: { code: -32601 },
     });
     expect(await d.handle({ id: 5 })).toMatchObject({ error: { code: -32600 } });
-    expect(await d.handle({ jsonrpc: "2.0", id: 6, method: "node.info" })).toMatchObject({
-      result: { node_id: "dev" },
-    });
     expect(await d.handle({ jsonrpc: "2.0", id: 7, method: "node.ping" })).toMatchObject({
       result: { ok: true },
     });

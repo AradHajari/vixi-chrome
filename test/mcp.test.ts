@@ -88,7 +88,9 @@ const connectExtension = (token: string, answer: (p: Json) => Json, port = srv.b
       const m = JSON.parse(raw.toString()) as Json;
       // The signed handshake (the extension checks the signature; see handshake.test.ts), then the token.
       if (m.method === "auth.hello")
-        ws.send(JSON.stringify({ jsonrpc: "2.0", id: "a1", method: "auth.login", params: { token } }));
+        ws.send(
+          JSON.stringify({ jsonrpc: "2.0", id: "a1", method: "auth.login", params: { token } }),
+        );
       else if (m.id === "a1") register();
       else if (m.id === "b1") {
         expect(m.result).toEqual({ ok: true });
@@ -204,7 +206,12 @@ describe("vixi-chrome MCP bridge", () => {
       result: {
         ok: true,
         tab: "7",
-        snapshot: { tab: "7", url: "https://docs.example/", snapshot: '- button "Go" [ref=e1]', truncated: true },
+        snapshot: {
+          tab: "7",
+          url: "https://docs.example/",
+          snapshot: '- button "Go" [ref=e1]',
+          truncated: true,
+        },
       },
       truncated: false,
     }));
@@ -254,7 +261,8 @@ describe("vixi-chrome MCP bridge", () => {
     for (const t of listed.tools) {
       expect(t.annotations, t.name).toBeDefined();
       expect(typeof t.annotations.readOnlyHint, t.name).toBe("boolean");
-      for (const [k, v] of Object.entries(t.inputSchema.properties as Json)) typed(v as Json, `${t.name}.${k}`);
+      for (const [k, v] of Object.entries(t.inputSchema.properties as Json))
+        typed(v as Json, `${t.name}.${k}`);
     }
     const byName = Object.fromEntries(listed.tools.map((t) => [t.name, t]));
     expect(byName.chrome_snapshot.annotations.readOnlyHint).toBe(true);
@@ -267,7 +275,9 @@ describe("vixi-chrome MCP bridge", () => {
     const ext = await connectExtension(token, () => ({ ok: true, result: {}, truncated: false }));
     const ac = new AbortController();
     ac.abort();
-    await expect(srv.bridge.invoke(deviceId, "browser.tabs", {}, 5_000, ac.signal)).rejects.toMatchObject({
+    await expect(
+      srv.bridge.invoke(deviceId, "browser.tabs", {}, 5_000, ac.signal),
+    ).rejects.toMatchObject({
       code: "cancelled",
     });
     expect(ext.invokes).toHaveLength(0);
@@ -299,7 +309,11 @@ describe("vixi-chrome MCP bridge", () => {
       params: { name: "chrome_handoff", arguments: { message: "Sign in" } },
     });
     while (!ext.invokes.length) await new Promise((r) => setTimeout(r, 5));
-    await srv.handle({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 77 } });
+    await srv.handle({
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: { requestId: 77 },
+    });
     expect(await pending).toBeNull();
     while (!cancels.length) await new Promise((r) => setTimeout(r, 5));
     expect(cancels[0]!.call_id).toBe(ext.invokes[0]!.call_id);
@@ -424,12 +438,17 @@ describe("vixi-chrome MCP bridge", () => {
         ],
       },
     ];
-    expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "mail" })).toEqual({ deviceId: "a" });
+    expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "mail" })).toEqual({
+      deviceId: "a",
+    });
     expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "settings" })).toEqual({
       deviceId: "a",
       tabId: 2,
     });
-    expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "2" })).toEqual({ deviceId: "a", tabId: 2 });
+    expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "2" })).toEqual({
+      deviceId: "a",
+      tabId: 2,
+    });
   });
 
   it("routes to the explicit, default, or only online browser and follows a tab", () => {
@@ -551,7 +570,7 @@ describe("several vixi-chrome processes on one port", () => {
   });
 });
 
-describe("detached daemon", () => {
+describe("a shared daemon", () => {
   it("starts one daemon, keeps it past the stdio process, and restarts it after a crash", async () => {
     const dir = mkdtempSync(join(tmpdir(), "vixi-mcp-daemon-"));
     const port = await freePort();
@@ -651,7 +670,11 @@ describe("fresh daemon", () => {
       });
       while (!daemons.some((d) => d.role === "owner")) await new Promise((r) => setTimeout(r, 10));
       await new Promise((r) => setTimeout(r, 200));
-      await connectExtension(token, () => ({ ok: true, result: { tabs: [] }, truncated: false }), port);
+      await connectExtension(
+        token,
+        () => ({ ok: true, result: { tabs: [] }, truncated: false }),
+        port,
+      );
       const r = (await pending)!.result as { content: Json[]; isError?: boolean };
       expect(r.isError).toBeUndefined();
     } finally {

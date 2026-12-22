@@ -1,5 +1,5 @@
 // Tab groups: how Vixi puts the tabs it opens into its own group.
-import { ToolError } from "../hnp";
+import { ToolError } from "../dispatcher";
 
 /** Put tabs (one window) into the tab group titled `title` (made when the window has none), like the Vixi group. Returns the group id. */
 export async function joinGroup(ids: number[], title: string, color?: string): Promise<number> {

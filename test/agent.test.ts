@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
+import { AGENT_VERSION } from "../src/background/tools/page";
 
 const SRC = readFileSync(join(__dirname, "../src/page/agent.js"), "utf8");
 
@@ -17,7 +18,6 @@ function install(html: string) {
   document.title = "Fixture";
   document.body.innerHTML = html;
   // The file's completion value (what executeScript returns) is the version; eval it the same way.
-  // eslint-disable-next-line no-eval
   return (0, eval)(SRC);
 }
 
@@ -58,10 +58,10 @@ describe("page agent", () => {
   });
 
   it("installs once and is idempotent (keeps refs)", () => {
-    expect(install("<button>One</button>")).toBe("12");
+    expect(install("<button>One</button>")).toBe(AGENT_VERSION);
     const a = agent();
     const s1 = call("snapshot").snapshot as string;
-    expect((0, eval)(SRC)).toBe("12");
+    expect((0, eval)(SRC)).toBe(AGENT_VERSION);
     expect(agent()).toBe(a);
     expect(call("snapshot").snapshot).toBe(s1);
   });
@@ -74,7 +74,8 @@ describe("page agent", () => {
       <label>City <input name="city" value="Montreal"></label>
       <button id="b" data-csrf-token="t0k3n" data-step="2">Go</button>`);
     const s = call("snapshot").snapshot as string;
-    for (const secret of ["4242424242424242", "123456", "sk-live-abc"]) expect(s).not.toContain(secret);
+    for (const secret of ["4242424242424242", "123456", "sk-live-abc"])
+      expect(s).not.toContain(secret);
     expect(s).toContain('value="Montreal"');
     const dom = call("dom", { selector: "#b", mode: "attributes" });
     expect(dom.properties.dataset).toEqual({ csrfToken: "[hidden]", step: "2" });
@@ -291,22 +292,18 @@ describe("page agent", () => {
     expect(call("text", { max_chars: 3 })).toMatchObject({ text: "Tit", truncated: true });
   });
 
-  it("checks and waits for text or selectors", async () => {
+  it("checks for text or a selector", () => {
     install("<p>Loading…</p>");
     expect(call("check", { text: "done" })).toEqual({ found: false });
-    setTimeout(() => document.body.insertAdjacentHTML("beforeend", '<p id="ok">All done</p>'), 150);
-    const r = JSON.parse(
-      await agent().wait(JSON.stringify({ text: "all done", timeout_ms: 2000 })),
-    );
-    expect(r.found).toBe(true);
-    expect(r.waited_ms).toBeGreaterThanOrEqual(100);
-    const miss = JSON.parse(await agent().wait({ selector: "#never", timeout_ms: 150 }));
-    expect(miss.found).toBe(false);
+    document.body.insertAdjacentHTML("beforeend", '<p id="ok">All done</p>');
+    expect(call("check", { text: "all done" }).found).toBe(true);
+    expect(call("check", { selector: "#ok" }).found).toBe(true);
+    expect(call("check", { selector: "#never" }).found).toBe(false);
   });
 
-  it("works with object arguments and no arguments (Safari do JavaScript style)", () => {
+  it("takes its arguments as an object or as JSON", () => {
     install("<a href='/a'>A</a>");
-    expect(JSON.parse(agent().info!())).toMatchObject({ title: "Fixture" });
+    expect(call("snapshot", { max_chars: 1000 }).snapshot).toContain('link "A"');
     expect(JSON.parse(agent().snapshot!({ max_chars: 1000 })).snapshot).toContain('link "A"');
   });
 
@@ -358,13 +355,33 @@ describe("page agent", () => {
     const t = call("text", { ref });
     expect(t.text).toContain("Plans from $5.");
     expect(t.text).not.toContain("Nav link");
-    // paging a long text
-    install(`<div id="d">${"abcdefghij".repeat(50)}</div>`);
-    const p1 = call("text", { selector: "#d", max_chars: 100 });
-    expect(p1).toMatchObject({ truncated: true, next_offset: 100, total_chars: 500 });
-    const p2 = call("text", { selector: "#d", max_chars: 100, offset: p1.next_offset });
-    expect((p2.text as string).length).toBe(100);
     expect(call("snapshot", { selector: "#nope" }).error.code).toBe("no_element");
+  });
+
+  it("pages a long text between words, whatever the language, without losing any", () => {
+    for (const [unit, sep] of [
+      ["abcdefghi", " "],
+      ["日本語の文章です", ""],
+    ] as const) {
+      install(`<div id="d">${Array(60).fill(unit).join(sep)}</div>`);
+      const whole = call("text", { selector: "#d", max_chars: 5000 }).text as string;
+      let got = "";
+      let offset: number | undefined = 0;
+      while (offset !== undefined) {
+        const p = call("text", { selector: "#d", max_chars: 100, offset });
+        got += p.text;
+        offset = p.next_offset;
+      }
+      expect(got).toBe(whole);
+    }
+  });
+
+  it("an offset inside a word starts at the next one, so it cannot cut the name off a secret", () => {
+    install('<div id="d">see /cb?code=TOPSECRET123 then more</div>');
+    const at = "see /cb?code=TOP".length;
+    const r = call("text", { selector: "#d", offset: at });
+    expect(r.text).toContain("then more");
+    expect(r.text).not.toContain("SECRET");
   });
 
   it("at: names what is under a point (a click by coordinates reports what it hit)", () => {
@@ -379,7 +396,7 @@ describe("page agent", () => {
     }
   });
 
-  it("dom: outer/inner html, text, attributes, box and path; secrets are masked", () => {
+  it("dom: outer/inner html, text, attributes and box; secrets are masked", () => {
     install(
       '<div id="box" class="card big" data-x="1"><span>Hi</span><input id="pw" type="password" value="hunter2"><input type="hidden" name="csrf" value="abc"><input id="t" value="plain"></div>',
     );
@@ -403,28 +420,14 @@ describe("page agent", () => {
     const pw = call("dom", { selector: "#pw", mode: "attributes" });
     expect(pw.attributes.value).toBe("[hidden]");
     expect(call("dom", { selector: "#box", mode: "box" }).rect).toBeTruthy();
-    expect(call("dom", { selector: "#t", mode: "path" }).path.at(-1)).toBe("input#t");
     expect(call("dom", { selector: "#box", mode: "nope" }).error.code).toBe("invalid");
     const cut = call("dom", { selector: "#box", max_chars: 20 });
-    expect(cut).toMatchObject({ truncated: true, next_offset: 20 });
+    expect(cut.truncated).toBe(true);
     expect(
-      call("dom", { selector: "#box", max_chars: 20, offset: 20 }).html.length,
+      call("dom", { selector: "#box", max_chars: 20, offset: cut.next_offset }).html.length,
     ).toBeGreaterThan(0);
-    const src = call("dom", { mode: "source", max_chars: 40 });
-    expect(src.html.length).toBe(40);
-    expect(src.total_chars).toBeGreaterThan(40);
     install("<p>one</p><p>two</p><p>three</p>");
     expect(call("dom", { selector: "p" }).matches).toBe(3);
-  });
-
-  it("dom: computed style for chosen properties", () => {
-    install('<div id="s" style="color: rgb(255, 0, 0); display: block">x</div>');
-    const r = call("dom", {
-      selector: "#s",
-      mode: "computed_style",
-      properties: ["color", "display"],
-    });
-    expect(r.styles).toEqual({ color: "rgb(255, 0, 0)", display: "block" });
   });
 
   it("lists a palette of titled tool boxes as clickable, but not a lone titled box", () => {
@@ -464,7 +467,16 @@ describe("page agent", () => {
     // A laid-out page where only [data-zero] has no size (happy-dom lays nothing out).
     Element.prototype.getBoundingClientRect = function (this: Element) {
       const w = this.closest("[data-zero]") ? 0 : 100;
-      return { x: 10, y: 10, left: 10, top: 10, width: w, height: w ? 20 : 0, right: 10 + w, bottom: w ? 30 : 10 } as DOMRect;
+      return {
+        x: 10,
+        y: 10,
+        left: 10,
+        top: 10,
+        width: w,
+        height: w ? 20 : 0,
+        right: 10 + w,
+        bottom: w ? 30 : 10,
+      } as DOMRect;
     };
     try {
       install(`<div data-zero><span>Count Numbers</span></div>
@@ -486,7 +498,9 @@ describe("page agent", () => {
   });
 
   it("find matches a menu item whose shortcut letter is its own element", () => {
-    install(`<div role="menu"><div role="menuitem" id="m">C<span class="u">h</span>art</div><div role="menuitem">Image</div></div>`);
+    install(
+      `<div role="menu"><div role="menuitem" id="m">C<span class="u">h</span>art</div><div role="menuitem">Image</div></div>`,
+    );
     const r = call("find", { text: "Chart" });
     expect(r.count).toBe(1);
     expect(r.matches[0].text).toBe("Chart");
@@ -504,53 +518,18 @@ describe("page agent", () => {
     expect(call("find", { text: "beta", case_sensitive: true }).count).toBe(1);
     expect(call("find", { text: "beta", limit: 1 })).toMatchObject({ count: 2, shown: 1 });
     expect(call("find", { text: "beta", select: true }).selected).toBe(true);
-    expect(call("dom", { mode: "selection" }).text).toBe("beta");
+    expect(String(window.getSelection())).toBe("beta");
     expect(call("find", { text: "zzz" }).count).toBe(0);
     expect(call("find", {}).error.code).toBe("invalid");
   });
 
-  it("storage lists keys, hides secret-looking values, and cookie values are never returned", () => {
-    install("<p>x</p>");
-    localStorage.clear();
-    localStorage.setItem("theme", "dark");
-    localStorage.setItem("auth_token", "super-secret");
-    localStorage.setItem("blob", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig");
-    sessionStorage.setItem("cart", "3 items");
-    const l = call("storage", { kind: "local" });
-    expect(l.count).toBe(3);
-    const byKey = Object.fromEntries(
-      (l.entries as Array<{ key: string; value: string }>).map((e) => [e.key, e.value]),
-    );
-    expect(byKey).toEqual({ theme: "dark", auth_token: "[hidden]", blob: "[hidden]" });
-    expect(call("storage", { kind: "session" }).entries[0]).toMatchObject({
-      key: "cart",
-      value: "3 items",
-    });
-    expect(call("storage", { kind: "local", keys: ["theme"] }).entries).toHaveLength(1);
-    document.cookie = "sid=abc123; path=/";
-    const c = call("storage", { kind: "cookies" });
-    expect(JSON.stringify(c)).not.toContain("abc123");
-    expect(c.entries.some((e: { name: string }) => e.name === "sid")).toBe(true);
-  });
-
-  it("upload sets files on an input (inline and chunked) and fires input/change", () => {
+  it("upload sets files on an input sent in chunks and fires input/change", () => {
     install('<input id="f" type="file" multiple><div id="drop">Drop here</div>');
     const f = document.getElementById("f") as HTMLInputElement;
     const events: string[] = [];
     f.addEventListener("input", () => events.push("input"));
     f.addEventListener("change", () => events.push("change"));
     const b64 = (s: string) => Buffer.from(s).toString("base64");
-    const r = call("upload", {
-      selector: "#f",
-      files: [{ name: "a.txt", mime: "text/plain", data_b64: b64("hello") }],
-    });
-    expect(r).toMatchObject({
-      via: "input",
-      uploaded: [{ name: "a.txt", size: 5, type: "text/plain" }],
-    });
-    expect(f.files!.length).toBe(1);
-    expect(events).toEqual(["input", "change"]);
-    // chunked
     expect(
       call("put_file", {
         id: "u1",
@@ -565,7 +544,9 @@ describe("page agent", () => {
       complete: true,
     });
     const r2 = call("upload", { selector: "#f", files: [{ id: "u1" }] });
-    expect(r2.uploaded[0]).toMatchObject({ name: "b.bin", size: 6 });
+    expect(r2).toMatchObject({ via: "input", uploaded: [{ name: "b.bin", size: 6 }] });
+    expect(f.files!.length).toBe(1);
+    expect(events).toEqual(["input", "change"]);
     expect(call("upload", { selector: "#f", files: [] }).error.code).toBe("invalid");
     // a drop zone without an input gets the drop events
     let dropped = 0;
@@ -573,9 +554,10 @@ describe("page agent", () => {
       dropped++;
       void e;
     });
-    expect(
-      call("upload", { selector: "#drop", files: [{ name: "z.txt", data_b64: b64("z") }] }),
-    ).toMatchObject({ via: "drop" });
+    call("put_file", { id: "u2", name: "z.txt", index: 0, total: 1, data_b64: b64("z") });
+    expect(call("upload", { selector: "#drop", files: [{ id: "u2" }] })).toMatchObject({
+      via: "drop",
+    });
     expect(dropped).toBe(1);
   });
 
@@ -599,7 +581,9 @@ describe("page agent", () => {
     expect(html).toContain('value="Ada"');
     expect(html).toContain('data-step="2"');
     expect(call("snapshot").snapshot).not.toMatch(/4111|654321|sk-abc/);
-    expect(JSON.stringify(call("dom", { mode: "source", max_chars: 200000 }))).not.toContain("csrf-SECRET");
+    expect(JSON.stringify(call("dom", { mode: "source", max_chars: 200000 }))).not.toContain(
+      "csrf-SECRET",
+    );
     meta.remove();
   });
 
@@ -629,7 +613,9 @@ describe("page agent", () => {
     install('<input id="f" type="file">');
     const b64 = Buffer.from("abc").toString("base64");
     call("put_file", { id: "u9", name: "a.bin", index: 0, total: 1, data_b64: b64 });
-    expect(call("upload", { selector: "#missing", files: [{ id: "u9" }] }).error.code).toBe("no_element");
+    expect(call("upload", { selector: "#missing", files: [{ id: "u9" }] }).error.code).toBe(
+      "no_element",
+    );
     expect(call("upload", { selector: "#f", files: [{ id: "u9" }] }).error.code).toBe("invalid");
   });
 
@@ -665,6 +651,6 @@ describe("page agent", () => {
       key: null,
     });
     expect(typeof r.key).toBe("string");
-    expect(call("info")).toMatchObject({ top: true });
+    expect(r.top).toBe(true);
   });
 });

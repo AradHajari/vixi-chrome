@@ -13,12 +13,25 @@ describe("VixiSession after a service worker restart", () => {
     vi.stubGlobal("chrome", {
       // Chrome fires onRemoved once the tab is gone: looking it up fails.
       tabs: { get: async () => Promise.reject(new Error("No tab with id: 5")) },
-      scripting: { registerContentScripts: async () => undefined, unregisterContentScripts: unregister },
+      scripting: {
+        registerContentScripts: async () => undefined,
+        unregisterContentScripts: unregister,
+      },
     });
     const store = new Map<string, unknown>([
       [
         "vixiSession",
-        [{ tabId: 5, state: "active", opened: true, prevGroup: -1, prevIndex: 0, prevWindow: 1, lastCall: Date.now(), since: Date.now(), calls: 1 }],
+        [
+          {
+            tabId: 5,
+            state: "active",
+            opened: true,
+            prevGroup: -1,
+            prevIndex: 0,
+            prevWindow: 1,
+            lastCall: Date.now(),
+          },
+        ],
       ],
     ]);
     const kv = {
@@ -26,7 +39,10 @@ describe("VixiSession after a service worker restart", () => {
       set: async (k: string, v: unknown) => void store.set(k, v),
       remove: async (k: string) => void store.delete(k),
     };
-    const session = new VixiSession(kv as never, { pin: () => undefined, unpin: () => undefined } as never);
+    const session = new VixiSession(
+      kv as never,
+      { pin: () => undefined, unpin: () => undefined } as never,
+    );
     // The first event after the restart is the tab closing: nothing has called load() yet.
     await session.onTabRemoved(5);
     expect(store.get("vixiSession")).toEqual([]);
@@ -37,9 +53,20 @@ describe("VixiSession after a service worker restart", () => {
     vi.useFakeTimers();
     vi.stubGlobal("chrome", {
       tabs: { get: async (id: number) => ({ id }), sendMessage: async () => undefined },
-      scripting: { registerContentScripts: async () => undefined, unregisterContentScripts: async () => undefined },
+      scripting: {
+        registerContentScripts: async () => undefined,
+        unregisterContentScripts: async () => undefined,
+      },
     });
-    const rec = { tabId: 5, state: "active", opened: true, prevGroup: -1, prevIndex: 0, prevWindow: 1, lastCall: Date.now(), since: Date.now(), calls: 1 };
+    const rec = {
+      tabId: 5,
+      state: "active",
+      opened: true,
+      prevGroup: -1,
+      prevIndex: 0,
+      prevWindow: 1,
+      lastCall: Date.now(),
+    };
     const store = new Map<string, unknown>([["vixiSession", [rec]]]);
     const kv = {
       get: async <T>(k: string) => store.get(k) as T | undefined,
@@ -55,7 +82,10 @@ describe("VixiSession after a service worker restart", () => {
       clearCancelled: () => undefined,
     };
     const session = new VixiSession(kv as never, cdp as never);
+    await session.assertNotUsers(5);
     await session.stop(5);
+    // Every tool asks first, closing the tab included.
+    await expect(session.assertNotUsers(5)).rejects.toMatchObject({ code: "user_stopped" });
     expect(detached).toEqual([5]);
     expect(pinned.has(5)).toBe(false);
     await session.handback(5);
@@ -96,24 +126,32 @@ describe("VixiSession after a service worker restart", () => {
         query: async () => groups.map((id) => ({ id })),
         update: async () => undefined,
       },
-      scripting: { registerContentScripts: async () => undefined, unregisterContentScripts: async () => undefined },
+      scripting: {
+        registerContentScripts: async () => undefined,
+        unregisterContentScripts: async () => undefined,
+      },
     });
     const session = fresh();
-    await Promise.all([session.enter(5, "a"), session.enter(5, "b"), session.enter(6, "c")]);
+    await Promise.all([session.enter(5), session.enter(5), session.enter(6)]);
     expect(session.get(5)!.prevGroup).toBe(-1);
     expect(groups).toHaveLength(2); // a new group for the first tab, the second tab joins it
-    expect(session.get(5)!.calls).toBe(2);
   });
 
   it("a call that runs longer than the release time keeps its tab until it ends", async () => {
     vi.useFakeTimers();
     const sent: unknown[] = [];
     vi.stubGlobal("chrome", {
-      tabs: { get: async (id: number) => ({ id, windowId: 1, index: 0 }), sendMessage: async (_id: number, m: unknown) => void sent.push(m) },
-      scripting: { registerContentScripts: async () => undefined, unregisterContentScripts: async () => undefined },
+      tabs: {
+        get: async (id: number) => ({ id, windowId: 1, index: 0 }),
+        sendMessage: async (_id: number, m: unknown) => void sent.push(m),
+      },
+      scripting: {
+        registerContentScripts: async () => undefined,
+        unregisterContentScripts: async () => undefined,
+      },
     });
     const session = fresh();
-    await session.enter(5, "browser.handoff");
+    await session.enter(5);
     const link = session.link(5, new AbortController().signal);
     await vi.advanceTimersByTimeAsync(RELEASE_MS + 1000);
     await session.sweep();

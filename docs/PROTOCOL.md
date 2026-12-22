@@ -34,12 +34,14 @@ Upgrades come only from an extension origin or a non-browser client.
 
 1. The extension opens the socket with subprotocols `["vixi-browser-2", "n.<nonce>"]` (a fresh random nonce).
 2. The server sends `{"method":"auth.hello","params":{"sig":…}}`: an ECDSA P-256 / SHA-256 signature, IEEE P1363,
-   base64url, over the UTF-8 text `vixi-chrome server hello <nonce>`.
-3. The extension checks it against the pinned key. Only then does it send the request `auth.login {token}`; the
+   base64url, over the UTF-8 text `vixi-chrome server hello <nonce> port <port>`, where the port is
+   the one the server listens on.
+3. The extension checks it against the pinned key and the port it dialled. Only then does it send the request `auth.login {token}`; the
    server answers `{ok:true}` or closes with 4401.
 4. The extension sends `node.register {deviceId, label, browser, extensionVersion, tools}`.
 
-No token ever travels before step 3, so a process that takes the port first learns nothing. A server without a key, or
+No token ever travels before step 3, so a process that takes the port learns no secret, and a signature relayed
+from the real server on another port does not verify. A server without a key, or
 a token in the subprotocol header, is refused by both ends. Close codes from a server that has not signed are ignored
 (an impostor cannot revoke a pairing).
 

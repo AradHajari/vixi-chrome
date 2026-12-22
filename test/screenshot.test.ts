@@ -8,7 +8,9 @@ describe("cdpScreenshot", () => {
     const cdp = {
       send: async (_tab: number, method: string, p: Record<string, unknown>) => {
         if (method === "Page.getLayoutMetrics")
-          return { cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 1600, clientHeight: 1200 } };
+          return {
+            cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 1600, clientHeight: 1200 },
+          };
         calls.push(p);
         const { scale } = p.clip as { scale: number };
         return { data: "A".repeat(Math.round(2_400_000 * scale * scale)) }; // bytes grow with the pixel count

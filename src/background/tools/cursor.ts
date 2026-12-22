@@ -4,7 +4,7 @@
 // Labels are a table key + one argument; the page localises them (overlay-i18n.ts CURSOR_STRINGS). The argument is only
 // ever an element's accessible NAME (label, aria-label, visible text, placeholder), a host name or a key name. Never typed
 // text, a field's value, a URL path or query, or anything from a password / card / one-time-code field.
-import type { ToolArgs } from "../hnp";
+import type { ToolArgs } from "../dispatcher";
 import type { CursorAction } from "../../page/overlay";
 import type { CursorKey } from "../../page/overlay-i18n";
 import type { ToolDeps } from "./common";
@@ -13,14 +13,7 @@ import { toTopCoords } from "./frames";
 import { sleep } from "./tabs";
 
 export type CursorKind =
-  | "click"
-  | "type"
-  | "hover"
-  | "drag"
-  | "scroll"
-  | "press"
-  | "navigate"
-  | "select";
+  "click" | "type" | "hover" | "drag" | "scroll" | "press" | "navigate" | "select";
 
 export interface Aim {
   labelKey: CursorKey;
@@ -35,7 +28,6 @@ export const MAX_GLIDE_MS = 800;
 /** One line, no control characters, at most `max` characters (an ellipsis marks the cut). Empty for non-strings. */
 export function clipName(v: unknown, max = MAX_NAME): string {
   if (typeof v !== "string") return "";
-  // eslint-disable-next-line no-control-regex
   const s = v
     .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u2028\u2029]/g, " ")
     .replace(/\s+/g, " ")
@@ -241,7 +233,12 @@ export async function aim(
       ...(to ? { to: { x: to.x, y: to.y } } : {}),
     });
     // The glide is for a user watching; nobody sees it in a background tab, so the action does not wait for it.
-    const shown = ms > 0 && (await chrome.tabs.get(tabId).then((t) => t.active, () => false));
+    const shown =
+      ms > 0 &&
+      (await chrome.tabs.get(tabId).then(
+        (t) => t.active,
+        () => false,
+      ));
     if (shown && o.wait !== false) {
       await sleep(Math.min(ms, MAX_GLIDE_MS), o.signal);
       return null; // the page had time to move

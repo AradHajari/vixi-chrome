@@ -1,6 +1,6 @@
 // chrome.debugger (CDP 1.3) sessions, attached lazily per tab.
-// Debugger-only features are isolated here: when chrome.debugger is missing (Safari, Firefox) or another
-// debugger holds the tab (DevTools, another extension), callers fall back to chrome.scripting + synthetic events.
+// Debugger-only features are isolated here: when another debugger holds the tab
+// (DevTools, another extension), callers fall back to chrome.scripting + synthetic events.
 //
 // A tab that is in Vixi's session is PINNED: the debugger stays attached (so console / network history and
 // emulation survive between calls), and detaches when the session releases the tab. A tab Vixi opened then LINGERS

@@ -1,4 +1,4 @@
-// The extension's server side without the Vixi server: pairing over HTTP, the `/ws/browser-extension` JSON-RPC socket, and
+// The extension's server side: pairing over HTTP, the `/ws/browser-extension` JSON-RPC socket, and
 // tool.invoke round trips (docs/PROTOCOL.md).
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
@@ -95,7 +95,7 @@ export const allowedHost = (host: string | undefined, port: number) =>
 
 /** Browsers send Origin on every cross-origin request; the extension's is chrome-extension://…, a web page's is http(s). */
 export const extensionOrComputer = (origin: string | undefined) =>
-  origin === undefined || /^(chrome|moz|safari-web)-extension:\/\//.test(origin);
+  origin === undefined || /^chrome-extension:\/\//.test(origin);
 
 const escapeHtml = (s: string) =>
   s.replace(
@@ -120,7 +120,7 @@ export function pairPage(input: {
       : "No browser paired yet.";
   const link = input.code ? `${input.origin}/pair?code=${encodeURIComponent(input.code)}` : "";
   const codeBlock = input.code
-    ? `<p><b>Click <strong>Connect</strong> in the Vixi extension popup — no typing needed.</b></p><button id="copy-link" type="button">Copy connection link</button><span id="copy-state" role="status" aria-live="polite"></span><p>If needed, paste the connection link into either popup field:</p><p class="code">${escapeHtml(input.code)}</p><script>history.replaceState(null,'','/pair');document.getElementById('copy-link').addEventListener('click',async()=>{const b=document.getElementById('copy-link');try{await navigator.clipboard.writeText(${JSON.stringify(link)});b.textContent='Copied!';document.getElementById('copy-state').textContent=' Copied!';setTimeout(()=>{b.textContent='Copy connection link';document.getElementById('copy-state').textContent=''},1600)}catch{document.getElementById('copy-state').textContent=' Copy the code above into the popup instead.'}})</script>`
+    ? `<p><b>Click <strong>Connect</strong> in the Vixi extension popup — no typing needed.</b></p><button id="copy-link" type="button">Copy connection link</button><span id="copy-state" role="status" aria-live="polite"></span><p>Or type this code into the popup:</p><p class="code">${escapeHtml(input.code)}</p><script>history.replaceState(null,'','/pair');document.getElementById('copy-link').addEventListener('click',async()=>{const b=document.getElementById('copy-link');try{await navigator.clipboard.writeText(${JSON.stringify(link)});b.textContent='Copied!';document.getElementById('copy-state').textContent=' Copied!';setTimeout(()=>{b.textContent='Copy connection link';document.getElementById('copy-state').textContent=''},1600)}catch{document.getElementById('copy-state').textContent=' Copy the code above into the popup instead.'}})</script>`
     : `<p>Ask your agent to call <code>chrome_connect</code> for a pairing link.</p>`;
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Connect Chrome to your agent</title>${meta}
@@ -138,7 +138,6 @@ export interface BridgeOptions {
   store: DeviceStore;
   codes: PairingCodes;
   port: number;
-  host?: string;
   distPath: string;
   log?: (msg: string) => void;
 }
@@ -165,8 +164,7 @@ export class Bridge {
   private wss = new WebSocketServer({
     noServer: true,
     maxPayload: 16 * 1024 * 1024,
-    handleProtocols: (protocols) =>
-      protocols.has(SUBPROTOCOL_V2) ? SUBPROTOCOL_V2 : false,
+    handleProtocols: (protocols) => (protocols.has(SUBPROTOCOL_V2) ? SUBPROTOCOL_V2 : false),
   });
   private nextId = 0;
   private rpc: RpcRoute | null = null;
@@ -212,12 +210,12 @@ export class Bridge {
         const addr = this.server.address();
         const port = typeof addr === "object" && addr ? addr.port : this.o.port;
         this.state = { kind: "listening", port };
-        this.log(`bridge: listening on http://${this.o.host ?? "127.0.0.1"}:${port}`);
+        this.log(`bridge: listening on http://127.0.0.1:${port}`);
         resolve(this.state);
       };
       this.server.once("error", onError);
       this.server.once("listening", onListening);
-      this.server.listen(this.o.port, this.o.host ?? "127.0.0.1");
+      this.server.listen(this.o.port, "127.0.0.1");
     });
   }
 
@@ -335,7 +333,11 @@ export class Bridge {
         spent.setDefault,
       );
       this.log(`bridge: paired ${device.label} (${device.deviceId})`);
-      return json(200, { deviceId: device.deviceId, token, serverKey: this.o.store.serverPublicJwk() });
+      return json(200, {
+        deviceId: device.deviceId,
+        token,
+        serverKey: this.o.store.serverPublicJwk(),
+      });
     }
     if (req.method === "GET" && (url.pathname === "/pair" || url.pathname === "/")) {
       const raw = url.searchParams.get("code");
@@ -402,7 +404,7 @@ export class Bridge {
   private handshake(ws: WebSocket, nonce: string) {
     let sig: string;
     try {
-      sig = this.o.store.signServerHello(nonce);
+      sig = this.o.store.signServerHello(nonce, this.port);
     } catch {
       return ws.close(CLOSE_UNAUTHORIZED, "unauthorized");
     }

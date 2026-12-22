@@ -8,7 +8,7 @@
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { serveStdio } from "./mcp";
-import { SHUTDOWN, UNPAIR, createServer, forward, readBridgeFile } from "./server";
+import { SHUTDOWN, UNPAIR, VERSION, createServer, forward, readBridgeFile } from "./server";
 import { DeviceStore, homeDir } from "./store";
 
 const log = (m: string) => process.stderr.write(`[vixi-chrome] ${m}\n`);
@@ -17,7 +17,9 @@ const log = (m: string) => process.stderr.write(`[vixi-chrome] ${m}\n`);
 const daemonEnv = () =>
   Object.fromEntries(
     Object.entries(process.env).filter(([k]) =>
-      /^(HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|PATH|TMPDIR|TEMP|TMP|SystemRoot|LANG|LC_ALL|VIXI_CHROME_HOME|VIXI_CHROME_PORT)$/i.test(k),
+      /^(HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|PATH|TMPDIR|TEMP|TMP|SystemRoot|LANG|LC_ALL|VIXI_CHROME_HOME|VIXI_CHROME_PORT)$/i.test(
+        k,
+      ),
     ),
   );
 
@@ -90,18 +92,27 @@ async function admin(cmd: string, arg: string | undefined) {
   const out = (s: string) => process.stdout.write(`${s}\n`);
   if (cmd === "status") {
     const owner = readBridgeFile(store.dir);
-    out(owner ? `daemon: running (pid ${owner.pid}, port ${owner.port}, ${owner.version ?? "?"})` : "daemon: not running");
+    out(`vixi-chrome ${VERSION}`);
+    out(
+      owner
+        ? `daemon: running (pid ${owner.pid}, port ${owner.port}, ${owner.version ?? "?"})`
+        : "daemon: not running",
+    );
     const { devices, defaultDeviceId } = store.read();
     if (!devices.length) out("no paired browsers");
     for (const d of devices)
-      out(`${d.deviceId}  ${d.label}  paired ${d.pairedAt}${d.deviceId === defaultDeviceId ? "  (default)" : ""}`);
+      out(
+        `${d.deviceId}  ${d.label}  paired ${d.pairedAt}${d.deviceId === defaultDeviceId ? "  (default)" : ""}`,
+      );
     return;
   }
   if (cmd === "unpair") {
     const { devices } = store.read();
     const gone = devices.filter((d) => arg === "all" || d.deviceId === arg || d.label === arg);
     if (!arg || !gone.length) {
-      out(arg ? `no paired browser matches "${arg}"` : "usage: cli.mjs unpair <deviceId|label|all>");
+      out(
+        arg ? `no paired browser matches "${arg}"` : "usage: cli.mjs unpair <deviceId|label|all>",
+      );
       process.exitCode = 1;
       return;
     }
@@ -117,7 +128,13 @@ async function admin(cmd: string, arg: string | undefined) {
   }
   const stopped = await stopDaemon();
   if (stopped && stopped !== "ok") process.exitCode = 1;
-  out(!stopped ? "daemon: not running" : stopped === "ok" ? "daemon stopped" : `could not stop the daemon (${stopped})`);
+  out(
+    !stopped
+      ? "daemon: not running"
+      : stopped === "ok"
+        ? "daemon stopped"
+        : `could not stop the daemon (${stopped})`,
+  );
 }
 
 const cmd = process.argv[2];

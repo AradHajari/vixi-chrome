@@ -306,4 +306,3 @@ chrome.runtime.onMessage.addListener((msg: Request, sender, sendResponse) => {
   run().then(sendResponse, (e: Error) => sendResponse({ error: e.message }));
   return true;
 });
-

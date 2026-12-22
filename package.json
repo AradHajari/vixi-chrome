@@ -10,8 +10,10 @@
     "build:mcp": "node scripts/build-mcp.mjs",
     "build:all": "node scripts/build.mjs && node scripts/build-mcp.mjs",
     "watch": "node scripts/build.mjs --watch",
-    "zip": "node scripts/build.mjs --store && node scripts/zip.mjs",
+    "zip": "npm run build && node scripts/zip.mjs",
     "typecheck": "tsc --noEmit",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "bench:schema": "node bench/schema.mjs",
@@ -25,12 +27,13 @@
     "happy-dom": "21.0.4",
     "js-tiktoken": "^1.0.21",
     "playwright": "^1.66.1",
+    "prettier": "3.10.3",
     "typescript": "^5.9.3",
     "vitest": "^4.0.0",
     "ws": "8.23.4"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "allowScripts": {
     "esbuild@0.28.2": true
@@ -39,7 +42,7 @@
     "type": "git",
     "url": "git+https://github.com/AradHajari/vixi-chrome.git"
   },
-  "homepage": "https://github.com/AradHajari/vixi-chrome#readme",
+  "homepage": "https://tavix.dev/chrome",
   "bugs": {
     "url": "https://github.com/AradHajari/vixi-chrome/issues"
   },

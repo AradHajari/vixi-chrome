@@ -7,7 +7,7 @@
 // extra.ts adds batch, draw, mouse and handoff. Every tool that targets a tab goes through `tabTool` (common.ts): the
 // tab is adopted into Vixi's session (red "Vixi" tab group + in-page indicator), without being brought to the front.
 import { redactUrl, redactUrlFields } from "../../shared/redact";
-import { type ToolArgs, ToolError, type ToolFn } from "../hnp";
+import { type ToolArgs, ToolError, type ToolFn } from "../dispatcher";
 import { MAX_FRAME_BYTES } from "../connection";
 import { CdpDialogOpen, type CdpManager } from "./cdp";
 import {
@@ -48,7 +48,6 @@ import {
   groupList,
   isRestrictedUrl,
   navigateAndWait,
-  parseTabId,
   settle,
   showsErrorPage,
   sleep,
@@ -71,13 +70,6 @@ interface LayoutMetrics {
   contentSize?: { width: number; height: number };
 }
 
-export interface Rect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
 /** Agent tabs open in the user's own window (last focused, never incognito); a window is created only when none is open. */
 export function selectAgentWindow(
   windows: chrome.windows.Window[],
@@ -94,16 +86,14 @@ export const agentTabCreateOptions = (
   foreground: boolean,
 ): chrome.tabs.CreateProperties => ({ url, windowId, active: foreground });
 
-/** `rect` is in viewport CSS pixels (as the page agent reports boxes); `fullPage` captures the whole document. */
+/** The viewport, or the whole document with `fullPage`. */
 export async function cdpScreenshot(
   cdp: CdpManager,
   tabId: number,
   o: {
     fullPage: boolean;
-    rect?: Rect;
     maxWidth?: number;
     viewport?: { w: number; h: number };
-    scale?: number;
     out?: { scale: number };
     highRes?: boolean;
   },
@@ -117,34 +107,18 @@ export async function cdpScreenshot(
     m.visualViewport && vv.clientWidth
       ? Math.max(1, m.visualViewport.clientWidth / vv.clientWidth)
       : 1;
-  const clip = o.rect
+  const clip = o.fullPage
     ? {
-        x: Math.max(0, vv.pageX + o.rect.x),
-        y: Math.max(0, vv.pageY + o.rect.y),
-        width: Math.max(1, Math.ceil(o.rect.width)),
-        height: Math.max(1, Math.ceil(o.rect.height)),
+        x: 0,
+        y: 0,
+        width: Math.ceil(Math.max(content.width, vv.clientWidth)),
+        height: Math.ceil(Math.min(Math.max(content.height, vv.clientHeight), 16_384)),
       }
-    : o.fullPage
-      ? {
-          x: 0,
-          y: 0,
-          width: Math.ceil(Math.max(content.width, vv.clientWidth)),
-          height: Math.ceil(Math.min(Math.max(content.height, vv.clientHeight), 16_384)),
-        }
-      : { x: vv.pageX, y: vv.pageY, width: vv.clientWidth, height: vv.clientHeight };
+    : { x: vv.pageX, y: vv.pageY, width: vv.clientWidth, height: vv.clientHeight };
   // Images come out in CSS pixels (so x,y read off the image work for browser.click), smaller when needed.
-  // `scale` (0.1-4) is the picture's pixels per CSS pixel; a clip (zoom) with none is enlarged to about 900 px wide (at most 3x).
-  const mul = Math.min(
-    4,
-    Math.max(
-      0.1,
-      o.scale ??
-        (o.rect && !o.fullPage ? Math.min(3, Math.max(1, 900 / Math.max(1, clip.width))) : 1),
-    ),
-  );
   // `scale` is per device pixel: the picture is clip.width * scale * dpr pixels wide. highRes keeps the screen's own pixels.
-  let scale = o.highRes ? mul : mul / dpr;
-  const area = clip.width * clip.height * mul * mul;
+  let scale = o.highRes ? 1 : 1 / dpr;
+  const area = clip.width * clip.height;
   if (!o.highRes && area > 4_000_000) scale *= Math.sqrt(4_000_000 / area);
   if (!o.highRes && o.maxWidth && clip.width * scale * dpr > o.maxWidth)
     scale = o.maxWidth / (clip.width * dpr);
@@ -162,14 +136,20 @@ export async function cdpScreenshot(
     clip.y + clip.height > vv.pageY + vv.clientHeight + 0.5;
   // A clip makes Chrome capture under an emulated pixel ratio: on a Retina screen the page re-renders at 1x and back
   // around every capture, and heavy pages visibly flash. What is on screen is captured as it is and cropped here.
-  if (!beyond && typeof OffscreenCanvas !== "undefined" && typeof createImageBitmap !== "undefined") {
+  if (
+    !beyond &&
+    typeof OffscreenCanvas !== "undefined" &&
+    typeof createImageBitmap !== "undefined"
+  ) {
     const raw = await cdp.send<{ data: string }>(tabId, "Page.captureScreenshot", {
       format: o.highRes ? "png" : "jpeg",
       ...(!o.highRes ? { quality: 92 } : {}),
       fromSurface: true,
     });
     const type = o.highRes ? "image/png" : "image/jpeg";
-    const shot = await createImageBitmap(await (await fetch(`data:${type};base64,${raw.data}`)).blob());
+    const shot = await createImageBitmap(
+      await (await fetch(`data:${type};base64,${raw.data}`)).blob(),
+    );
     try {
       const k = shot.width / Math.max(1, vv.clientWidth); // captured pixels per CSS pixel
       const crop = {
@@ -232,7 +212,8 @@ const MAX_SHOT_WIDTH = 1568;
 async function blobToB64(blob: Blob): Promise<string> {
   const buf = new Uint8Array(await blob.arrayBuffer());
   let bin = "";
-  for (let j = 0; j < buf.length; j += 0x8000) bin += String.fromCharCode(...buf.subarray(j, j + 0x8000));
+  for (let j = 0; j < buf.length; j += 0x8000)
+    bin += String.fromCharCode(...buf.subarray(j, j + 0x8000));
   return btoa(bin);
 }
 
@@ -358,16 +339,12 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
 
     "browser.open": async (args, ctx) => {
       const url = normalizeUrl(args.url);
-      const foreground = args.inCurrentWindow === true || args.foreground === true;
-      let windowId = parseTabId(args.window) ?? undefined;
-      if (windowId == null) {
-        const [windows, focused] = await Promise.all([
-          chrome.windows.getAll().catch(() => []),
-          chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null),
-        ]);
-        windowId = selectAgentWindow(windows, focused?.id)?.id;
-      }
-      const group = str(args.group) || GROUP_TITLE;
+      const foreground = args.foreground === true;
+      const [windows, focused] = await Promise.all([
+        chrome.windows.getAll().catch(() => []),
+        chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null),
+      ]);
+      const windowId = selectAgentWindow(windows, focused?.id)?.id;
       let created: chrome.tabs.Tab | null = null;
       const t = await navigateAndWait(
         async () => {
@@ -376,17 +353,16 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
               const w = await chrome.windows.create({ url, focused: false });
               created = w?.tabs?.[0] ?? null;
               if (created?.id == null) throw new Error("Chrome did not return the new window tab");
-            } else created = await chrome.tabs.create(agentTabCreateOptions(url, windowId, foreground));
+            } else
+              created = await chrome.tabs.create(agentTabCreateOptions(url, windowId, foreground));
           } catch (e) {
             throw new ToolError("invalid", `could not open ${url}: ${(e as Error).message}`);
           }
           await agentTabs.add(created.id!);
           await agentTabs.setCurrent(created.id!);
           // Grouped as soon as it exists, so it never sits loose in the user's tab strip while loading.
-          await joinGroup([created.id!], group, group === GROUP_TITLE ? "red" : undefined).catch(
-            () => undefined,
-          );
-          await session.enter(created.id!, "browser.open", {
+          await joinGroup([created.id!], GROUP_TITLE, "red").catch(() => undefined);
+          await session.enter(created.id!, {
             opened: true,
             focus: foreground,
           });
@@ -408,7 +384,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         );
       }
       await session.pushOverlay(id);
-      return { ...tabInfo(t, id), opened: true, group };
+      return { ...tabInfo(t, id), opened: true, group: GROUP_TITLE };
     },
 
     "browser.close": tabTool(
@@ -806,35 +782,8 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
     "browser.screenshot": tabTool(d, "browser.screenshot", {}, async (args, s) => {
       const id = s.t.id;
       const fullPage = args.full_page === true;
-      const scoped = args.ref != null || !!args.selector;
-      let rect: Rect | undefined;
-      if (scoped) {
-        const { frameId, args: fa } = frameOf(args);
-        const r = await agentCall<{ x: number; y: number; width: number; height: number }>(
-          id,
-          "resolve",
-          { ref: fa.ref, selector: fa.selector, scroll: true },
-          frameId,
-        );
-        let cx = r.x;
-        let cy = r.y;
-        if (frameId) ({ x: cx, y: cy } = await toTopCoords(id, frameId, cx, cy));
-        if (r.width < 1 || r.height < 1)
-          throw new ToolError("invalid", "that element has no visible size to screenshot");
-        rect = { x: cx - r.width / 2, y: cy - r.height / 2, width: r.width, height: r.height };
-      } else if (args.clip && typeof args.clip === "object") {
-        const c = args.clip as Record<string, unknown>;
-        if ([c.x, c.y, c.width, c.height].every((n) => typeof n === "number"))
-          rect = {
-            x: c.x as number,
-            y: c.y as number,
-            width: c.width as number,
-            height: c.height as number,
-          };
-      }
       // The indicator must not be in the picture: hide it, let the page paint, capture, show it again.
       const viewport = { w: 0, h: 0 };
-      const scale = num(args.scale);
       const scaleOut = { scale: 0 };
       await session.hide(id, true);
       try {
@@ -848,9 +797,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
               id,
               {
                 fullPage,
-                rect,
                 viewport,
-                scale,
                 out: scaleOut,
                 highRes: args.highRes === true,
                 // Claude's own image limit (1568 px): wider pictures are resized again by the client, and their pixels stop
@@ -872,16 +819,6 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           height: size.height,
           ...(viewport.w ? { viewport } : {}),
           ...(scaleOut.scale ? { scale: scaleOut.scale } : {}),
-          ...(rect
-            ? {
-                clip: {
-                  x: Math.round(rect.x),
-                  y: Math.round(rect.y),
-                  width: Math.round(rect.width),
-                  height: Math.round(rect.height),
-                },
-              }
-            : {}),
         };
       } finally {
         await session.hide(id, false);
@@ -902,26 +839,27 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           cdp,
           id,
           async () => {
-            const run = (plan: { expression: string; repl: boolean }) => cdp.send<{
-              result: {
-                type: string;
-                value?: unknown;
-                description?: string;
-                unserializableValue?: string;
-              };
-              exceptionDetails?: { text?: string; exception?: { description?: string } };
-            }>(
-              // The guard runs in the same document as the script, so a navigation between the tab check and this call cannot get around it.
-              id,
-              "Runtime.evaluate",
-              {
-                expression: pageGuardPrefix() + plan.expression,
-                returnByValue: true,
-                awaitPromise: true,
-                userGesture: true,
-                ...(plan.repl ? { replMode: true } : {}),
-              },
-            );
+            const run = (plan: { expression: string; repl: boolean }) =>
+              cdp.send<{
+                result: {
+                  type: string;
+                  value?: unknown;
+                  description?: string;
+                  unserializableValue?: string;
+                };
+                exceptionDetails?: { text?: string; exception?: { description?: string } };
+              }>(
+                // The guard runs in the same document as the script, so a navigation between the tab check and this call cannot get around it.
+                id,
+                "Runtime.evaluate",
+                {
+                  expression: pageGuardPrefix() + plan.expression,
+                  returnByValue: true,
+                  awaitPromise: true,
+                  userGesture: true,
+                  ...(plan.repl ? { replMode: true } : {}),
+                },
+              );
             let r = await run(scriptPlan(expression));
             if (isIllegalReturn(r.exceptionDetails?.exception?.description))
               r = await run(scriptPlan(expression, true));
@@ -986,9 +924,11 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
               // Text in a dialog or editor inside an iframe counts too.
               const found =
                 (await agentCall<{ found: boolean }>(id, "check", { text: a.text })).found ||
-                (await agentCallAll<{ found: boolean }>(id, "check", { text: a.text }).catch(() => [])).some(
-                  (f) => f.result.found,
-                );
+                (
+                  await agentCallAll<{ found: boolean }>(id, "check", { text: a.text }).catch(
+                    () => [],
+                  )
+                ).some((f) => f.result.found);
               ok = ok && found;
             }
             if (a.selector != null)
@@ -1044,7 +984,8 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
   Object.assign(all, extraTools(d, all));
   // browser.evaluate returns exactly what the model's own script asked for; every other result is scrubbed here.
   for (const [name, fn] of Object.entries(all))
-    if (name !== "browser.evaluate") all[name] = async (args, ctx) => redactUrlFields(await fn(args, ctx));
+    if (name !== "browser.evaluate")
+      all[name] = async (args, ctx) => redactUrlFields(await fn(args, ctx));
   return all;
 }
 

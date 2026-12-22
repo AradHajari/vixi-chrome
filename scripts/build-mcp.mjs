@@ -19,7 +19,7 @@ await esbuild.build({
   bundle: true,
   platform: "node",
   format: "esm",
-  target: "node20",
+  target: "node22",
   // ws is CommonJS and require()s Node built-ins; its optional native addons stay unresolved (it falls back without them).
   external: ["bufferutil", "utf-8-validate"],
   banner: {

@@ -1,11 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeOrigin, validateOffer } from "../src/background/config";
 import type { WsCtor } from "../src/background/connection";
-import { ToolError, type ToolFn } from "../src/background/hnp";
+import { ToolError, type ToolFn } from "../src/background/dispatcher";
 import { type Badge, BrowserNode } from "../src/background/node";
 import { memoryKV } from "../src/background/store";
 import { assertNotCovered } from "../src/background/tools/common";
-import { BATCH_TOOLS, drawPath, handoffs, runBatch, waitForHandoff } from "../src/background/tools/extra";
+import {
+  BATCH_TOOLS,
+  drawPath,
+  handoffs,
+  runBatch,
+  waitForHandoff,
+} from "../src/background/tools/extra";
 import { BATCH_STEPS } from "../src/mcp/tools";
 import { FakeWebSocket, fakeFetch, flush, TEST_SERVER_KEY } from "./helpers";
 
@@ -68,7 +74,11 @@ describe("browser.batch", () => {
       { steps: [{ tool: "click" }, { tool: "click" }, { tool: "click" }] },
       ctx(),
     );
-    expect(r.results.map((x) => (x.result as { url?: string }).url)).toEqual([url, undefined, undefined]);
+    expect(r.results.map((x) => (x.result as { url?: string }).url)).toEqual([
+      url,
+      undefined,
+      undefined,
+    ]);
     url = "https://b.test/";
     const moved = await runBatch(at, { steps: [{ tool: "click" }] }, ctx());
     expect((moved.results[0]!.result as { url?: string }).url).toBe(url);
@@ -201,7 +211,8 @@ describe("covered targets", () => {
 
 describe("pair offers", () => {
   it("normalizes a typed server address (http for loopback, https otherwise)", () => {
-    expect(normalizeOrigin("localhost:3773/")).toBe("http://localhost:3773");
+    // One name for the local server, so its page, its pairing and its pinned key always compare equal.
+    expect(normalizeOrigin("localhost:19990/")).toBe("http://127.0.0.1:19990");
     expect(normalizeOrigin("127.0.0.1:4100")).toBe("http://127.0.0.1:4100");
     expect(normalizeOrigin("vixi.example.com/")).toBe("https://vixi.example.com");
     expect(normalizeOrigin("http://vixi.example.com/app")).toBe("http://vixi.example.com");
@@ -225,10 +236,7 @@ describe("pair offers", () => {
 
   it("accepts only a loopback page's own origin", () => {
     expect(
-      validateOffer(
-        { code: "VX7-K2Q9", server: "https://evil.example" },
-        "https://evil.example",
-      ),
+      validateOffer({ code: "VX7-K2Q9", server: "https://evil.example" }, "https://evil.example"),
     ).toBeNull();
     expect(
       validateOffer(
@@ -298,10 +306,10 @@ describe("pairing and connecting", () => {
   it("pairs with the code, pins the server key, and registers once the server proves it", async () => {
     const { node, local, ff } = makeNode();
     await node.init();
-    await node.pair("localhost:3773", " vx7-k2q9 ");
+    await node.pair("localhost:19990", " vx7-k2q9 ");
     expect(ff.calls[0]).toMatchObject({
       method: "POST",
-      url: "http://localhost:3773/api/browser-extension/pair",
+      url: "http://127.0.0.1:19990/api/browser-extension/pair",
       body: {
         code: "VX7-K2Q9",
         label: "Chrome on macOS",
@@ -310,14 +318,14 @@ describe("pairing and connecting", () => {
       },
     });
     expect(local.data.paired).toEqual({
-      server: "http://localhost:3773",
+      server: "http://127.0.0.1:19990",
       deviceId: "dev-1",
       token: "tok-1",
       serverKey: TEST_SERVER_KEY,
     });
     await online(node);
     const ws = FakeWebSocket.last();
-    expect(ws.url).toBe("ws://localhost:3773/ws/browser-extension");
+    expect(ws.url).toBe("ws://127.0.0.1:19990/ws/browser-extension");
     expect(ws.protocols).toEqual(["vixi-browser-2", expect.stringMatching(/^n\./)]);
     expect(ws.sent[0]).toMatchObject({
       jsonrpc: "2.0",
@@ -336,7 +344,7 @@ describe("pairing and connecting", () => {
   it("a 4401 close forgets the token and shows revoked", async () => {
     const { node, local } = makeNode();
     await node.init();
-    await node.pair("http://localhost:3773", "CODE1234");
+    await node.pair("http://localhost:19990", "CODE1234");
     await online(node);
     FakeWebSocket.last().serverClose(4401, "revoked");
     await flush();
@@ -347,7 +355,7 @@ describe("pairing and connecting", () => {
   it("a 4409 close (replaced by a newer socket) does not reconnect until the user asks", async () => {
     const { node, local } = makeNode();
     await node.init();
-    await node.pair("http://localhost:3773", "CODE1234");
+    await node.pair("http://localhost:19990", "CODE1234");
     await online(node);
     FakeWebSocket.last().serverClose(4409, "replaced");
     await flush();
@@ -366,7 +374,7 @@ describe("pairing and connecting", () => {
   it("disconnecting while a connect is starting never opens a socket with the old token", async () => {
     const { node, local } = makeNode();
     await local.set("paired", {
-      server: "http://localhost:3773",
+      server: "http://localhost:19990",
       deviceId: "d",
       token: "t",
       serverKey: TEST_SERVER_KEY,
@@ -383,11 +391,12 @@ describe("pairing and connecting", () => {
     FakeWebSocket.squatter = true;
     const { node } = makeNode();
     await node.init();
-    await node.pair("http://localhost:3773", "CODE1234");
+    await node.pair("http://localhost:19990", "CODE1234");
     for (let i = 0; i < 200 && FakeWebSocket.instances[0]?.readyState !== 3; i++)
       await new Promise((r) => setTimeout(r, 5));
     expect(node.status.phase).not.toBe("online");
-    for (let i = 0; i < 50 && node.status.phase !== "offline"; i++) await new Promise((r) => setTimeout(r, 5));
+    for (let i = 0; i < 50 && node.status.phase !== "offline"; i++)
+      await new Promise((r) => setTimeout(r, 5));
     // The warning survives the close that follows it.
     expect(node.status).toMatchObject({ phase: "offline", reason: "server" });
     expect(node.status.error).toMatch(/could not prove/);
@@ -398,22 +407,57 @@ describe("pairing and connecting", () => {
 
   it("drops a pairing made before server keys and asks to pair again", async () => {
     const { node, local } = makeNode();
-    await local.set("paired", { server: "http://localhost:3773", deviceId: "d", token: "t" });
+    await local.set("paired", { server: "http://localhost:19990", deviceId: "d", token: "t" });
     await node.init();
     expect(local.data.paired).toBeUndefined();
     expect(node.status.phase).toBe("unpaired");
-    expect(node.status.error).toMatch(/Pair it again/);
+    expect(node.status.error).toMatch(/Pair this browser again/);
     expect(FakeWebSocket.instances).toHaveLength(0);
   });
 
   it("refuses a pairing answer without a server key", async () => {
     const { node, local } = makeNode(
-      fakeFetch({ "POST /api/browser-extension/pair": () => ({ json: { deviceId: "d", token: "t" } }) }),
+      fakeFetch({
+        "POST /api/browser-extension/pair": () => ({ json: { deviceId: "d", token: "t" } }),
+      }),
     );
     await node.init();
-    await node.pair("http://localhost:3773", "CODE1234");
+    await node.pair("http://localhost:19990", "CODE1234");
     expect(local.data.paired).toBeUndefined();
     expect(FakeWebSocket.instances).toHaveLength(0);
+  });
+
+  it("refuses a different server key at the paired address until the user disconnects", async () => {
+    const otherKey = { ...TEST_SERVER_KEY, x: TEST_SERVER_KEY.y };
+    const { node, local } = makeNode(
+      fakeFetch({
+        "POST /api/browser-extension/pair": () => ({
+          json: { deviceId: "evil", token: "t2", serverKey: otherKey },
+        }),
+      }),
+    );
+    const paired = {
+      server: "http://127.0.0.1:19990",
+      deviceId: "d",
+      token: "t",
+      serverKey: TEST_SERVER_KEY,
+    };
+    await local.set("paired", paired);
+    await node.init();
+    await node.pair("http://localhost:19990", "CODE1234");
+    expect(local.data.paired).toEqual(paired);
+    expect(node.status.error).toMatch(/not the one this browser is paired with/);
+    await node.disconnect();
+    await node.pair("http://localhost:19990", "CODE1234");
+    expect(local.data.paired).toMatchObject({ deviceId: "evil" });
+  });
+
+  it("Pause stops the call that is running, not only the next one", async () => {
+    const { node } = makeNode();
+    await node.init();
+    const cancel = vi.spyOn(node.dispatcher, "cancelRunning");
+    await node.setPaused(true);
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it("a failed re-pair keeps the existing pairing", async () => {
@@ -421,14 +465,14 @@ describe("pairing and connecting", () => {
       fakeFetch({ "POST /api/browser-extension/pair": () => ({ status: 410, json: {} }) }),
     );
     const paired = {
-      server: "http://localhost:3773",
+      server: "http://localhost:19990",
       deviceId: "d",
       token: "t",
       serverKey: TEST_SERVER_KEY,
     };
     await local.set("paired", paired);
     await node.init();
-    await node.pair("http://localhost:3773", "BADCODE1");
+    await node.pair("http://localhost:19990", "BADCODE1");
     expect(local.data.paired).toEqual(paired);
   });
 
@@ -437,7 +481,7 @@ describe("pairing and connecting", () => {
       fakeFetch({ "POST /api/browser-extension/pair": () => ({ status: 410, json: {} }) }),
     );
     await local.set("paired", {
-      server: "http://localhost:3773",
+      server: "http://localhost:19990",
       deviceId: "d",
       token: "t",
       serverKey: TEST_SERVER_KEY,
@@ -445,8 +489,8 @@ describe("pairing and connecting", () => {
     await node.init();
     await online(node);
     badges.length = 0;
-    await node.pair("http://localhost:3773", "BADCODE1");
-    expect(node.status).toMatchObject({ phase: "online", server: "http://localhost:3773" });
+    await node.pair("http://localhost:19990", "BADCODE1");
+    expect(node.status).toMatchObject({ phase: "online", server: "http://127.0.0.1:19990" });
     expect(node.status.error).toMatch(/wrong or expired/);
     expect(badges).not.toContain("off"); // "off" releases every tab Vixi is driving
   });
@@ -485,7 +529,7 @@ describe("pairing and connecting", () => {
       fakeFetch({ "POST /api/browser-extension/pair": () => ({ status: 404, json: {} }) }),
     );
     await node.init();
-    await node.pair("http://localhost:3773", "BADCODE1");
+    await node.pair("http://localhost:19990", "BADCODE1");
     expect(node.status.phase).toBe("unpaired");
     expect(node.status.error).toMatch(/wrong or expired/);
     expect(FakeWebSocket.instances).toHaveLength(0);

@@ -11,7 +11,15 @@ import {
   sign,
   timingSafeEqual,
 } from "node:crypto";
-import { chmodSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -141,7 +149,10 @@ export class DeviceStore {
     const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-    writeFileSync(tmp, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600, flag: "wx" });
+    writeFileSync(tmp, privateKey.export({ type: "pkcs8", format: "pem" }), {
+      mode: 0o600,
+      flag: "wx",
+    });
     try {
       // link() never replaces an existing file: if another process made the key first, its key wins and is used here.
       linkSync(tmp, file);
@@ -160,9 +171,9 @@ export class DeviceStore {
     return { kty, crv, x, y };
   }
 
-  /** ECDSA P-256 / SHA-256 signature (raw r||s, what WebCrypto verifies) over the extension's nonce. */
-  signServerHello(nonce: string): string {
-    return sign("sha256", Buffer.from(serverHelloText(nonce)), {
+  /** ECDSA P-256 / SHA-256 signature (raw r||s, what WebCrypto verifies) over the extension's nonce and this daemon's port. */
+  signServerHello(nonce: string, port: number): string {
+    return sign("sha256", Buffer.from(serverHelloText(nonce, port)), {
       key: this.serverKey(),
       dsaEncoding: "ieee-p1363",
     }).toString("base64url");
@@ -176,7 +187,8 @@ export class DeviceStore {
 }
 
 /** What the server signs to prove who it is (src/background/connection.ts verifies the same text). */
-export const serverHelloText = (nonce: string) => `vixi-chrome server hello ${nonce}`;
+export const serverHelloText = (nonce: string, port: number) =>
+  `vixi-chrome server hello ${nonce} port ${port}`;
 
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 export const CODE_TTL_MS = 10 * 60_000;
@@ -211,8 +223,7 @@ export class PairingCodes {
     const t = this.now();
     const guess = normalizeCode(input);
     return (
-      guess.length === 8 &&
-      this.pending.some((p) => p.expiresAt > t && sameText(p.code, guess))
+      guess.length === 8 && this.pending.some((p) => p.expiresAt > t && sameText(p.code, guess))
     );
   }
 

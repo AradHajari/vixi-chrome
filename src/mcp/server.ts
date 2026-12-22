@@ -14,7 +14,7 @@ import { DeviceStore, PairingCodes, homeDir } from "./store";
 import { chromeTools, toolTimeoutMs } from "./tools";
 
 declare const __VIXI_MCP_VERSION__: string | undefined;
-const VERSION = typeof __VIXI_MCP_VERSION__ === "string" ? __VIXI_MCP_VERSION__ : "dev";
+export const VERSION = typeof __VIXI_MCP_VERSION__ === "string" ? __VIXI_MCP_VERSION__ : "dev";
 export const DEFAULT_PORT = 19989;
 /** After taking the port, how long browser calls wait for the extension to reconnect (its backoff is 1–30 s). */
 const RECONNECT_WAIT_MS = 15_000;
@@ -175,7 +175,8 @@ export function createServer(
   const distPath = o.distPath ?? fileURLToPath(new URL("../dist", import.meta.url));
   const envPort = Number(env.VIXI_CHROME_PORT);
   const port =
-    o.port ?? (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535 ? envPort : DEFAULT_PORT);
+    o.port ??
+    (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535 ? envPort : DEFAULT_PORT);
   const bridge = new Bridge({ store, codes, port, distPath, log });
   const local = chromeTools({ bridge, store, codes, distPath });
   const localByName = new Map(local.map((t) => [t.name, t]));
@@ -210,7 +211,12 @@ export function createServer(
     mkdirSync(store.dir, { recursive: true, mode: 0o700 });
     chmodSync(store.dir, 0o700);
     const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-    const body: BridgeFile = { pid: process.pid, port: bridge.port, token: secret, version: VERSION };
+    const body: BridgeFile = {
+      pid: process.pid,
+      port: bridge.port,
+      token: secret,
+      version: VERSION,
+    };
     writeFileSync(tmp, JSON.stringify(body) + "\n", { mode: 0o600, flag: "wx" });
     renameSync(tmp, file);
   };
@@ -273,7 +279,9 @@ export function createServer(
   const replaceStaleDaemon = async (found: BridgeFile) => {
     if (upgraded || !spawnDaemon || found.version === VERSION) return;
     upgraded = true;
-    log(`the daemon (pid ${found.pid}) runs ${found.version ?? "an older version"}; restarting it as ${VERSION}`);
+    log(
+      `the daemon (pid ${found.pid}) runs ${found.version ?? "an older version"}; restarting it as ${VERSION}`,
+    );
     await forward(found, SHUTDOWN, {}, 3_000);
     for (let i = 0; i < 30 && (await isListening(port)); i++) await sleep(100);
   };

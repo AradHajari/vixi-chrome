@@ -269,15 +269,13 @@ describe("overlay cursor", () => {
 
   it("comes back at rest (not where it faded) for the next message", () => {
     send({ op: "cursor", x: 300, y: 200, action: "hover", labelKey: "hoverAny" });
-    send({ op: "cursor-hide" });
+    vi.advanceTimersByTime(10_000);
+    expect(cur().classList.contains("on")).toBe(false);
     send({ op: "cursor", action: "move", labelKey: "reading" });
     expect(cur().style.transform).toBe(REST);
   });
 
-  it("goes away on cursor-hide, on stop / take over, and for a screenshot (hide / show)", () => {
-    send({ op: "cursor", x: 300, y: 300, action: "move", labelKey: "clickAny" });
-    send({ op: "cursor-hide" });
-    expect(cur().classList.contains("on")).toBe(false);
+  it("goes away on take over, and for a screenshot (hide / show)", () => {
     send({ op: "cursor", x: 300, y: 300, action: "move", labelKey: "clickAny" });
     send({ op: "set", state: "takeover" });
     expect(cur().classList.contains("on")).toBe(false);
@@ -291,7 +289,7 @@ describe("overlay cursor", () => {
     expect(host.style.visibility).toBe("hidden");
     expect(cur().classList.contains("on")).toBe(true);
     send({ op: "show" });
-    expect(host.style.visibility).toBe("");
+    expect(host.style.visibility).toBe("visible");
   });
 
   it("drag: glides to the start, holds, then to the end", () => {
@@ -315,7 +313,14 @@ describe("overlay cursor", () => {
     vi.advanceTimersByTime(500);
     for (let i = 1; i <= 20; i++) {
       // a stroke lasting longer than the 600 ms an ordinary action stays out before going back to rest
-      const r = send({ op: "cursor", x: 100 + i * 10, y: 100 + i * 5, action: "drag", labelKey: "dragAny", live: true });
+      const r = send({
+        op: "cursor",
+        x: 100 + i * 10,
+        y: 100 + i * 5,
+        action: "drag",
+        labelKey: "dragAny",
+        live: true,
+      });
       expect(r.ms).toBe(0);
       expect(cur().style.transform).toBe(`translate3d(${100 + i * 10}px, ${100 + i * 5}px, 0)`);
       expect(cur().classList.contains("live")).toBe(true);
@@ -333,13 +338,15 @@ describe("overlay cursor", () => {
     expect(cur().style.getPropertyValue("--dur")).toBe("0ms");
   });
 
+  it("the page's own CSS cannot hide the control bar: its lock is inline and !important", () => {
+    send({ op: "set", state: "active" });
+    const host = document.querySelector("[data-vixi-overlay]") as HTMLElement;
+    expect(host.style.getPropertyPriority("all")).toBe("important");
+    expect(host.style.getPropertyPriority("visibility")).toBe("important");
+  });
+
   it("clamps the point into the viewport", async () => {
     send({ op: "cursor", x: -50, y: 5000, action: "move", labelKey: "clickAny" });
     expect(cur().style.transform).toBe("translate3d(0px, 698px, 0)");
-  });
-
-  it("free text works as a label and is bounded", () => {
-    send({ op: "cursor", x: 10, y: 10, action: "move", label: "x".repeat(500) });
-    expect(text()!.length).toBe(120);
   });
 });

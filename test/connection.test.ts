@@ -6,7 +6,7 @@ import {
   tooBig,
   type WsCtor,
 } from "../src/background/connection";
-import { Dispatcher } from "../src/background/hnp";
+import { Dispatcher } from "../src/background/dispatcher";
 import { FakeWebSocket, flush, TEST_SERVER_KEY } from "./helpers";
 
 const params = () => ({
@@ -20,8 +20,6 @@ const params = () => ({
 function setup(heartbeatMs = 20_000, maxPerSec = 40) {
   const dispatcher = new Dispatcher({
     tools: { "browser.tabs": async () => ({ browser: "chrome", tabs: [] }) },
-    registerParams: params,
-    notify: (m, p) => conn.notify(m, p),
   });
   const events: string[] = [];
   const conn: Connection = new Connection(
@@ -101,22 +99,6 @@ describe("Connection", () => {
         truncated: false,
       },
     });
-  });
-
-  it("sends a tool.result notification for notification invokes", async () => {
-    const { conn, ws } = setup();
-    await conn.opened;
-    ws().receive({
-      jsonrpc: "2.0",
-      method: "tool.invoke",
-      params: { call_id: "n1", tool: "browser.tabs" },
-    });
-    await flush();
-    expect(
-      ws()
-        .rpcs()
-        .find((b) => b.method === "tool.result"),
-    ).toMatchObject({ params: { call_id: "n1", ok: true } });
   });
 
   it("heartbeats every 20 s with a node.ping request", async () => {

@@ -1,5 +1,5 @@
 // Tab helpers: argument parsing, restricted URLs, load waiting, and the set of tabs Vixi opened.
-import { ToolError } from "../hnp";
+import { ToolError } from "../dispatcher";
 import type { KV } from "../store";
 import { assertAllowedUrl } from "./policy";
 
@@ -75,7 +75,7 @@ export async function getTab(arg: unknown): Promise<chrome.tabs.Tab> {
   }
 }
 
-/** Throws `blocked_url` when the tab is on one of Vixi's own origins or a metadata address (policy.ts): no tool may touch it. */
+/** Throws `blocked_url` when the tab is on the paired server's origin or a metadata address (policy.ts): no tool may touch it. */
 export function assertAllowedTab(t: chrome.tabs.Tab) {
   assertAllowedUrl(t.url);
   assertAllowedUrl(t.pendingUrl);
@@ -196,9 +196,9 @@ export async function settle(
 
 const AGENT_TABS = "agentTabs";
 
-/** The ids of tabs Vixi opened (kept in session storage; the "Vixi" tab group itself is managed by VixiSession). */
 const CURRENT_TAB = "currentTab";
 
+/** The ids of tabs Vixi opened (kept in session storage; the "Vixi" tab group itself is managed by VixiSession). */
 export class AgentTabs {
   private writes: Promise<unknown> = Promise.resolve();
 

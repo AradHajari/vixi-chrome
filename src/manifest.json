@@ -3,20 +3,10 @@
   "name": "Vixi for Chrome",
   "short_name": "Vixi",
   "version": "0.0.0",
-  "description": "Let Vixi agents see and use your browser tabs, with your logins. Pause or disconnect any time.",
+  "description": "Let coding agents see and use your browser tabs, with your logins. Pause or disconnect any time.",
   "minimum_chrome_version": "116",
-  "permissions": [
-    "tabs",
-    "tabGroups",
-    "scripting",
-    "debugger",
-    "storage",
-    "alarms",
-    "idle"
-  ],
-  "host_permissions": [
-    "<all_urls>"
-  ],
+  "permissions": ["tabs", "tabGroups", "scripting", "debugger", "storage", "alarms", "idle"],
+  "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js",
     "type": "module"
@@ -40,13 +30,8 @@
   },
   "content_scripts": [
     {
-      "matches": [
-        "http://127.0.0.1/*",
-        "http://localhost/*"
-      ],
-      "js": [
-        "content/pair.js"
-      ],
+      "matches": ["http://127.0.0.1/*", "http://localhost/*"],
+      "js": ["content/pair.js"],
       "run_at": "document_idle",
       "all_frames": false
     }

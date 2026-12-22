@@ -1,7 +1,6 @@
 // Builds the unpacked extension into dist/ (load it from chrome://extensions → "Load unpacked").
 //   node scripts/build.mjs            production build
 //   node scripts/build.mjs --watch    rebuild on change
-//   node scripts/build.mjs --store    Chrome Web Store package (`npm run zip`)
 //   --outdir=<dir>                    build somewhere other than dist/ (tests)
 import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -13,8 +12,16 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const outArg = process.argv.find((a) => a.startsWith("--outdir="));
 const dist = outArg ? resolve(outArg.slice("--outdir=".length)) : join(root, "dist");
 const watch = process.argv.includes("--watch");
-const store = process.argv.includes("--store");
 const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+
+/** Copied as they are, not bundled: `--watch` has to be told about them. */
+const STATIC = [
+  "src/manifest.json",
+  "src/page/agent.js",
+  "src/popup/popup.html",
+  "src/options/options.html",
+  "src/shared/ui.css",
+].map((f) => join(root, f));
 
 async function statics() {
   await mkdir(join(dist, "page"), { recursive: true });
@@ -64,14 +71,20 @@ await statics();
 if (watch) {
   const ctx = await esbuild.context({
     ...options,
-    plugins: [{ name: "statics", setup: (b) => b.onEnd(() => statics()) }],
+    plugins: [
+      {
+        name: "statics",
+        setup(b) {
+          b.onLoad({ filter: /src\/background\/index\.ts$/ }, () => ({ watchFiles: STATIC }));
+          b.onEnd(statics);
+        },
+      },
+    ],
   });
   await ctx.watch();
   await (await esbuild.context(overlay)).watch();
 } else {
   await esbuild.build(options);
   await esbuild.build(overlay);
-  console.log(
-    `built ${pkg.name}@${pkg.version}${store ? " (Chrome Web Store)" : ""} → ${outArg ? dist : "dist/"}`,
-  );
+  console.log(`built ${pkg.name}@${pkg.version} → ${outArg ? dist : "dist/"}`);
 }

@@ -63,7 +63,8 @@ function redact(raw: string, depth = 0): string | null {
     const q = frag.indexOf("?");
     const eq = frag.indexOf("=");
     // A `?` is the route's own query only when it comes before every `=`: #token=…&next=/a?b is all parameters.
-    const [route, query] = q >= 0 && q < eq ? [frag.slice(0, q + 1), frag.slice(q + 1)] : ["", frag];
+    const [route, query] =
+      q >= 0 && q < eq ? [frag.slice(0, q + 1), frag.slice(q + 1)] : ["", frag];
     const h = new URLSearchParams(query);
     if (redactParams(h, depth, u.pathname + route)) {
       u.hash = route + h.toString();
@@ -112,30 +113,50 @@ export function redactUrlFields<T>(value: T, depth = 0): T {
   if (Array.isArray(value)) return value.map((v) => redactUrlFields(v, depth + 1)) as T;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
-    out[k] = typeof v === "string" && URL_KEY.test(k) ? redactUrl(v) : redactUrlFields(v, depth + 1);
+    out[k] =
+      typeof v === "string" && URL_KEY.test(k) ? redactUrl(v) : redactUrlFields(v, depth + 1);
   }
   return out as T;
 }
 
+/**
+ * The first `max` characters of page-controlled text, ending between words, so that a pattern sees a secret whole or not at
+ * all. Redaction is roughly linear, but its cost must not be the page's choice: call this before it.
+ */
+export function clipWhole(s: string, max: number): string {
+  if (s.length <= max) return s;
+  let end = max;
+  while (end > 0 && !/[\s"'<>,;]/.test(s[end - 1]!)) end--;
+  return s.slice(0, end || max);
+}
+
+// Quantifiers are bounded: an open-ended one makes a crafted run of text (eyJa-eyJa-…) take seconds.
 const TOKEN_TEXT =
-  /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]{16,}=*|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*|\b(?:sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})/g;
+  /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]{16,}=*|\beyJ[A-Za-z0-9_-]{8,8192}\.[A-Za-z0-9_-]{8,8192}\.[A-Za-z0-9_-]*|\b(?:sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})/g;
+// "accessToken":"…", its escaped form inside another string, and the JavaScript spelling accessToken: '…'.
 const SECRET_JSON =
-  /("(?:[A-Za-z0-9_-]*(?:token|secret|password|passwd|authorization|api[_-]?key|session|jwt|credential|signature|cvv|cvc)[A-Za-z0-9_-]*|otp|ssn)"\s*:\s*)(?:"[^"]{4,}"|\d{4,})/gi;
+  /((\\{0,4}["']|(?<![\w$-]))(?:[\w-]{0,64}(?:token|secret|password|passwd|authorization|(?:api|access|private|client|encryption|signing|auth)[_-]?key|session|jwt|credential|signature|cvv|cvc)[\w-]{0,64}|otp|ssn|pwd|pin)\2\s{0,20}:\s{0,20})(\\{0,4}["'])(?:(?!\3)[^\n]){3,8192}\3/gi;
+/** A bare number is secret only under a name that ends in one: "otp": 123456, not "max_tokens": 4096. */
+const SECRET_NUMBER =
+  /((\\{0,4}["']|(?<![\w$-]))(?:[\w-]{0,64}(?:token|secret|password|passwd|cvv|cvc|otp|pin)|ssn|pwd)\2\s{0,20}:\s{0,20})\d{3,}/gi;
 
 /** Text (a console message, a log line) with bearer tokens, JWTs, well-known API keys and secret JSON values replaced. */
 export function redactTokens(s: string): string {
   return s
     .replace(TOKEN_TEXT, (_m, scheme?: string) => (scheme ? `${scheme} [redacted]` : "[redacted]"))
-    .replace(SECRET_JSON, '$1"[redacted]"');
+    .replace(SECRET_JSON, "$1$3[redacted]$3")
+    .replace(SECRET_NUMBER, '$1"[redacted]"');
 }
 
 const FORM_PAIR = /(^|[?&;\s])([\w.%[\]-]+)=([^&;\s"'<>]+)/g;
 const HTML_SECRET =
-  /(<(?:meta|input)\b[^>]*?\b(?:name|id|property)\s*=\s*["'][^"']*(?:csrf|xsrf|token|secret|password|api[-_]?key)[^"']*["'][^>]*?\b(?:content|value)\s*=\s*["'])[^"']*/gi;
+  /(<(?:meta|input)\b[^>]{0,500}?\b(?:name|id|property)\s{0,9}=\s{0,9}["'][^"']{0,99}(?:csrf|xsrf|token|secret|password|api[-_]?key)[^"']{0,99}["'][^>]{0,500}?\b(?:content|value)\s{0,9}=\s{0,9}["'])[^"']*/gi;
 
 /** A request or response body (JSON, form-encoded, HTML) with its secret-looking values replaced. */
 export function redactBody(s: string): string {
   return redactTokens(s)
-    .replace(FORM_PAIR, (m, pre: string, k: string) => (SECRET_PARAM.test(k) ? `${pre}${k}=[redacted]` : m))
+    .replace(FORM_PAIR, (m, pre: string, k: string) =>
+      SECRET_PARAM.test(k) ? `${pre}${k}=[redacted]` : m,
+    )
     .replace(HTML_SECRET, "$1[redacted]");
 }

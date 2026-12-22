@@ -7,17 +7,15 @@
 //   locked). Only the bar's buttons take clicks, and the extension switches even those off while it dispatches
 //   trusted input (setInteractive(false)) so a click under the bar is never swallowed.
 // - Styles go through a constructable stylesheet (CSSOM), which strict page CSPs do not block.
-// - Brand: the Vixi AI symbol (four rounded squares + red eight-point star; white squares on the dark bar), colours
+// - Brand: the Vixi symbol (four rounded squares + red eight-point star; white squares on the dark bar), colours
 //   #0B0B10 / #EF4036.
 // - The AI cursor (op "cursor"): a pointer-events:none arrow with a label pill ("Clicking Sign in") that glides to what
 //   Vixi is about to click / double click / right click / hover / drag, ripples on a click, and otherwise RESTS in the bottom-right
 //   corner with a status label ("Reading the page", "Typing", "Scrolling" ...), returning there after each mouse action; it fades
-//   out a few quiet seconds after the last message. It lives in the same closed shadow root, so it never takes a click,
-//   and behaves like vixi_overlay.js (the copy for Vixi's own Chrome window and Safari): keep both in step.
+//   out a few quiet seconds after the last message. It lives in the same closed shadow root, so it never takes a click.
 import {
   CURSOR_STRINGS,
   HANDOFF_STRINGS,
-  LOCALES,
   pickLocale,
   RTL,
   STRINGS,
@@ -28,26 +26,18 @@ import {
 
 export type OverlayState = "active" | "idle" | "takeover" | "stopped";
 export type CursorAction =
-  | "move"
-  | "click"
-  | "dblclick"
-  | "rightclick"
-  | "type"
-  | "scroll"
-  | "hover"
-  | "drag";
+  "move" | "click" | "dblclick" | "rightclick" | "type" | "scroll" | "hover" | "drag";
 export interface OverlayMsg {
   type: "vixi:overlay";
-  op: "set" | "hide" | "show" | "interactive" | "remove" | "cursor" | "cursor-hide" | "handoff";
+  op: "set" | "hide" | "show" | "interactive" | "remove" | "cursor" | "handoff";
   /** cursor: target in viewport CSS px (omitted: stay where the cursor is, or the middle of the viewport). */
   x?: number;
   y?: number;
   /** cursor: what Vixi is doing (default "move"). */
   action?: CursorAction;
-  /** cursor: the label as a table key + argument (localised here), or plain text. */
+  /** cursor: the label as a table key + argument (localised here). */
   labelKey?: CursorKey;
   labelArg?: string;
-  label?: string;
   /** cursor, action "scroll": which way the chevron points. */
   dir?: "up" | "down";
   /** cursor, action "drag": where the drag ends. */
@@ -56,10 +46,6 @@ export interface OverlayMsg {
    * back to rest only once the updates stop. */
   live?: boolean;
   state?: OverlayState;
-  /** An extra line under the title, e.g. "A page dialog is open" (already localised by the extension: a key or free text). */
-  note?: string;
-  noteKey?: Key;
-  noteArg?: string;
   interactive?: boolean;
   /** handoff: show (true) or clear (false) the "Your turn" banner; `message` is the agent's ask, shown as text. */
   open?: boolean;
@@ -73,7 +59,7 @@ interface Api {
 }
 
 const VERSION = 1;
-// The AI cursor's behaviour, the same in overlay.ts and vixi_overlay.js: it RESTS in the bottom-right corner
+// The AI cursor's behaviour: it RESTS in the bottom-right corner
 // with a status label; a mouse action (click, double click, right click, hover, drag) glides it to the target and, about BACK_MS
 // after the action, back to rest; a few quiet seconds (FADE_MS) after the last message it fades out.
 const REST_INSET = 24; // px from the viewport edge to the arrow's far corner
@@ -97,10 +83,8 @@ const SQUARES =
 const STAR =
   "M145 21L197.58 177.06A11 11 0 0 0 218.42 177.06L271 21L271 94A51 51 0 0 0 322 145L395 145L238.94 197.58A11 11 0 0 0 238.94 218.42L395 271L322 271A51 51 0 0 0 271 322L271 395L218.42 238.94A11 11 0 0 0 197.58 238.94L145 395L145 322A51 51 0 0 0 94 271L21 271L177.06 218.42A11 11 0 0 0 177.06 197.58L21 145L94 145A51 51 0 0 0 145 94L145 21Z";
 
-// The Vixi design tokens this indicator needs (docs/design/SYSTEM.md), inlined because a shadow root in someone else's
-// page cannot load the extension stylesheet. Same names and values as packages/ui/src/styles. The bar is an always-dark
-// "stage" surface (--stage-bg / --stage-fg), so the neutral states are the dark-theme values in both colour schemes.
-// Soft: the bar is a dark capsule, its buttons are capsules, Stop is soft red.
+// Inlined because a shadow root in someone else's page cannot load the extension's stylesheet (shared/ui.css). The bar is
+// dark in both colour schemes.
 const CSS = `
 :host { all: initial;
   --stage-bg: #0b0b10; --stage-fg: #f5f5f7; --muted: #a1a1aa; --logo-star: #ef4036; --danger: #ff6369; --danger-soft: rgb(255 99 105 / 0.16);
@@ -109,7 +93,7 @@ const CSS = `
   --e-2: 0 0 0 1px var(--hairline), 0 12px 32px -8px rgb(0 0 0 / 0.7);
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1); --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1); --t-1: 120ms; --t-2: 200ms; --t-3: 320ms; }
 * { box-sizing: border-box; }
-/* The red edge: a steady line plus a soft glow while Vixi is acting. Nothing here animates continuously, and nothing blurs
+/* The red edge: a steady line plus a soft glow while Vixi is acting. It does not animate, and nothing blurs
    the page behind it: over heavy pages (Word, Docs, canvases) both make Chrome repaint the whole tab, which flashes. */
 .frame, .frame::after { position: fixed; inset: 0; pointer-events: none; }
 .frame { z-index: 2147483646; box-shadow: inset 0 0 0 3px var(--logo-star); transition: opacity var(--t-3) var(--ease-out); }
@@ -128,7 +112,6 @@ const CSS = `
 .logo { width: 20px; height: 20px; flex: none; display: block; }
 .text { display: flex; flex-direction: column; min-width: 0; }
 .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
-.note { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .btns { display: flex; gap: 4px; }
 button { all: unset; box-sizing: border-box; cursor: pointer; pointer-events: auto; display: inline-flex; align-items: center; min-height: var(--h-sm);
   padding: 0 12px; border-radius: var(--r-full); font-weight: 500; background: var(--hover); color: var(--stage-fg);
@@ -221,16 +204,16 @@ function build(): Api {
       ? chrome.i18n.getUILanguage()
       : navigator.language,
   );
-  const t = (k: Key, arg?: string) =>
-    (STRINGS[loc]?.[k] ?? STRINGS.en![k]).replace("{0}", arg ?? "");
+  const t = (k: Key) => STRINGS[loc]?.[k] ?? STRINGS.en![k];
   const tc = (k: CursorKey, arg?: string) =>
     (CURSOR_STRINGS[loc]?.[k] ?? CURSOR_STRINGS.en![k]).replace("{0}", () => arg ?? "");
 
   const host = document.createElement("div");
   host.setAttribute("data-vixi-overlay", "");
-  // Out of the page's flow whatever <html> is (flex, grid) and whatever its CSS says about divs.
+  // Out of the page's flow whatever <html> is (flex, grid), and `all: initial !important` so no rule of the page's can fade,
+  // move or clip the bar away while its buttons still take clicks.
   host.style.cssText =
-    "all: initial; display: block !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; z-index: 2147483647 !important; pointer-events: none !important;";
+    "all: initial !important; display: block !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; z-index: 2147483647 !important; pointer-events: none !important;";
   const root = host.attachShadow({ mode: "closed" });
   try {
     const sheet = new CSSStyleSheet();
@@ -242,7 +225,7 @@ function build(): Api {
     root.append(st);
   }
 
-  // The outline and the bar stay off until the first "set": a cursor op alone (Vixi's own Chrome window) shows only the cursor.
+  // The outline and the bar stay off until the first "set": a cursor op alone shows only the cursor.
   const frame = document.createElement("div");
   frame.className = "frame active off";
   frame.setAttribute("aria-hidden", "true");
@@ -268,9 +251,7 @@ function build(): Api {
   text.className = "text";
   const title = document.createElement("span");
   title.className = "title";
-  const note = document.createElement("span");
-  note.className = "note";
-  text.append(title, note);
+  text.append(title);
   const btns = document.createElement("div");
   btns.className = "btns";
   bar.append(logo, text, btns);
@@ -341,9 +322,6 @@ function build(): Api {
       title.textContent = t("stopped");
       btns.append(button(t("resume"), "handback"), button(t("dismiss"), "dismiss"));
     }
-    const n = m.noteKey ? t(m.noteKey, m.noteArg) : (m.note ?? "");
-    note.textContent = n;
-    note.style.display = n ? "" : "none";
     dock.setAttribute("aria-label", title.textContent);
     // After a few quiet seconds the bar shrinks to the logo (hover or focus brings it back).
     if (compactTimer) clearTimeout(compactTimer);
@@ -364,10 +342,10 @@ function build(): Api {
         case "hide":
           // Screenshots must not contain the indicator. visibility keeps its layers and animations as they are, so
           // showing it again repaints nothing else on the page (display: none rebuilt them, and the page flashed).
-          host.style.visibility = "hidden";
+          host.style.setProperty("visibility", "hidden", "important");
           break;
         case "show":
-          host.style.visibility = "";
+          host.style.setProperty("visibility", "visible", "important");
           break;
         case "interactive":
           dock.classList.toggle("locked", m.interactive === false);
@@ -377,9 +355,6 @@ function build(): Api {
           if (state === "takeover" || state === "stopped") return { ms: 0 };
           mount();
           return { ms: cursor.show(m) };
-        case "cursor-hide":
-          cursor.hide();
-          break;
         case "handoff":
           mount();
           handoffSite.textContent = location.hostname;
@@ -522,7 +497,7 @@ function build(): Api {
     const label = (m: OverlayMsg) => {
       const raw = m.labelKey
         ? tc(m.labelKey, m.labelArg == null ? undefined : String(m.labelArg).slice(0, 80))
-        : String(m.label ?? "");
+        : "";
       return raw.trim().slice(0, 120);
     };
     const clear = () => {
@@ -570,7 +545,7 @@ function build(): Api {
       }
       if (!pointer) {
         const now = Date.now();
-        const key = `${m.labelKey ?? ""}|${m.labelArg ?? ""}|${m.label ?? ""}`;
+        const key = `${m.labelKey ?? ""}|${m.labelArg ?? ""}`;
         if (key !== statusKey || now - statusAt > STATUS_GAP) {
           statusKey = key;
           statusSince = now;
@@ -579,10 +554,7 @@ function build(): Api {
         statusMsg = m;
         const longRun = m.labelKey !== "waiting" && m.labelKey !== "stillWorking";
         const say = (still: boolean) => {
-          settle(
-            still ? { ...m, labelKey: "stillWorking", labelArg: undefined, label: undefined } : m,
-            0,
-          );
+          settle(still ? { ...m, labelKey: "stillWorking", labelArg: undefined } : m, 0);
         };
         const r = rest();
         const ms = glideMs(r.x, r.y);
@@ -661,7 +633,7 @@ if (!g.__vixiOverlay || g.__vixiOverlay.version !== VERSION) {
   const api: Api = {
     version: VERSION,
     apply(m) {
-      if (!built && (m.op === "remove" || m.op === "cursor-hide" || m.op === "show")) return;
+      if (!built && (m.op === "remove" || m.op === "show")) return;
       built ??= build();
       return built.apply(m);
     },
@@ -686,5 +658,3 @@ if (!g.__vixiOverlay || g.__vixiOverlay.version !== VERSION) {
     })
     .catch(() => undefined);
 }
-
-void LOCALES;

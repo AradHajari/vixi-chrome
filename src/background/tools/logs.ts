@@ -3,8 +3,7 @@
 // While a tab is in Vixi's session the debugger stays attached, so these fill as the page runs; Runtime.enable also
 // replays the console messages the page logged before we attached.
 
-import { redactTokens, redactUrl, redactUrlsInText } from "../../shared/redact";
-import { ToolError } from "../hnp";
+import { clipWhole, redactTokens, redactUrl, redactUrlsInText } from "../../shared/redact";
 import { isBlockedUrl } from "./policy";
 
 export const MAX_CONSOLE = 500;
@@ -58,7 +57,7 @@ export interface DialogInfo {
 }
 
 const SECRET_HEADER =
-  /^(?:authorization|proxy-authorization|cookie|set-cookie)$|(?:^|-)(?:token|secret|api-?key|apikey|password|session|signature|credentials?|authorization)(?:-|$)/i;
+  /^(?:authorization|proxy-authorization|cookie|set-cookie)$|(?:^|-)(?:auth|key|token|secret|apikey|password|session|signature|credentials?|authorization)(?:-|$)/i;
 export { redactUrl };
 const SECRET_BODY =
   /pass(?:word|wd|code)|token|secret|card|\b(?:cvv|cvc|otp|ssn)\b|\bcode=|api[-_]?key|jwt|bearer|saml|assertion|credential/i;
@@ -73,10 +72,9 @@ export function redactHeaders(
       SECRET_HEADER.test(k) && !/^access-control-/i.test(k)
         ? "[redacted]"
         : // Location and Referer carry OAuth codes and signed links.
-          redactTokens(redactUrlsInText(String(v))).slice(0, 500);
+          redactTokens(redactUrlsInText(clipWhole(String(v), 4000))).slice(0, 500);
   return out;
 }
-
 
 interface RemoteObject {
   type?: string;
@@ -157,10 +155,11 @@ export class TabLog {
   constructor(private now: () => number = Date.now) {}
 
   addConsole(e: Omit<ConsoleEntry, "id" | "at"> & { at?: number }) {
-    const clean = redactTokens(e.text);
+    // Clipped first: a page can log megabytes, and redaction runs on the worker every tab shares.
+    const clean = redactTokens(clipWhole(e.text, 4 * MAX_TEXT));
     const text =
-      clean.length > MAX_TEXT
-        ? `${clean.slice(0, MAX_TEXT)}… (+${clean.length - MAX_TEXT} chars)`
+      e.text.length > MAX_TEXT
+        ? `${clean.slice(0, MAX_TEXT)}… (+${e.text.length - MAX_TEXT} chars)`
         : clean;
     this.console.push({ ...e, text, id: ++this.seq, at: e.at ?? this.now() });
     if (this.console.length > MAX_CONSOLE)
@@ -231,7 +230,7 @@ export class TabLog {
           this.order[this.order.indexOf(id)] = rid;
           prev.id = rid;
         }
-        if (isBlockedUrl(String(r.url ?? ""))) break; // requests to Vixi's own hosts (they may carry the account's tokens) are never recorded
+        if (isBlockedUrl(String(r.url ?? ""))) break; // requests to the paired server are never recorded
         const rec: RequestRecord = {
           id,
           seq: ++this.reqSeq,
@@ -305,7 +304,7 @@ export class TabLog {
         this.dialog = null;
         break;
       case "Page.frameNavigated":
-        // A new top-level document: the request list starts over (the console keeps its history across reloads, like DevTools' Preserve log off).
+        // A new top-level document: the request list starts over (the console keeps its history across reloads).
         if (!p.frame?.parentId) this.onNavigated();
         break;
       default:
@@ -331,9 +330,7 @@ export class TabLog {
   }
 
   // ---- queries (what the tools return)
-  consoleQuery(
-    o: { level?: string; since?: number; limit?: number; contains?: string; pattern?: RegExp } = {},
-  ) {
+  consoleQuery(o: { level?: string; since?: number; limit?: number; contains?: string } = {}) {
     const levels =
       o.level && o.level !== "all"
         ? o.level.split(",").map((s) => (s.trim() === "warning" ? "warn" : s.trim()))
@@ -341,7 +338,6 @@ export class TabLog {
     const want = (e: ConsoleEntry) => {
       if (o.since != null && e.id <= o.since) return false;
       if (o.contains && !e.text.toLowerCase().includes(o.contains.toLowerCase())) return false;
-      if (o.pattern && !o.pattern.test(e.text)) return false;
       if (!levels) return true;
       if (levels.includes("error"))
         return ["error", "exception", "violation"].includes(e.level) || levels.includes(e.level);
@@ -361,10 +357,6 @@ export class TabLog {
   networkQuery(
     o: {
       urlContains?: string;
-      urlPattern?: RegExp;
-      status?: string;
-      method?: string;
-      type?: string;
       failedOnly?: boolean;
       since?: number;
       limit?: number;
@@ -376,15 +368,7 @@ export class TabLog {
       if (!r) continue;
       if (o.since != null && r.seq <= o.since) continue;
       if (o.urlContains && !r.url.toLowerCase().includes(o.urlContains.toLowerCase())) continue;
-      if (o.urlPattern && !o.urlPattern.test(r.url)) continue;
-      if (o.method && r.method.toUpperCase() !== o.method.toUpperCase()) continue;
-      if (o.type && r.type.toLowerCase() !== o.type.toLowerCase()) continue;
       if (o.failedOnly && !(r.failed || (r.status ?? 0) >= 400)) continue;
-      if (o.status) {
-        const s = String(r.status ?? "");
-        const w = o.status.toLowerCase();
-        if (/^\dxx$/.test(w) ? s[0] !== w[0] : s !== w) continue;
-      }
       rows.push(r);
     }
     const limit = Math.max(1, Math.min(o.limit ?? 50, 300));
@@ -415,15 +399,6 @@ export class TabLog {
   request(id: string): RequestRecord | undefined {
     return this.requests.get(id);
   }
-
-  clear(what: "console" | "network" | "all" = "all") {
-    if (what !== "network") this.console = [];
-    if (what !== "console") {
-      this.requests.clear();
-      this.order = [];
-      this.inflight.clear();
-    }
-  }
 }
 
 /** Domains enabled on attach, in order. */
@@ -436,21 +411,3 @@ export const ENABLE_COMMANDS: Array<[string, Record<string, unknown>]> = [
   // like the visible tab, so trusted input and screenshots work without selecting it on the user's screen.
   ["Emulation.setFocusEmulationEnabled", { enabled: true }],
 ];
-
-/** A model-given regular expression (case-insensitive), or an `invalid` error that says what is wrong. */
-export function userRegex(v: unknown, what: string): RegExp | undefined {
-  if (v == null || v === "") return undefined;
-  if (typeof v !== "string" || v.length > 300)
-    throw new ToolError(
-      "invalid",
-      `${what} must be a regular expression string of at most 300 characters`,
-    );
-  try {
-    return new RegExp(v, "i");
-  } catch (e) {
-    throw new ToolError(
-      "invalid",
-      `${what} is not a valid regular expression: ${(e as Error).message}`,
-    );
-  }
-}

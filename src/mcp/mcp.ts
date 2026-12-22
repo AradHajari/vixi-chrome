@@ -5,8 +5,7 @@ export const SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2
 export const DEFAULT_PROTOCOL = "2025-11-25";
 
 export type Content =
-  | { type: "text"; text: string }
-  | { type: "image"; data: string; mimeType: string };
+  { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 
 export interface CallResult {
   content: Content[];
@@ -85,7 +84,9 @@ export function createMcpHandler(o: {
             ...(title ? { title } : {}),
             description,
             inputSchema,
-            ...(annotations ? { annotations: { ...(title ? { title } : {}), ...annotations } } : {}),
+            ...(annotations
+              ? { annotations: { ...(title ? { title } : {}), ...annotations } }
+              : {}),
           })),
         });
       case "tools/call": {
@@ -98,7 +99,8 @@ export function createMcpHandler(o: {
         // The schema is the contract: a missing required argument or a value outside an enum is an error, never a
         // silent default (a close without `tab` must not pick one; `kind` must not reach a tool the schema leaves out).
         const problem = checkArgs(tool.inputSchema, args);
-        if (problem) return isNote ? null : ok({ content: [{ type: "text", text: problem }], isError: true });
+        if (problem)
+          return isNote ? null : ok({ content: [{ type: "text", text: problem }], isError: true });
         const ac = new AbortController();
         if (!isNote) inflight.set(m.id, ac);
         try {
@@ -178,7 +180,6 @@ export function serveStdio(
   });
 }
 
-/** Top-level checks of `args` against a tool's input schema: required keys and enum values. */
 function typeMatches(type: string, v: unknown): boolean {
   switch (type) {
     case "string":
@@ -214,7 +215,10 @@ export function checkArgs(schema: Record<string, unknown>, args: Json): string |
     if (!known) continue;
     const type = props[k]!.type;
     // Models often send ids as numbers (and a checkbox's value as true); where text is expected it means the same thing.
-    if (type === "string" && ((typeof args[k] === "number" && Number.isFinite(args[k])) || typeof args[k] === "boolean"))
+    if (
+      type === "string" &&
+      ((typeof args[k] === "number" && Number.isFinite(args[k])) || typeof args[k] === "boolean")
+    )
       args[k] = String(args[k]);
     const v = args[k];
     if (v != null && typeof type === "string" && !typeMatches(type, v))

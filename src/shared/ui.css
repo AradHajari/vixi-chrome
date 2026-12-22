@@ -1,18 +1,10 @@
-/*
-  Popup + options. The Vixi design system (docs/design/SYSTEM.md, "Soft"), as a plain stylesheet: the extension cannot
-  load @vixi/ui, so the tokens below are a copy of the subset it needs, with the SAME names and values as
-  packages/ui/src/styles/tokens.css (colour) and system.css (shape, size, depth, motion). The primitives underneath
-  (.btn, .input, .group, .badge, .tile, .dot) match system.css too. Both pages are settings-like: the window is the soft
-  grey canvas and paper groups float on it. Light first; dark follows the browser (prefers-color-scheme). Change a
-  value there first, then here.
-*/
+/* The popup and options pages: a soft grey canvas with paper groups on it. Light first; dark follows the browser. */
 :root {
   /* colour */
   --canvas: #f2f2f5;
   --bg: var(--canvas); /* what is behind: both pages sit on the canvas */
   --surface: #ffffff;
   --border: #e6e6eb;
-  --border-strong: #d2d2d7;
   --text: #0b0b10;
   --muted: #6e6e73;
   --faint: #86868b;
@@ -33,24 +25,18 @@
   --danger-text: #b42328;
   --danger-soft: rgba(229, 72, 77, 0.1);
   /* shape, size */
-  --r-xs: 8px;
   --r-sm: 10px;
-  --r-md: 12px;
   --r-lg: 20px;
-  --r-xl: 24px;
-  --r-2xl: 28px;
   --r-full: 999px;
   --h-sm: 28px;
   --h-md: 36px;
   --h-lg: 44px;
   /* motion */
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --ease-in: cubic-bezier(0.4, 0, 1, 1);
   --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
   --t-1: 120ms;
   --t-2: 200ms;
   --t-3: 320ms;
-  --t-4: 480ms;
   /* depth + neutral states */
   --e-1:
     0 0 0 0.5px rgb(11 11 16 / 0.07), 0 1px 2px rgb(11 11 16 / 0.04),
@@ -58,15 +44,11 @@
   --e-2:
     0 0 0 0.5px rgb(11 11 16 / 0.1), 0 2px 6px -2px rgb(11 11 16 / 0.06),
     0 16px 48px -12px rgb(11 11 16 / 0.26);
-  --e-3:
-    0 0 0 0.5px rgb(11 11 16 / 0.1), 0 8px 20px -6px rgb(11 11 16 / 0.1),
-    0 32px 80px -16px rgb(11 11 16 / 0.34);
   --glass: color-mix(in oklab, var(--float) 84%, transparent);
   --glass-blur: blur(24px) saturate(1.6);
   --hairline: rgb(11 11 16 / 0.08);
   --hover: rgb(11 11 16 / 0.05);
   --pressed: rgb(11 11 16 / 0.09);
-  --scrim: rgb(11 11 16 / 0.28);
   --float: #ffffff;
   --focus-ring: 0 0 0 3px color-mix(in oklab, var(--accent) 28%, transparent);
   --font-sans:
@@ -82,7 +64,6 @@
     --canvas: #000000;
     --surface: #0b0b0f;
     --border: #33333e;
-    --border-strong: #363640;
     --text: #f5f5f7;
     --muted: #a1a1aa;
     --faint: #76767f;
@@ -103,11 +84,9 @@
     --danger-soft: rgba(255, 99, 105, 0.14);
     --e-1: 0 0 0 1px var(--hairline);
     --e-2: 0 0 0 1px var(--hairline), 0 12px 32px -8px rgb(0 0 0 / 0.7);
-    --e-3: 0 0 0 1px var(--hairline), 0 32px 80px -16px rgb(0 0 0 / 0.85);
     --hairline: rgb(255 255 255 / 0.1);
     --hover: rgb(255 255 255 / 0.07);
     --pressed: rgb(255 255 255 / 0.12);
-    --scrim: rgb(0 0 0 / 0.6);
     --float: #1c1c23;
     color-scheme: dark;
   }
@@ -155,9 +134,6 @@ button {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.muted {
-  color: var(--muted);
-}
 .caption {
   font-size: 12px;
   line-height: 16px;
@@ -195,7 +171,7 @@ button {
   text-decoration-color: color-mix(in oklab, currentColor 55%, transparent);
 }
 
-/* ── Buttons (system.css .btn): capsules with a small spring when pressed ─── */
+/* ── Buttons: capsules with a small spring when pressed ─── */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -248,12 +224,10 @@ button {
   background: var(--accent-soft);
 }
 /* Destructive: soft red, never a loud block. */
-.btn-danger,
 .btn-danger-outline {
   background: var(--danger-soft);
   color: var(--danger-text);
 }
-.btn-danger:hover:not(:disabled),
 .btn-danger-outline:hover:not(:disabled) {
   background: color-mix(in oklab, var(--danger) 18%, transparent);
 }
@@ -262,11 +236,6 @@ button {
   padding: 0 12px;
   gap: 6px;
   font-size: 13px;
-}
-.btn-lg {
-  min-height: var(--h-lg);
-  padding: 0 22px;
-  font-size: 15px;
 }
 .btn-block {
   width: 100%;
@@ -283,7 +252,7 @@ button {
   margin-inline-start: auto;
 }
 
-/* ── Fields (system.css .input): filled, paper with the accent ring on focus ─ */
+/* ── Fields: filled, paper with the accent ring on focus ─ */
 .input {
   width: 100%;
   min-height: var(--h-lg);
@@ -329,15 +298,8 @@ button {
   font-weight: 500;
   color: var(--text);
 }
-.field-help {
-  margin-top: 8px;
-  padding-inline: 18px;
-  font-size: 13px;
-  line-height: 18px;
-  color: var(--muted);
-}
 
-/* ── Surfaces (system.css .card, .group, .tile): paper on the canvas, no borders ─ */
+/* ── Surfaces: paper on the canvas, no borders ─ */
 .card {
   border-radius: var(--r-lg);
   background: var(--surface);
@@ -390,12 +352,6 @@ label.group-row:hover {
   line-height: 18px;
   color: var(--muted);
 }
-.group-value {
-  margin-inline-start: auto;
-  flex: none;
-  font-size: 14px;
-  color: var(--muted);
-}
 .tile {
   display: inline-grid;
   place-items: center;
@@ -421,7 +377,7 @@ label.group-row:hover {
   padding-inline: 18px;
 }
 
-/* ── Small parts (system.css .badge, .dot) ────────────────────────────────── */
+/* ── Small parts ────────────────────────────────── */
 .badge {
   display: inline-flex;
   align-items: center;
@@ -443,7 +399,7 @@ label.group-row:hover {
 .badge-warn {
   background: var(--warn-soft);
   color: color-mix(in oklab, var(--warn) 45%, var(--text));
-} /* QA-143: AA on warn-soft, as system.css */
+}
 .dot {
   width: 6px;
   height: 6px;
@@ -473,7 +429,7 @@ label.group-row:hover {
   height: 16px;
   color: var(--success);
 }
-/* Inline notice (ui.css .banner / .error-box): a soft tinted block. */
+/* Inline notice: a soft tinted block. */
 .notice {
   font-size: 13px;
   line-height: 18px;
@@ -487,7 +443,7 @@ label.group-row:hover {
   color: var(--danger-text);
 }
 
-/* Switch: the web app's Toggle (48 x 28, iris when on, spring knob). The checkbox inside keeps the keyboard and the label. */
+/* Switch: 48 x 28, iris when on, spring knob. The checkbox inside keeps the keyboard and the label. */
 .switch {
   position: relative;
   width: 48px;
@@ -544,14 +500,6 @@ label.group-row:hover {
 .switch input:focus-visible + span {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-.radio {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
 }
 
 /* ── Brand ────────────────────────────────────────────────────────────────── */
@@ -634,7 +582,7 @@ label.group-row:hover {
   padding-inline: 18px;
 }
 
-/* ── Motion (system.css vx-*) ─────────────────────────────────────────────── */
+/* ── Motion ─────────────────────────────────────────────── */
 @keyframes vx-rise {
   from {
     opacity: 0;

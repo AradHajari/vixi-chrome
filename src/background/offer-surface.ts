@@ -33,9 +33,8 @@ export function createOfferSurface(d: OfferSurfaceDeps) {
 
   const ownPanes = async () => {
     const popup = d.url("popup.html");
-    const offerPage = d.url("options.html#offer");
     return (await d.queryTabs().catch(() => [] as SurfaceTab[])).filter(
-      (t) => t.id != null && !!t.url && (t.url.startsWith(popup) || t.url === offerPage),
+      (t) => t.id != null && !!t.url?.startsWith(popup),
     );
   };
 

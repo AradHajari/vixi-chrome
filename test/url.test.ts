@@ -1,6 +1,6 @@
 // TST-SWP-072 / TST-ext-p2-006: which addresses browser.open / browser.navigate accept.
 import { describe, expect, it } from "vitest";
-import { ToolError } from "../src/background/hnp";
+import { ToolError } from "../src/background/dispatcher";
 import { normalizeUrl } from "../src/background/tools/url";
 
 describe("normalizeUrl", () => {

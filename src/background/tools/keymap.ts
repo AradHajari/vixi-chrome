@@ -1,5 +1,5 @@
 // Key specs ("Enter", "Shift+Tab", "Meta+a") → CDP Input.dispatchKeyEvent parameters.
-import { ToolError } from "../hnp";
+import { ToolError } from "../dispatcher";
 
 export const MOD = { Alt: 1, Control: 2, Meta: 4, Shift: 8 } as const;
 
@@ -155,7 +155,8 @@ export function parseKey(spec: string): KeyPress {
     modifiers |= MOD[mm];
   }
   const alias = ALIASES[keyName.toLowerCase()];
-  let def = NAMED[alias ?? keyName] ?? (keyName.length > 1 ? NAMED_LC[keyName.toLowerCase()] : undefined);
+  let def =
+    NAMED[alias ?? keyName] ?? (keyName.length > 1 ? NAMED_LC[keyName.toLowerCase()] : undefined);
   if (!def) {
     if ([...keyName].length !== 1)
       throw new ToolError("invalid", `unknown key ${JSON.stringify(keyName)}`);

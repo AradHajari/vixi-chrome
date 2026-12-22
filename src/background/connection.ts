@@ -1,10 +1,10 @@
 // One WebSocket session to the Vixi server (`/ws/browser-extension`). Plain JSON-RPC 2.0 frames: node.register on open, a
-// node.ping heartbeat, HNP serving (hnp.ts), rate limit.
+// node.ping heartbeat, request serving (dispatcher.ts), rate limit.
 //
 // Authentication. The socket opens with ["vixi-browser-2", "n.<nonce>"]; the server must answer `auth.hello` with a
 // signature over that nonce, checked against the key pinned at pairing, before the token is sent (`auth.login`) or any
 // request is served, so a process squatting the port learns nothing and controls nothing.
-import type { Dispatcher } from "./hnp";
+import type { Dispatcher } from "./dispatcher";
 
 export const HEARTBEAT_MS = 20_000;
 export const MAX_MSGS_PER_S = 40;
@@ -28,7 +28,7 @@ export const CLOSE_BAD_SERVER = 4901;
 const AUTH_TIMEOUT_MS = 10_000;
 
 /** The text the server signs (src/mcp/store.ts serverHelloText). */
-const helloText = (nonce: string) => `vixi-chrome server hello ${nonce}`;
+const helloText = (nonce: string, port: number) => `vixi-chrome server hello ${nonce} port ${port}`;
 
 export interface ServerKey {
   kty: string;
@@ -40,13 +40,16 @@ export interface ServerKey {
 export const isServerKey = (v: unknown): v is ServerKey => {
   const k = v as ServerKey;
   return (
-    !!k &&
-    k.kty === "EC" &&
-    k.crv === "P-256" &&
-    typeof k.x === "string" &&
-    typeof k.y === "string"
+    !!k && k.kty === "EC" && k.crv === "P-256" && typeof k.x === "string" && typeof k.y === "string"
   );
 };
+
+const portOf = (wsUrl: string) => {
+  const u = new URL(wsUrl);
+  return Number(u.port) || (u.protocol === "wss:" ? 443 : 80);
+};
+
+export const sameKey = (a: ServerKey, b: ServerKey) => a.x === b.x && a.y === b.y;
 
 const b64url = (bytes: Uint8Array) =>
   btoa(String.fromCharCode(...bytes))
@@ -57,7 +60,16 @@ const b64url = (bytes: Uint8Array) =>
 const fromB64url = (s: string) =>
   Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 
-export async function verifyServerHello(key: ServerKey, nonce: string, sig: unknown): Promise<boolean> {
+/**
+ * `port` is the one this extension connected to. The daemon signs only its own, so a program squatting an old port cannot
+ * pass the nonce on to a daemon running elsewhere and use its signature.
+ */
+export async function verifyServerHello(
+  key: ServerKey,
+  nonce: string,
+  port: number,
+  sig: unknown,
+): Promise<boolean> {
   if (typeof sig !== "string") return false;
   try {
     const pub = await crypto.subtle.importKey(
@@ -71,7 +83,7 @@ export async function verifyServerHello(key: ServerKey, nonce: string, sig: unkn
       { name: "ECDSA", hash: "SHA-256" },
       pub,
       fromB64url(sig),
-      new TextEncoder().encode(helloText(nonce)),
+      new TextEncoder().encode(helloText(nonce, port)),
     );
   } catch {
     return false;
@@ -84,8 +96,6 @@ export interface ConnectionEvents {
   onRegisterFailed?(code: unknown, message: string): void;
   /** The server did not prove the pinned identity: nothing was sent to it. */
   onServerRejected?(): void;
-  /** A served request finished after this socket had closed: the owner replays it on the next socket (Contract B). */
-  onUndelivered?(request: Record<string, unknown>, response: Record<string, unknown>): void;
 }
 
 export interface CloseInfo {
@@ -94,7 +104,7 @@ export interface CloseInfo {
   opened: boolean;
 }
 
-export class HnpRemoteError extends Error {
+export class RpcRemoteError extends Error {
   constructor(
     public code: unknown,
     message: string,
@@ -214,7 +224,7 @@ export class Connection {
     const params = (f.params ?? {}) as Json;
     const ok =
       f.method === "auth.hello" &&
-      (await verifyServerHello(this.auth.serverKey, this.nonce, params.sig));
+      (await verifyServerHello(this.auth.serverKey, this.nonce, portOf(this.ws.url), params.sig));
     if (this.isClosed) return;
     if (!ok) return this.rejectServer("server identity mismatch");
     if (this.authTimer) clearTimeout(this.authTimer);
@@ -324,15 +334,13 @@ export class Connection {
     clearTimeout(p.timer);
     if (b.error) {
       const e = b.error as { code?: unknown; message?: string };
-      p.reject(new HnpRemoteError(e.code, e.message ?? ""));
+      p.reject(new RpcRemoteError(e.code, e.message ?? ""));
     } else p.resolve(b.result);
   }
 
   private async serve(msg: Json) {
     const resp = await this.dispatcher.handle(msg);
-    if (!resp) return;
-    if (this.isClosed) this.ev.onUndelivered?.(msg, resp);
-    else this.sendRpc(resp);
+    if (resp && !this.isClosed) this.sendRpc(resp);
   }
 
   private registering: Promise<boolean> | null = null;
@@ -346,7 +354,7 @@ export class Connection {
         this.ev.onRegistered?.(res);
         return true;
       } catch (e) {
-        const err = e as HnpRemoteError;
+        const err = e as RpcRemoteError;
         this.ev.onRegisterFailed?.(err.code ?? null, err.message);
         if (!this.isClosed)
           setTimeout(() => {
@@ -382,7 +390,7 @@ export class Connection {
       await this.request("node.ping", {}, ms);
       return true;
     } catch (e) {
-      if (e instanceof HnpRemoteError) return true; // any answer is a pong
+      if (e instanceof RpcRemoteError) return true; // any answer is a pong
       if (!this.isClosed) this.abandon(CLOSE_NO_PONG, "no pong after wake");
       return false;
     }

@@ -1,14 +1,7 @@
-// Tools added for the Vixi server bridge: browser.batch (many steps, one round trip), browser.draw (smooth pointer strokes),
+// Multi-step and pointer tools: browser.batch (many steps, one round trip), browser.draw (smooth pointer strokes),
 // browser.mouse (raw pointer primitives) and browser.handoff (hand the tab to the user until they press Continue).
-import { type ToolArgs, type ToolContext, ToolError, type ToolFn } from "../hnp";
-import {
-  type ToolDeps,
-  num,
-  str,
-  tabTool,
-  trusted,
-  withCdp,
-} from "./common";
+import { type ToolArgs, type ToolContext, ToolError, type ToolFn } from "../dispatcher";
+import { type ToolDeps, num, str, tabTool, trusted, withCdp } from "./common";
 import { modMask } from "./keymap";
 import { agentCall } from "./page";
 import { sleep, tabUrl } from "./tabs";
@@ -216,7 +209,10 @@ export async function runBatch(tools: Record<string, ToolFn>, args: ToolArgs, ct
       r = {
         tool,
         ok: false,
-        error: { code: "not_allowed", message: `${tool} cannot run in a batch: call it on its own` },
+        error: {
+          code: "not_allowed",
+          message: `${tool} cannot run in a batch: call it on its own`,
+        },
       };
     else {
       try {
@@ -278,7 +274,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
       ...(type === "mouseMoved" ? {} : { clickCount: 1 }),
     });
 
-  const handoff = tabTool(d, "browser.handoff", {}, async (args, s) => {
+  const handoff = tabTool(d, "browser.handoff", { quiet: true }, async (args, s) => {
     const id = s.t.id;
     const ms = Math.min(MAX_HANDOFF_MS, Math.max(1000, num(args.timeoutMs) ?? 300_000));
     const message = str(args.message).slice(0, 300);
@@ -323,7 +319,12 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
       // What each stroke starts on, so a stroke that began on a border or toolbar is visible without a screenshot.
       const starts: Record<string, number> = {};
       const hits = await Promise.all(
-        paths.map((p) => agentCall<{ hit: string }>(id, "at", { x: p[0]!.x, y: p[0]!.y }).then((r) => r.hit, () => "")),
+        paths.map((p) =>
+          agentCall<{ hit: string }>(id, "at", { x: p[0]!.x, y: p[0]!.y }).then(
+            (r) => r.hit,
+            () => "",
+          ),
+        ),
       );
       for (const hit of hits) starts[hit || "?"] = (starts[hit || "?"] ?? 0) + 1;
       // The cursor glides to the first point and the pen waits for it; from there it follows the pen (follow below).
@@ -420,7 +421,12 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
       // While a button is held (a drag made of several calls) the cursor tracks the pointer instead of gliding each time.
       const dragging = after !== 0;
       await d.session
-        .cursor(id, dragging ? { action: "drag", labelKey: "dragAny", x, y, live: true } : { action: "move", x, y })
+        .cursor(
+          id,
+          dragging
+            ? { action: "drag", labelKey: "dragAny", x, y, live: true }
+            : { action: "move", x, y },
+        )
         .catch(() => 0);
       await trusted(d, id, 1500, () =>
         withCdp(
@@ -444,7 +450,6 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
       return { ok: true, action, x, y, buttons: after };
     }),
 
-    // `live`: no "still working" cursor label while the user has the tab.
-    "browser.handoff": (args, ctx) => handoff({ ...args, live: true }, ctx),
+    "browser.handoff": handoff,
   };
 }

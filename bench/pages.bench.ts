@@ -27,7 +27,14 @@ const timed = async <T>(f: () => Promise<T>) => {
 };
 
 type Mcp = { call: (n: string, a?: object) => Promise<Result>; close: () => void };
-type Row = { tool: string; page: string; tokens: number; fullTokens?: number; truncated?: boolean; error?: string };
+type Row = {
+  tool: string;
+  page: string;
+  tokens: number;
+  fullTokens?: number;
+  truncated?: boolean;
+  error?: string;
+};
 type Speed = {
   tool: string;
   openMs: number;
@@ -45,7 +52,12 @@ const others: Record<string, Mcp> = {};
 beforeAll(async () => {
   site = await startSite();
   vixi = await startVixi();
-  others["@playwright/mcp@0.0.88"] = await connect("npx", ["-y", "@playwright/mcp@0.0.88", "--headless", "--isolated"]);
+  others["@playwright/mcp@0.0.88"] = await connect("npx", [
+    "-y",
+    "@playwright/mcp@0.0.88",
+    "--headless",
+    "--isolated",
+  ]);
   others["chrome-devtools-mcp@1.17.0"] = await connect("npx", [
     "-y",
     "chrome-devtools-mcp@1.17.0",
@@ -64,10 +76,16 @@ const speed: Speed[] = [];
 
 it("reads the same pages with each tool's default snapshot", async () => {
   for (const page of PAGES) {
-    const opened = JSON.parse(textOf(await vixi.ok("chrome_open", { url: page }))) as { tab: string };
+    const opened = JSON.parse(textOf(await vixi.ok("chrome_open", { url: page }))) as {
+      tab: string;
+    };
     await sleep(SETTLE_MS);
     const compact = await vixi.call("chrome_snapshot", { tab: opened.tab });
-    const full = await vixi.call("chrome_snapshot", { tab: opened.tab, interactiveOnly: false, max_chars: 2_000_000 });
+    const full = await vixi.call("chrome_snapshot", {
+      tab: opened.tab,
+      interactiveOnly: false,
+      max_chars: 2_000_000,
+    });
     rows.push({
       tool: "vixi-chrome",
       page,
@@ -82,13 +100,23 @@ it("reads the same pages with each tool's default snapshot", async () => {
     await pw.call("browser_navigate", { url: page });
     await sleep(SETTLE_MS);
     const pws = await pw.call("browser_snapshot", {});
-    rows.push({ tool: "@playwright/mcp@0.0.88", page, tokens: resultTokens(pws), ...(pws.isError ? { error: textOf(pws).slice(0, 200) } : {}) });
+    rows.push({
+      tool: "@playwright/mcp@0.0.88",
+      page,
+      tokens: resultTokens(pws),
+      ...(pws.isError ? { error: textOf(pws).slice(0, 200) } : {}),
+    });
 
     const cd = others["chrome-devtools-mcp@1.17.0"]!;
     await cd.call("navigate_page", { pageId: 1, url: page, type: "url" });
     await sleep(SETTLE_MS);
     const cds = await cd.call("take_snapshot", { pageId: 1 });
-    rows.push({ tool: "chrome-devtools-mcp@1.17.0", page, tokens: resultTokens(cds), ...(cds.isError ? { error: textOf(cds).slice(0, 200) } : {}) });
+    rows.push({
+      tool: "chrome-devtools-mcp@1.17.0",
+      page,
+      tokens: resultTokens(cds),
+      ...(cds.isError ? { error: textOf(cds).slice(0, 200) } : {}),
+    });
   }
   expect(rows.filter((r) => r.error && r.tool === "vixi-chrome")).toEqual([]);
 });
@@ -103,9 +131,15 @@ it("times open, snapshot, type and click on a local form", async () => {
     const [opened, openMs] = await timed(() => vixi.ok("chrome_open", { url }));
     const tab = (JSON.parse(textOf(opened)) as { tab: string }).tab;
     const [snap, snapshotMs] = await timed(() => vixi.ok("chrome_snapshot", { tab }));
-    const ref = (text: string, label: string) => new RegExp(`${label}[^\\n]*\\[ref=((?:f\\d+)?e\\d+)\\]`).exec(text)?.[1];
+    const ref = (text: string, label: string) =>
+      new RegExp(`${label}[^\\n]*\\[ref=((?:f\\d+)?e\\d+)\\]`).exec(text)?.[1];
     const [typed, typeMs] = await timed(() =>
-      vixi.ok("chrome_act", { tab, kind: "type", ref: ref(textOf(snap), 'textbox "Name"'), text: "Ada" }),
+      vixi.ok("chrome_act", {
+        tab,
+        kind: "type",
+        ref: ref(textOf(snap), 'textbox "Name"'),
+        text: "Ada",
+      }),
     );
     const [clicked, clickMs] = await timed(() =>
       vixi.ok("chrome_act", { tab, kind: "click", ref: ref(textOf(snap), 'button "Greet"') }),
@@ -121,7 +155,10 @@ it("times open, snapshot, type and click on a local form", async () => {
     await pw.call("browser_snapshot", {});
     const [nav, pwOpen] = await timed(async () => ok(await pw.call("browser_navigate", { url })));
     const [pwSnap, pwSnapMs] = await timed(async () => ok(await pw.call("browser_snapshot", {})));
-    const pwRefs = { name: ref(textOf(pwSnap), 'textbox "Name"'), greet: ref(textOf(pwSnap), 'button "Greet"') };
+    const pwRefs = {
+      name: ref(textOf(pwSnap), 'textbox "Name"'),
+      greet: ref(textOf(pwSnap), 'button "Greet"'),
+    };
     const [pwTyped, pwType] = await timed(async () =>
       ok(await pw.call("browser_type", { element: "Name", target: pwRefs.name, text: "Ada" })),
     );
@@ -129,11 +166,22 @@ it("times open, snapshot, type and click on a local form", async () => {
       ok(await pw.call("browser_click", { element: "Greet", target: pwRefs.greet })),
     );
     const pt = [nav, pwSnap, pwTyped, pwClicked].reduce((n, r) => n + resultTokens(r), 0);
-    speed.push({ tool: "@playwright/mcp@0.0.88", openMs: pwOpen, snapshotMs: pwSnapMs, typeMs: pwType, clickMs: pwClick, tokens: pt });
+    speed.push({
+      tool: "@playwright/mcp@0.0.88",
+      openMs: pwOpen,
+      snapshotMs: pwSnapMs,
+      typeMs: pwType,
+      clickMs: pwClick,
+      tokens: pt,
+    });
   }
   const out = join(root, "bench/results");
   mkdirSync(out, { recursive: true });
-  writeFileSync(join(out, "pages.json"), JSON.stringify({ date: new Date().toISOString(), settleMs: SETTLE_MS, rows, speed }, null, 2) + "\n");
+  writeFileSync(
+    join(out, "pages.json"),
+    JSON.stringify({ date: new Date().toISOString(), settleMs: SETTLE_MS, rows, speed }, null, 2) +
+      "\n",
+  );
   console.table(rows.map((r) => ({ ...r, page: new URL(r.page).host })));
   console.table(speed);
 });

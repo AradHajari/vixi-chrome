@@ -1,6 +1,6 @@
-// Security audit 2026-11-11: Vixi's own origins and metadata addresses are blocked for every browser tool.
+// The paired server's own origin and cloud metadata addresses are blocked for every browser tool.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ToolError } from "../src/background/hnp";
+import { ToolError } from "../src/background/dispatcher";
 import { TabLog } from "../src/background/tools/logs";
 import {
   blockReason,
@@ -176,7 +176,7 @@ describe("tool entry points", () => {
   });
 });
 
-describe("FE-002 hardened SSRF/metadata encodings and nested schemes", () => {
+describe("metadata addresses in other encodings and nested schemes", () => {
   it.each([
     "http://0.0.0.0/",
     "http://0.0.0.0:8080/admin",

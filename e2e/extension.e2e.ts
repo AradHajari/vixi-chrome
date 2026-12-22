@@ -31,18 +31,24 @@ describe("a real browser", () => {
   });
 
   it("opens, reads, types, clicks, waits and reads back", async () => {
-    const windowsBefore = await vixi.worker.evaluate(async () => (await chrome.windows.getAll()).length);
-    const opened = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/form` }))) as { tab: string };
+    const windowsBefore = await vixi.worker.evaluate(
+      async () => (await chrome.windows.getAll()).length,
+    );
+    const opened = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/form` }))) as {
+      tab: string;
+    };
     const tab = opened.tab;
     const snap = textOf(await ok("chrome_snapshot", { tab }));
     const ref = (label: string) => new RegExp(`${label}[^\\n]*\\[ref=(e\\d+)\\]`).exec(snap)?.[1];
-    expect(ref("textbox \"Name\"")).toBeTruthy();
+    expect(ref('textbox "Name"')).toBeTruthy();
     expect(snap).not.toContain("4242424242424242");
 
-    await ok("chrome_act", { kind: "type", ref: ref("textbox \"Name\""), text: "Ada" });
-    await ok("chrome_act", { kind: "click", ref: ref("button \"Greet\"") });
+    await ok("chrome_act", { kind: "type", ref: ref('textbox "Name"'), text: "Ada" });
+    await ok("chrome_act", { kind: "click", ref: ref('button "Greet"') });
     await ok("chrome_wait", { text: "Hello, Ada" });
-    expect(textOf(await ok("chrome_wait", { network_idle: true, timeout_ms: 5000 }))).toMatch(/"found":true/);
+    expect(textOf(await ok("chrome_wait", { network_idle: true, timeout_ms: 5000 }))).toMatch(
+      /"found":true/,
+    );
     // It opened in the user's window, and acting on it never selected it on their screen.
     const placed = await vixi.worker.evaluate(async (id) => {
       const t = await chrome.tabs.get(Number(id));
@@ -52,14 +58,19 @@ describe("a real browser", () => {
     expect(placed).toEqual({ windows: windowsBefore, active: false, group: "Vixi" });
 
     // A link that opens a tab: Vixi adopts it as its own and reports it.
-    const popup = JSON.parse(textOf(await ok("chrome_act", { tab, kind: "click", selector: "#popup" }))) as {
+    const popup = JSON.parse(
+      textOf(await ok("chrome_act", { tab, kind: "click", selector: "#popup" })),
+    ) as {
       new_tabs?: Array<{ tab: string; url: string }>;
     };
     const opened2 = popup.new_tabs?.[0]?.tab;
     expect(popup.new_tabs?.[0]?.url).toContain("?popup");
     const where = await vixi.worker.evaluate(async (id) => {
       const t = await chrome.tabs.get(Number(id));
-      return { active: t.active, group: t.groupId >= 0 ? (await chrome.tabGroups.get(t.groupId)).title : null };
+      return {
+        active: t.active,
+        group: t.groupId >= 0 ? (await chrome.tabGroups.get(t.groupId)).title : null,
+      };
     }, opened2);
     expect(where).toEqual({ active: false, group: "Vixi" });
     await ok("chrome_close", { tab: opened2 });
@@ -69,7 +80,9 @@ describe("a real browser", () => {
     const logs = textOf(await ok("chrome_devtools", { kind: "console", contains: "greeted" }));
     expect(logs).toContain("greeted Ada");
     expect(textOf(await ok("chrome_devtools", { kind: "errors" }))).toContain("missing.json");
-    expect(textOf(await ok("chrome_evaluate", { expression: "document.title" }))).toContain("Fixture form");
+    expect(textOf(await ok("chrome_evaluate", { expression: "document.title" }))).toContain(
+      "Fixture form",
+    );
     const valueOf = async (expression: string) =>
       (JSON.parse(textOf(await ok("chrome_evaluate", { expression }))) as { value: unknown }).value;
     // A top-level return in a block, behind a regex with a quote, or only inside a nested function: each gives its value.
@@ -93,13 +106,19 @@ describe("a real browser", () => {
     const shot = await ok("chrome_screenshot");
     expect(shot.content[0]).toMatchObject({ type: "image", mimeType: "image/jpeg" });
 
-    await ok("chrome_act", { kind: "upload", selector: "#file", paths: [join(fixtures, "report.txt")] });
+    await ok("chrome_act", {
+      kind: "upload",
+      selector: "#file",
+      paths: [join(fixtures, "report.txt")],
+    });
     await ok("chrome_wait", { text: "picked report.txt" });
     await ok("chrome_close", { tab });
   });
 
   it("takes screenshots without resizing the page (a resize makes heavy pages redraw and flash)", async () => {
-    const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/resize` }))) as { tab: string };
+    const { tab } = JSON.parse(
+      textOf(await ok("chrome_open", { url: `${siteOrigin}/resize` })),
+    ) as { tab: string };
     await ok("chrome_screenshot", { tab }); // the first attach may show Chrome's debugging bar once
     await ok("chrome_evaluate", { tab, expression: "window.__resizes = 0" });
     // What Chrome draws, seen from a second DevTools client: a capture must never render the page at another size
@@ -109,14 +128,19 @@ describe("a real browser", () => {
     const sizes = new Set<string>();
     watcher.on("Page.screencastFrame", (f) => {
       sizes.add(`${f.metadata.deviceWidth}x${f.metadata.deviceHeight}`);
-      void watcher.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => undefined);
+      void watcher
+        .send("Page.screencastFrameAck", { sessionId: f.sessionId })
+        .catch(() => undefined);
     });
     await watcher.send("Page.startScreencast", { format: "jpeg", quality: 20 });
     await until(async () => sizes.size > 0);
     for (const shot of [{}, { highRes: true }, {}]) {
       const res = await ok("chrome_screenshot", { tab, ...shot });
       // Pixels divided by scale are CSS pixels, so a point read off the picture is a point to click.
-      const meta = JSON.parse((res.content as Array<{ type: string; text?: string }>).find((c) => c.type === "text")!.text!);
+      const meta = JSON.parse(
+        (res.content as Array<{ type: string; text?: string }>).find((c) => c.type === "text")!
+          .text!,
+      );
       const k = meta.scale ?? 1;
       expect(k).toBe("highRes" in shot ? 2 : 1);
       expect({ w: meta.width / k, h: meta.height / k }).toEqual(meta.viewport);
@@ -127,23 +151,35 @@ describe("a real browser", () => {
     expect([...sizes]).toHaveLength(1);
     await ok("chrome_screenshot", { tab, fullPage: true }); // a short page: the whole of it is on screen
     await ok("chrome_act", { tab, kind: "click", selector: "#go" });
-    const { value } = JSON.parse(textOf(await ok("chrome_evaluate", { tab, expression: "window.__resizes" })));
+    const { value } = JSON.parse(
+      textOf(await ok("chrome_evaluate", { tab, expression: "window.__resizes" })),
+    );
     expect(value).toBe(0);
     await ok("chrome_close", { tab });
   });
 
   it("says when a drag moved nothing, finds split menu items, and reads one iframe", async () => {
-    const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/objects` }))) as { tab: string };
+    const { tab } = JSON.parse(
+      textOf(await ok("chrome_open", { url: `${siteOrigin}/objects` })),
+    ) as { tab: string };
     const boxAt = async () =>
-      JSON.parse(textOf(await ok("chrome_evaluate", { tab, expression: "[box.offsetLeft, box.offsetTop]" }))).value;
-    const first = JSON.parse(textOf(await ok("chrome_act", { tab, kind: "drag", x: 160, y: 140, dx: 100, dy: 0 })));
+      JSON.parse(
+        textOf(await ok("chrome_evaluate", { tab, expression: "[box.offsetLeft, box.offsetTop]" })),
+      ).value;
+    const first = JSON.parse(
+      textOf(await ok("chrome_act", { tab, kind: "drag", x: 160, y: 140, dx: 100, dy: 0 })),
+    );
     expect(first.source_moved).toBe(false);
     expect(await boxAt()).toEqual([100, 100]);
-    const second = JSON.parse(textOf(await ok("chrome_act", { tab, kind: "drag", x: 160, y: 140, dx: 100, dy: 0 })));
+    const second = JSON.parse(
+      textOf(await ok("chrome_act", { tab, kind: "drag", x: 160, y: 140, dx: 100, dy: 0 })),
+    );
     expect(second.source_moved).toBeUndefined();
     expect(await boxAt()).toEqual([200, 100]);
 
-    const found = JSON.parse(textOf(await ok("chrome_read", { tab, kind: "find", query: "Number" })));
+    const found = JSON.parse(
+      textOf(await ok("chrome_read", { tab, kind: "find", query: "Number" })),
+    );
     expect(found.matches[0].text).toBe("Number");
     expect(found.matches[0].in_viewport).toBe(true);
 
@@ -171,7 +207,9 @@ describe("a real browser", () => {
     } finally {
       rmSync(secret, { force: true });
     }
-    const evalInBatch = await call("chrome_batch", { steps: [{ tool: "evaluate", args: { expression: "1" } }] });
+    const evalInBatch = await call("chrome_batch", {
+      steps: [{ tool: "evaluate", args: { expression: "1" } }],
+    });
     expect(textOf(evalInBatch)).toMatch(/Not allowed in a batch/);
   });
 
@@ -182,13 +220,24 @@ describe("a real browser", () => {
     ).match(/"token":"([^"]+)"/)![1]!;
     await vixi.srv.close();
     const seen: string[] = [];
-    const squatter = new WebSocketServer({ host: "127.0.0.1", port, handleProtocols: (p) => [...p][0] ?? false });
+    const squatter = new WebSocketServer({
+      host: "127.0.0.1",
+      port,
+      handleProtocols: (p) => [...p][0] ?? false,
+    });
     squatter.on("connection", (ws, req) => {
       seen.push(String(req.headers["sec-websocket-protocol"]));
       ws.on("message", (d) => seen.push(d.toString()));
       ws.send(JSON.stringify({ jsonrpc: "2.0", method: "auth.hello", params: { sig: "forged" } }));
       // Then try to drive the browser anyway.
-      ws.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tool.invoke", params: { call_id: "x", tool: "browser.tabs", args: {} } }));
+      ws.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tool.invoke",
+          params: { call_id: "x", tool: "browser.tabs", args: {} },
+        }),
+      );
     });
     try {
       await until(async () => seen.length > 0, 60_000);
@@ -196,7 +245,9 @@ describe("a real browser", () => {
       expect(seen.join("\n")).not.toContain(token);
       expect(seen.join("\n")).not.toContain('"call_id":"x"'); // no answer to its tool call
       // And it could not unpair the browser.
-      const still = (await vixi.worker.evaluate(() => chrome.storage.local.get("paired"))) as { paired?: unknown };
+      const still = (await vixi.worker.evaluate(() => chrome.storage.local.get("paired"))) as {
+        paired?: unknown;
+      };
       expect(still.paired).toBeTruthy();
     } finally {
       await new Promise((r) => squatter.close(r));

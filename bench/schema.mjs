@@ -18,8 +18,16 @@ export const SERVERS = [
     args: [cli],
     env: { VIXI_CHROME_HOME: home, VIXI_CHROME_PORT: "0" },
   },
-  { name: "@playwright/mcp@0.0.88", command: "npx", args: ["-y", "@playwright/mcp@0.0.88", "--headless"] },
-  { name: "chrome-devtools-mcp@1.17.0", command: "npx", args: ["-y", "chrome-devtools-mcp@1.17.0", "--headless"] },
+  {
+    name: "@playwright/mcp@0.0.88",
+    command: "npx",
+    args: ["-y", "@playwright/mcp@0.0.88", "--headless"],
+  },
+  {
+    name: "chrome-devtools-mcp@1.17.0",
+    command: "npx",
+    args: ["-y", "chrome-devtools-mcp@1.17.0", "--headless"],
+  },
   { name: "@browsermcp/mcp@2.5.0", command: "npx", args: ["-y", "@browsermcp/mcp@2.5.0"] },
 ];
 

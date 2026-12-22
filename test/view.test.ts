@@ -7,7 +7,7 @@ const base: Status = {
   paused: false,
   deviceId: "d",
   deviceName: "Chrome on Mac",
-  server: "http://localhost:3773",
+  server: "http://localhost:19990",
   offer: null,
   registered: true,
   activity: null,
@@ -27,7 +27,7 @@ describe("connectionView: always one state with one next step, never a raw error
     ["browser reports offline", { phase: "offline", reason: null }, false, "offline"],
     [
       "server down",
-      { phase: "offline", reason: "server", error: "Cannot reach Vixi AI (503: boom)" },
+      { phase: "offline", reason: "server", error: "Cannot reach Vixi (503: boom)" },
       true,
       "offline",
     ],

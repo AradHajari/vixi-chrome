@@ -1,6 +1,5 @@
-// Where Vixi may never act in the user's browser, whatever the cloud asks (security audit 2026-11-11):
-//  - Vixi's own origins. The web app keeps the account's tokens and device key in that origin's storage, so an agent that
-//    could script it (evaluate, storage, network capture, clicks) would become the account owner.
+// Where Vixi may never act in the user's browser, whatever it is asked:
+//  - The paired server's own pages (pairing page and API): an agent that could script them could pair or revoke browsers.
 //  - Cloud metadata, unspecified (0.0.0.0 / ::) and link-local addresses (169.254.0.0/16, fe80::/10, fd00:ec2::/32, ...).
 // localhost and private LAN addresses stay allowed (the coding / devtools features use them).
 //
@@ -10,20 +9,10 @@
 //  - pageGuardPattern(): the same rule as a RegExp source, tested against `location` INSIDE the document by every script
 //    the extension injects (page.ts) and prefixed to Runtime.evaluate (pageGuardPrefix), so the check and the action run
 //    in the same document: a frame, a redirect or a navigation between "check the tab" and "run" cannot get around it.
-import { ToolError } from "../hnp";
-
-/** Hosts always treated as Vixi's own, with every subdomain (none built in: the paired server is added by setOwnOrigins). */
-export const OWN_HOST_SUFFIXES: string[] = [];
-/** Exact hosts (any port). */
-export const OWN_HOSTS: string[] = [];
+import { ToolError } from "../dispatcher";
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const PORT = "(?::\\d+)?";
-
-const OWN_STATIC = [
-  ...OWN_HOST_SUFFIXES.map((h) => `(?:[^/]*\\.)?${esc(h)}\\.?${PORT}`),
-  ...OWN_HOSTS.map((h) => `${esc(h)}\\.?${PORT}`),
-];
 
 const METADATA = [
   `0\\.0\\.0\\.0\\.?${PORT}`, // unspecified IPv4 (aliases localhost/interfaces on Linux/macOS)
@@ -41,7 +30,7 @@ const METADATA = [
 /** The paired Vixi server's origin (index.ts): exact host[:port]. */
 let extraOwn: string[] = [];
 
-/** Registers the configured site / app / API / edge origins (http(s) or ws(s) URLs; anything unparsable is ignored). */
+/** Registers the paired server's origin (http(s) or ws(s) URLs; anything unparsable is ignored). */
 export function setOwnOrigins(urls: Array<string | null | undefined>): void {
   const out = new Set<string>();
   for (const raw of urls) {
@@ -73,7 +62,7 @@ export function setOwnOrigins(urls: Array<string | null | undefined>): void {
 }
 
 const anchored = (alts: string[]) => `(?:^|/)(?:${alts.join("|")})$`;
-const ownPattern = () => anchored([...OWN_STATIC, ...extraOwn]);
+const ownPattern = () => anchored([...extraOwn]);
 const META_RE = new RegExp(anchored(METADATA));
 
 /**
@@ -81,7 +70,7 @@ const META_RE = new RegExp(anchored(METADATA));
  * Passed into injected page functions, which cannot close over extension code.
  */
 export function pageGuardPattern(): string {
-  return anchored([...OWN_STATIC, ...extraOwn, ...METADATA]);
+  return anchored([...extraOwn, ...METADATA]);
 }
 
 export const PAGE_GUARD_ERROR = "vixi_blocked_origin";
@@ -96,7 +85,7 @@ export function pageGuardPrefix(): string {
 
 export type BlockReason = "own" | "metadata";
 
-/** Parses legacy non-canonical IPv4 forms (decimal integer, hex 0x..., octal 0..., shorthand 169.254.43518) to dotted IPv4. */
+/** Parses non-canonical IPv4 forms (decimal integer, hex 0x..., octal 0..., shorthand 169.254.43518) to dotted IPv4. */
 function parseIpv4Part(part: string): number | null {
   if (!part) return null;
   let n: number;

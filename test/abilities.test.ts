@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-// The v4 page-agent abilities (docs/BROWSER-PARITY.md): filtered snapshots, main-content text, click modifiers / triple click, key
-// sequences with repeat, scroll at a point, find by description, form_input; plus the pure helpers behind the new tool arguments.
+// The page agent's richer abilities (filtered snapshots, main-content text, click modifiers, key sequences, scroll at a
+// point, find by description, form_input) and the pure helpers behind the tool arguments.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +8,7 @@ import { cdpClick, isIllegalReturn, keySequence, scriptPlan } from "../src/backg
 import { modMask } from "../src/background/tools/keymap";
 import { joinGroup } from "../src/background/tools/manage";
 import { groupList } from "../src/background/tools/tabs";
-import { type ConsoleEntry, TabLog, userRegex } from "../src/background/tools/logs";
+import { type ConsoleEntry, TabLog } from "../src/background/tools/logs";
 
 const SRC = readFileSync(join(__dirname, "../src/page/agent.js"), "utf8");
 type Agent = Record<string, (a?: unknown) => string> & { version: string };
@@ -19,7 +19,6 @@ function install(html: string) {
   delete (window as unknown as { __vixiAgent?: unknown }).__vixiAgent;
   document.title = "Fixture";
   document.body.innerHTML = html;
-  // eslint-disable-next-line no-eval
   return (0, eval)(SRC);
 }
 const refFor = (snapshot: string, needle: string) => {
@@ -52,7 +51,7 @@ const FORM = `
     </form>
   </main>`;
 
-describe("page agent v4", () => {
+describe("page agent abilities", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
     delete (document.documentElement as unknown as Record<string, unknown>).getBoundingClientRect;
@@ -61,11 +60,6 @@ describe("page agent v4", () => {
 
   it("the file has no Unicode noncharacters (Chrome refuses a content script that is not valid UTF-8)", () => {
     expect(/[\uFFFE\uFFFF]/.test(SRC)).toBe(false);
-  });
-
-  it("is version 12", () => {
-    expect(install("<p>x</p>")).toBe("12");
-    expect(agent().version).toBe("12");
   });
 
   it("snapshot filter=interactive keeps only lines with a ref; depth drops what is nested deeper", () => {
@@ -172,53 +166,6 @@ describe("page agent v4", () => {
     expect(r.scroll_y).toBe(200);
     call("scroll", { x: 10, y: 10, direction: "up", amount: 1 });
     expect(spy.y).toBe(100);
-  });
-
-  it("scroll with wheel_events (Safari): the page gets a WheelEvent first; a page that prevents it is not scrolled natively", () => {
-    install(
-      '<div id="pane" style="overflow-y:auto;overflow-x:hidden;height:100px"><div style="height:1000px">tall</div></div><p>page</p>',
-    );
-    document.documentElement.getBoundingClientRect = () =>
-      ({
-        width: 800,
-        height: 600,
-        top: 0,
-        left: 0,
-        right: 800,
-        bottom: 600,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      }) as DOMRect;
-    const pane = document.getElementById("pane")!;
-    Object.defineProperty(pane, "scrollHeight", { value: 1000, configurable: true });
-    Object.defineProperty(pane, "clientHeight", { value: 100, configurable: true });
-    const spy = { y: 0 };
-    Object.defineProperty(pane, "scrollTop", {
-      get: () => spy.y,
-      set: (v: number) => {
-        spy.y = v;
-      },
-      configurable: true,
-    });
-    (document as unknown as { elementFromPoint: () => Element }).elementFromPoint = () => pane;
-    const seen: number[] = [];
-    pane.addEventListener("wheel", (e) => {
-      seen.push((e as WheelEvent).deltaY);
-    });
-    const r = call("scroll", { x: 10, y: 10, direction: "down", amount: 2, wheel_events: true });
-    expect(seen).toEqual([200]);
-    expect(spy.y).toBe(200);
-    expect(r.wheel_event).toBe(true);
-    expect(r.wheel_handled).toBeUndefined();
-    pane.addEventListener("wheel", (e) => e.preventDefault()); // a map / virtual list that takes the wheel itself
-    const h = call("scroll", { x: 10, y: 10, direction: "down", amount: 1, wheel_events: true });
-    expect(spy.y).toBe(200);
-    expect(h.wheel_handled).toBe(true);
-    // without the flag (the extension: its wheel is a real CDP one) nothing is dispatched
-    seen.length = 0;
-    call("scroll", { x: 10, y: 10, direction: "up", amount: 1 });
-    expect(seen).toEqual([]);
   });
 
   it("hover fires the pointer chain on the element and its parents, and leave / out on what it left", () => {
@@ -391,11 +338,15 @@ describe("page agent v4", () => {
     (document as unknown as { elementFromPoint: () => Element }).elementFromPoint = () => zone;
     const got: string[] = [];
     for (const t of ["dragenter", "dragover", "drop"]) zone.addEventListener(t, () => got.push(t));
-    const r = call("upload", {
-      x: 5,
-      y: 5,
-      files: [{ name: "a.txt", mime: "text/plain", data_b64: btoa("hi") }],
+    call("put_file", {
+      id: "u",
+      name: "a.txt",
+      mime: "text/plain",
+      index: 0,
+      total: 1,
+      data_b64: btoa("hi"),
     });
+    const r = call("upload", { x: 5, y: 5, files: [{ id: "u" }] });
     expect(r).toMatchObject({ via: "drop" });
     expect(got).toEqual(["dragenter", "dragover", "drop"]);
   });
@@ -420,7 +371,10 @@ describe("helpers behind the new tool arguments", () => {
     expect(scriptPlan("document.title")).toEqual({ expression: "document.title", repl: false });
     expect(scriptPlan("const r = await fetch('/x'); r.status")).toMatchObject({ repl: true });
     const body = scriptPlan("if (!document.body) { return null }", true);
-    expect(body).toEqual({ expression: "(async()=>{if (!document.body) { return null }\n})()", repl: false });
+    expect(body).toEqual({
+      expression: "(async()=>{if (!document.body) { return null }\n})()",
+      repl: false,
+    });
     expect(isIllegalReturn("SyntaxError: Illegal return statement")).toBe(true);
     expect(isIllegalReturn("TypeError: x is not a function")).toBe(false);
   });
@@ -443,25 +397,19 @@ describe("helpers behind the new tool arguments", () => {
     expect(sent[1]).toMatchObject({ button: "right", buttons: 2, modifiers: 0 });
   });
 
-  it("userRegex and the console / network filters", () => {
-    expect(userRegex("fail(ed)?", "pattern")!.test("FAILED")).toBe(true);
-    expect(userRegex("", "pattern")).toBeUndefined();
-    expect(() => userRegex("(", "pattern")).toThrow(/not a valid regular expression/);
+  it("filters console entries by level and text", () => {
     const log = new TabLog();
-    log.addConsole?.({ level: "log", text: "loaded ok" } as never);
     const entry = (id: number, text: string, level = "log"): ConsoleEntry =>
       ({ id, level, text, at: id }) as ConsoleEntry;
     log.console.push(
       entry(1, "loaded ok"),
       entry(2, "request failed: 500", "error"),
-      entry(3, "Warning: deprecated", "warn"),
+      entry(3, "retry failed", "warn"),
     );
-    expect(log.consoleQuery({ pattern: /fail|deprecat/i }).entries.map((e) => e.id)).toEqual([
-      2, 3,
-    ]);
-    expect(
-      log.consoleQuery({ pattern: /fail|deprecat/i, level: "error" }).entries.map((e) => e.id),
-    ).toEqual([2]);
+    const ids = (q: Parameters<TabLog["consoleQuery"]>[0]) =>
+      log.consoleQuery(q).entries.map((e) => e.id);
+    expect(ids({ contains: "failed" })).toEqual([2, 3]);
+    expect(ids({ contains: "failed", level: "error" })).toEqual([2]);
   });
 });
 

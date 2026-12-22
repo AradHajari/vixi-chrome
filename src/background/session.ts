@@ -9,7 +9,7 @@
 //     a couple of minutes (user_stopped); both end with the pill's "Hand back" / "Let Vixi continue".
 //   - After 90 s without a call the tab is RELEASED: overlay removed, and a tab that was the user's own goes back to
 //     the group and position it had. Tabs Vixi opened stay in the "Vixi" group.
-import { ToolError } from "./hnp";
+import { ToolError } from "./dispatcher";
 import type { KV } from "./store";
 import type { CdpManager } from "./tools/cdp";
 import type { OverlayMsg, OverlayState } from "../page/overlay";
@@ -35,11 +35,8 @@ export interface Rec {
   prevIndex: number;
   prevWindow: number;
   lastCall: number;
-  since: number;
   /** stopped / takeover expire at this time (ms). */
   until?: number;
-  note?: { key: "dialog"; arg?: string };
-  calls: number;
 }
 
 interface Linked {
@@ -95,42 +92,42 @@ export class VixiSession {
     return this.recs.get(tabId);
   }
 
-  all(): Rec[] {
-    return [...this.recs.values()];
-  }
-
   /** State for browser.tabs. */
   stateOf(tabId: number): VState | null {
     return this.recs.get(tabId)?.state ?? null;
   }
 
   // ------------------------------------------------------------------ entering and leaving a call
+  /** Throws while the user has the tab: they pressed Stop (for STOP_MS) or Take over. */
+  async assertNotUsers(tabId: number): Promise<void> {
+    await this.load();
+    const rec = this.recs.get(tabId);
+    if (rec?.state === "stopped" && rec.until && this.now() < rec.until)
+      throw new ToolError(
+        "user_stopped",
+        "The user pressed Stop on this tab. Stop working here and tell them; do not retry unless they ask you to continue.",
+      );
+    if (rec?.state === "takeover")
+      throw new ToolError(
+        "user_took_over",
+        "The user took over this tab and is using it. Do not act on it; tell them you are waiting and that they can press 'Hand back to Vixi' when done, or ask them what to do next.",
+      );
+  }
+
   /**
    * Called at the start of every tool call that targets a tab. Adopts the tab on first use; throws user_stopped /
-   * user_took_over while the user has the tab. `focus`: bring the tab to the front when it is adopted (acting tools).
+   * user_took_over while the user has the tab. `focus`: also bring a newly adopted tab to the front (chrome_open foreground).
    */
   async enter(
     tabId: number,
-    tool: string,
     opts: { focus?: boolean; opened?: boolean } = {},
   ): Promise<{ adopted: boolean }> {
     await this.load();
+    await this.assertNotUsers(tabId);
     let rec = this.recs.get(tabId);
-    if (rec) {
-      if (rec.state === "stopped") {
-        if (rec.until && this.now() < rec.until)
-          throw new ToolError(
-            "user_stopped",
-            "The user pressed Stop on this tab. Stop working here and tell them; do not retry unless they ask you to continue.",
-          );
-        rec.state = "active";
-        rec.until = undefined;
-      } else if (rec.state === "takeover") {
-        throw new ToolError(
-          "user_took_over",
-          "The user took over this tab and is using it. Do not act on it; tell them you are waiting and that they can press 'Hand back to Vixi' when done, or ask them what to do next.",
-        );
-      }
+    if (rec?.state === "stopped") {
+      rec.state = "active";
+      rec.until = undefined;
     }
     let adopted = false;
     if (!rec) {
@@ -145,7 +142,6 @@ export class VixiSession {
       );
     }
     rec.lastCall = this.now();
-    rec.calls++;
     const wasIdle = rec.state === "idle";
     rec.state = "active";
     this.schedule(rec);
@@ -342,13 +338,6 @@ export class VixiSession {
     if (changeInfo.status === "complete") await this.pushOverlay(tabId);
   }
 
-  setNote(tabId: number, note: Rec["note"]) {
-    const rec = this.recs.get(tabId);
-    if (!rec) return;
-    rec.note = note;
-    void this.pushOverlay(tabId);
-  }
-
   /** What a freshly loaded page in a Vixi tab should show (reply to the overlay's vixi:hello). */
   hello(tabId: number): OverlayMsg | null {
     const rec = this.recs.get(tabId);
@@ -381,8 +370,6 @@ export class VixiSession {
       prevIndex: tab.index,
       prevWindow: tab.windowId,
       lastCall: this.now(),
-      since: this.now(),
-      calls: 0,
     };
     this.recs.set(tabId, rec);
     this.cdp.pin(tabId);
@@ -459,7 +446,6 @@ export class VixiSession {
       type: "vixi:overlay",
       op: "set",
       state: rec.state,
-      ...(rec.note ? { noteKey: rec.note.key, noteArg: rec.note.arg } : {}),
     };
   }
 

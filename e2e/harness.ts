@@ -48,21 +48,35 @@ export async function startSite() {
 export async function startVixi() {
   const work = mkdtempSync(join(tmpdir(), "vixi-e2e-"));
   const dist = join(work, "dist");
-  execFileSync(process.execPath, [join(root, "scripts/build.mjs"), `--outdir=${dist}`], { stdio: "ignore" });
+  execFileSync(process.execPath, [join(root, "scripts/build.mjs"), `--outdir=${dist}`], {
+    stdio: "ignore",
+  });
   process.env.VIXI_CHROME_UPLOAD_ROOTS = fixtures;
-  const srv = createServer({ env: { VIXI_CHROME_HOME: join(work, "home") }, port: 0, distPath: dist });
+  const srv = createServer({
+    env: { VIXI_CHROME_HOME: join(work, "home") },
+    port: 0,
+    distPath: dist,
+  });
   await srv.start();
   const ctx = await chromium.launchPersistentContext(join(work, "profile"), {
     channel: "chromium",
     headless: true,
     // A Retina-like pixel ratio, natively (not emulated): screenshots must not make the page change it.
-    args: [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`, "--force-device-scale-factor=2"],
+    args: [
+      `--disable-extensions-except=${dist}`,
+      `--load-extension=${dist}`,
+      "--force-device-scale-factor=2",
+    ],
   });
   const worker = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent("serviceworker"));
   let ids = 0;
   const call = async (name: string, args: Record<string, unknown> = {}) =>
-    (await srv.handle({ jsonrpc: "2.0", id: ++ids, method: "tools/call", params: { name, arguments: args } }))!
-      .result as Result;
+    (await srv.handle({
+      jsonrpc: "2.0",
+      id: ++ids,
+      method: "tools/call",
+      params: { name, arguments: args },
+    }))!.result as Result;
   const ok = async (name: string, args: Record<string, unknown> = {}) => {
     const r = await call(name, args);
     if (r.isError) throw new Error(`${name} failed: ${textOf(r)}`);

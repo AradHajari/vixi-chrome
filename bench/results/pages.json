@@ -1,12 +1,12 @@
 {
-  "date": "2026-12-21T18:02:31.092Z",
+  "date": "2026-12-22T00:35:42.960Z",
   "settleMs": 2500,
   "rows": [
     {
       "tool": "vixi-chrome",
       "page": "https://en.wikipedia.org/wiki/Web_browser",
-      "tokens": 6144,
-      "fullTokens": 19553,
+      "tokens": 6125,
+      "fullTokens": 18998,
       "truncated": true
     },
     {
@@ -17,125 +17,125 @@
     {
       "tool": "chrome-devtools-mcp@1.17.0",
       "page": "https://en.wikipedia.org/wiki/Web_browser",
-      "tokens": 35518
+      "tokens": 34718
     },
     {
       "tool": "vixi-chrome",
       "page": "https://news.ycombinator.com/",
-      "tokens": 4911,
-      "fullTokens": 5922,
+      "tokens": 4865,
+      "fullTokens": 5885,
       "truncated": false
     },
     {
       "tool": "@playwright/mcp@0.0.88",
       "page": "https://news.ycombinator.com/",
-      "tokens": 12437
+      "tokens": 12428
     },
     {
       "tool": "chrome-devtools-mcp@1.17.0",
       "page": "https://news.ycombinator.com/",
-      "tokens": 8870
+      "tokens": 8849
     },
     {
       "tool": "vixi-chrome",
       "page": "https://github.com/microsoft/playwright-mcp",
-      "tokens": 7143,
-      "fullTokens": 9135,
+      "tokens": 6976,
+      "fullTokens": 8605,
       "truncated": true
     },
     {
       "tool": "@playwright/mcp@0.0.88",
       "page": "https://github.com/microsoft/playwright-mcp",
-      "tokens": 23098
+      "tokens": 22707
     },
     {
       "tool": "chrome-devtools-mcp@1.17.0",
       "page": "https://github.com/microsoft/playwright-mcp",
-      "tokens": 30559
+      "tokens": 29958
     },
     {
       "tool": "vixi-chrome",
       "page": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/form",
-      "tokens": 6208,
-      "fullTokens": 18277,
+      "tokens": 5993,
+      "fullTokens": 17665,
       "truncated": true
     },
     {
       "tool": "@playwright/mcp@0.0.88",
       "page": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/form",
-      "tokens": 41519
+      "tokens": 41530
     },
     {
       "tool": "chrome-devtools-mcp@1.17.0",
       "page": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/form",
-      "tokens": 22662
+      "tokens": 22652
     },
     {
       "tool": "vixi-chrome",
       "page": "https://www.bbc.com/news",
-      "tokens": 3823,
-      "fullTokens": 4084,
+      "tokens": 3700,
+      "fullTokens": 3958,
       "truncated": false
     },
     {
       "tool": "@playwright/mcp@0.0.88",
       "page": "https://www.bbc.com/news",
-      "tokens": 13484
+      "tokens": 13247
     },
     {
       "tool": "chrome-devtools-mcp@1.17.0",
       "page": "https://www.bbc.com/news",
-      "tokens": 11275
+      "tokens": 11113
     }
   ],
   "speed": [
     {
       "tool": "vixi-chrome",
-      "openMs": 181,
-      "snapshotMs": 17,
-      "typeMs": 29,
-      "clickMs": 709,
-      "tokens": 174
+      "openMs": 31,
+      "snapshotMs": 14,
+      "typeMs": 20,
+      "clickMs": 384,
+      "tokens": 159
     },
     {
       "tool": "@playwright/mcp@0.0.88",
-      "openMs": 41,
-      "snapshotMs": 3,
-      "typeMs": 21,
-      "clickMs": 535,
-      "tokens": 603
+      "openMs": 33,
+      "snapshotMs": 4,
+      "typeMs": 16,
+      "clickMs": 531,
+      "tokens": 631
     },
     {
       "tool": "vixi-chrome",
-      "openMs": 38,
-      "snapshotMs": 17,
-      "typeMs": 6,
-      "clickMs": 703,
-      "tokens": 174
-    },
-    {
-      "tool": "@playwright/mcp@0.0.88",
-      "openMs": 19,
-      "snapshotMs": 2,
-      "typeMs": 12,
-      "clickMs": 539,
-      "tokens": 601
-    },
-    {
-      "tool": "vixi-chrome",
-      "openMs": 40,
-      "snapshotMs": 11,
+      "openMs": 28,
+      "snapshotMs": 15,
       "typeMs": 7,
-      "clickMs": 694,
-      "tokens": 174
+      "clickMs": 392,
+      "tokens": 159
     },
     {
       "tool": "@playwright/mcp@0.0.88",
       "openMs": 16,
       "snapshotMs": 2,
-      "typeMs": 12,
+      "typeMs": 13,
+      "clickMs": 542,
+      "tokens": 629
+    },
+    {
+      "tool": "vixi-chrome",
+      "openMs": 40,
+      "snapshotMs": 19,
+      "typeMs": 8,
+      "clickMs": 394,
+      "tokens": 159
+    },
+    {
+      "tool": "@playwright/mcp@0.0.88",
+      "openMs": 17,
+      "snapshotMs": 3,
+      "typeMs": 13,
       "clickMs": 543,
-      "tokens": 601
+      "tokens": 629
     }
   ]
 }

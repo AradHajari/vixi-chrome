@@ -1,21 +1,12 @@
 // browser.* tools beyond click / type: hover, element source (dom), find, console / errors / network (DevTools logs),
 // dialogs, drag and drop and file upload.
-import { type ToolArgs, ToolError, type ToolFn } from "../hnp";
+import { type ToolArgs, ToolError, type ToolFn } from "../dispatcher";
 import { CdpDialogOpen } from "./cdp";
-import {
-  type Scope,
-  type ToolDeps,
-  num,
-  str,
-  tabTool,
-  trusted,
-  withCdp,
-} from "./common";
+import { type Scope, type ToolDeps, num, str, tabTool, trusted, withCdp } from "./common";
 import { aim } from "./cursor";
 import { toTopCoords } from "./frames";
 import { agentCall, frameOf } from "./page";
-import { redactBody } from "../../shared/redact";
-import { userRegex } from "./logs";
+import { clipWhole, redactBody } from "../../shared/redact";
 import { sleep } from "./tabs";
 
 type After = (tabId: number, s: Scope) => Promise<Record<string, unknown>>;
@@ -23,20 +14,32 @@ type After = (tabId: number, s: Scope) => Promise<Record<string, unknown>>;
 const TEXT_MIME =
   /^(text\/|application\/(json|xml|javascript|x-javascript|ld\+json|graphql|x-www-form-urlencoded)|image\/svg)|\+json|\+xml/i;
 
+/** Characters of a response body shown to the model. */
+const MAX_BODY = 64 * 1024;
+
 type Center = { x: number; y: number };
 
 /** The element under a drag's start point (top frame) and where it is. */
 async function sourceAt(tabId: number, from: unknown): Promise<{ ref: string; at: Center } | null> {
   const p = await pointFor(tabId, from, "from");
-  const hit = await agentCall<{ ref?: string; tag?: string }>(tabId, "at", { x: p.x, y: p.y, ref: true });
+  const hit = await agentCall<{ ref?: string; tag?: string }>(tabId, "at", {
+    x: p.x,
+    y: p.y,
+    ref: true,
+  });
   if (!hit.ref || /^(iframe|frame|html|body)$/.test(hit.tag ?? "")) return null;
   const r = await agentCall<Center>(tabId, "resolve", { ref: hit.ref, scroll: false });
   return { ref: hit.ref, at: { x: r.x, y: r.y } };
 }
 
 /** false when that element is still exactly where it was; null when it cannot be told (gone or re-rendered). */
-async function movedSince(tabId: number, start: { ref: string; at: Center }): Promise<boolean | null> {
-  const r = await agentCall<Center>(tabId, "resolve", { ref: start.ref, scroll: false }).catch(() => null);
+async function movedSince(
+  tabId: number,
+  start: { ref: string; at: Center },
+): Promise<boolean | null> {
+  const r = await agentCall<Center>(tabId, "resolve", { ref: start.ref, scroll: false }).catch(
+    () => null,
+  );
   if (!r) return null;
   return Math.abs(r.x - start.at.x) >= 1 || Math.abs(r.y - start.at.y) >= 1;
 }
@@ -156,8 +159,6 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
           mode,
           max_chars: num(args.max_chars),
           offset: num(args.offset),
-          properties: args.properties,
-          limit: num(args.limit),
         },
         frameId,
       );
@@ -218,20 +219,12 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
       { noActivity: true, dialogOk: true },
       async (args, s) => {
         const log = await needLogs(s.t.id);
-        if (args.reload === true) {
-          // Re-run page start-up with the logs attached from the beginning.
-          log.clear("console");
-          await chrome.tabs.reload(s.t.id);
-          await sleep(num(args.wait_ms) ?? 2500, s.signal);
-        }
         const q = log.consoleQuery({
           level: str(args.level) || undefined,
           since: num(args.since),
           limit: num(args.limit),
           contains: str(args.contains) || undefined,
-          pattern: userRegex(args.pattern, "pattern"),
         });
-        if (args.clear === true) log.clear("console");
         return {
           tab: String(s.t.id),
           ...q,
@@ -265,15 +258,6 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
       { noActivity: true, dialogOk: true },
       async (args, s) => {
         const log = await needLogs(s.t.id);
-        if (args.clear === true && args.request_id == null) {
-          log.clear("network");
-          return { cleared: true };
-        }
-        if (args.reload === true) {
-          log.clear("network");
-          await chrome.tabs.reload(s.t.id);
-          await sleep(num(args.wait_ms) ?? 3000, s.signal);
-        }
         if (args.request_id != null) {
           const rec = log.request(str(args.request_id));
           if (!rec)
@@ -296,9 +280,8 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
                 );
                 if (b.base64Encoded) out.body_note = "binary body not shown";
                 else {
-                  const text = redactBody(b.body);
-                  out.body = text.length > 64 * 1024 ? text.slice(0, 64 * 1024) : text;
-                  if (text.length > 64 * 1024) out.body_truncated = true;
+                  out.body = redactBody(clipWhole(b.body, MAX_BODY));
+                  if (b.body.length > MAX_BODY) out.body_truncated = true;
                 }
               } catch (e) {
                 out.body_note = `the browser no longer has this body (${(e as Error).message})`;
@@ -309,10 +292,6 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
         }
         const q = log.networkQuery({
           urlContains: str(args.url_contains) || undefined,
-          urlPattern: userRegex(args.url_pattern, "url_pattern"),
-          status: args.status != null ? str(args.status) : undefined,
-          method: str(args.method) || undefined,
-          type: str(args.type) || undefined,
           failedOnly: args.failed_only === true,
           since: num(args.since),
           limit: num(args.limit),
@@ -454,7 +433,8 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
         });
       });
       const after = await afterAction(id, s);
-      const moved = start && "mode" in res && res.mode === "pointer" ? await movedSince(id, start) : null;
+      const moved =
+        start && "mode" in res && res.mode === "pointer" ? await movedSince(id, start) : null;
       return {
         ...res,
         ...(moved === false

@@ -10,8 +10,15 @@ import {
   validateOffer,
   wsUrl,
 } from "./config";
-import { CLOSE_BAD_SERVER, Connection, type ServerKey, type WsCtor, isServerKey } from "./connection";
-import { type Activity, Dispatcher, type ToolFn } from "./hnp";
+import {
+  CLOSE_BAD_SERVER,
+  Connection,
+  type ServerKey,
+  type WsCtor,
+  isServerKey,
+  sameKey,
+} from "./connection";
+import { type Activity, Dispatcher, type ToolFn } from "./dispatcher";
 import type { KV } from "./store";
 import { type PairOffer, type Status, OFFER_KEY, SETTINGS_KEY, STATUS_KEY } from "../shared/types";
 
@@ -92,8 +99,6 @@ export class BrowserNode {
     this.backoffMs = d.minBackoffMs ?? 1000;
     this.dispatcher = new Dispatcher({
       tools: d.tools,
-      registerParams: () => this.registerParams(),
-      notify: (method, params) => this.conn?.notify(method, params),
       isPaused: () => this.settingsCache.paused,
       onActivity: (a) => void this.onActivity(a),
       maxTimeoutS: 960, // browser.handoff waits up to 15 minutes for the user
@@ -156,10 +161,13 @@ export class BrowserNode {
   async init(): Promise<void> {
     await this.settings();
     const stored = await this.d.local.get<Paired>(PAIRED);
-    // A pairing from before server keys cannot prove who it talks to: it must be made again.
-    const legacy = !!stored && !isServerKey(stored.serverKey);
-    if (legacy) await this.d.local.remove(PAIRED);
-    this.paired = legacy ? null : (stored ?? null);
+    // A stored pairing without a valid server key cannot prove who it talks to: it must be made again.
+    const invalid = !!stored && !isServerKey(stored.serverKey);
+    if (invalid) await this.d.local.remove(PAIRED);
+    this.paired =
+      invalid || !stored
+        ? null
+        : { ...stored, server: normalizeOrigin(stored.server) ?? stored.server };
     const offer = await this.storedOffer();
     const last = await this.d.session.get<Status>(STATUS_KEY).catch(() => undefined);
     if (this.paired) {
@@ -176,8 +184,8 @@ export class BrowserNode {
         phase: last?.phase === "revoked" ? "revoked" : "unpaired",
         server: last?.server ?? "",
         offer,
-        error: legacy
-          ? "This browser was paired by an older version. Pair it again to keep using Vixi."
+        error: invalid
+          ? "The saved pairing is not valid. Pair this browser again to keep using Vixi."
           : (last?.error ?? null),
       });
     }
@@ -239,6 +247,11 @@ export class BrowserNode {
       !isServerKey(j.serverKey)
     )
       return this.pairFailed(server, "Vixi sent an unexpected answer.", "server");
+    if (this.paired?.server === server && !sameKey(this.paired.serverKey, j.serverKey))
+      return this.pairFailed(
+        server,
+        "The program at this address is not the one this browser is paired with (its key is different). If you reinstalled Vixi, press Disconnect and pair again.",
+      );
     // The old pairing (if any) is only dropped once the new one is in hand: a failed re-pair keeps it.
     if (this.paired) await this.forget();
     this.paired = {
@@ -474,8 +487,7 @@ export class BrowserNode {
   /** Revokes this browser on the server when it is reachable (the token stops working there too), then forgets it here. */
   async disconnect(): Promise<Status> {
     const server = this.paired?.server ?? this.status.server;
-    if (this.conn?.isOpen)
-      await this.conn.request("node.unpair", {}, 3000).catch(() => undefined);
+    if (this.conn?.isOpen) await this.conn.request("node.unpair", {}, 3000).catch(() => undefined);
     await this.forget();
     await this.settings();
     await this.setStatus({
@@ -494,6 +506,7 @@ export class BrowserNode {
     const raw = (await this.d.local.get<Partial<Settings>>(SETTINGS_KEY)) ?? {};
     await this.d.local.set(SETTINGS_KEY, { ...raw, paused });
     await this.settings();
+    if (paused) this.dispatcher.cancelRunning("the user paused Vixi in this browser");
     await this.setStatus({});
     return this.status;
   }

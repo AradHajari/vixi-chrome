@@ -1,5 +1,5 @@
 // Where browser.open / browser.navigate may go. Pure, so it is unit-tested without a browser.
-import { ToolError } from "../hnp";
+import { ToolError } from "../dispatcher";
 import { assertAllowedUrl } from "./policy";
 
 // localhost, 127.x.y.z and [::1], optionally with a port, and then end / path / query / fragment ("localhost.evil.com" is not local).
@@ -8,11 +8,11 @@ const LOCAL = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?(?:[/?#]|$)/i;
 /**
  * A URL the agent may open: http(s) only (no file:, chrome:, data:, blob:, ftp:, javascript:, view-source: ...).
  * A bare host gets https:// (http:// for localhost), also with a port ("example.com:8080/x").
- * Throws `blocked_url` for Vixi's own origins and cloud-metadata / link-local addresses.
+ * Throws `blocked_url` for the paired server's origin and cloud-metadata / link-local addresses.
  */
 export function normalizeUrl(raw: unknown): string {
   const url = normalize(raw);
-  assertAllowedUrl(url); // Vixi's own origins and metadata addresses: never (policy.ts)
+  assertAllowedUrl(url); // the paired server and metadata addresses: never (policy.ts)
   return url;
 }
 

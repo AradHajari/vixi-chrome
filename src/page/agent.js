@@ -1,67 +1,28 @@
 /*
- * Vixi page agent. PLAIN JS, no imports, no build step.
+ * Vixi page agent: reads and acts on the page from inside it. Plain JS, no imports, no build step.
  *
- * Injected with chrome.scripting.executeScript({files:["page/agent.js"]}) into the extension's ISOLATED world, then
- * called with executeScript({func}) in the same world.
+ * Injected with chrome.scripting.executeScript({files: ["page/agent.js"]}) into every frame's ISOLATED world, then called
+ * with executeScript({func}) in the same world. Installing is idempotent: running the file again keeps the existing agent
+ * (and its refs) unless VERSION differs. Bump VERSION, and AGENT_VERSION in background/tools/page.ts, with any change here.
  *
- * Installing is idempotent: running the file again keeps the existing agent (and its refs) unless the
- * version differs. The file's completion value is the version string.
+ * Calling convention: every function in `agent` (end of file) takes ONE argument, a JSON string or a plain object, and
+ * returns a JSON STRING (frames() returns a Promise of one). Failures never throw; they return
+ * {"error": {"code", "message"}} with the codes of docs/PROTOCOL.md.
  *
- * API: every entry point takes ONE argument, a JSON string (or a plain object), and returns a JSON STRING
- * synchronously, except `wait`, which returns a Promise of a JSON string. Failures never throw; they
- * return `{"error":{"code","message"}}` with the codes of docs/PROTOCOL.md (`no_element`, `invalid`, `timeout`).
+ * Elements are addressed by {ref} (from a snapshot; stable for the life of the page), {selector} or viewport {x, y}.
+ * Trusted input comes from the debugger; the synthetic click / type / press / hover / drag here are the fallback for a tab
+ * whose debugger another program holds.
  *
- *   window.__vixiAgent.version                      -> "6"
- *   info()                                            -> {url, title, ready_state}
- *   snapshot({max_chars=20000})                       -> {url, title, snapshot, truncated}
- *       Indented outline: landmarks, headings, links (-> href), buttons, inputs (type/name/value/placeholder,
- *       password values masked as ••••), selects with options, checkbox/radio state, iframes (noted, not
- *       expanded), images with alt, condensed visible text. Each actionable line carries `[ref=eN]`; a ref
- *       stays the same for the same element for the life of the page. Open shadow roots are included;
- *       hidden / aria-hidden subtrees are skipped.
- *   text({max_chars=40000})                           -> {url, title, text, truncated}
- *   resolve({ref|selector, scroll=true})              -> {x, y, width, height, tag, in_viewport, covered, name, secret}
- *       Element center in viewport CSS px (after scrolling it into view) for trusted (CDP) clicks.
- *   focus({ref|selector, clear=false})                -> {focused:true, tag, editable}
- *       Focuses the element (default: the focused element); `clear` empties it; caret goes to the end.
- *   click({ref|selector | x,y, button="left", double=false})  -> {clicked:true, tag}   (synthetic events)
- *   type({ref|selector, text, clear=true, submit=false})      -> {typed:true}         (synthetic input)
- *   press({key})                                      -> {pressed:true}               (synthetic keys, e.g. "Enter", "Meta+a")
- *   select({ref|selector, value|label})               -> {selected:<value>}
- *   scroll({direction:"down"|"up"|"top"|"bottom" | dy, ref})  -> {scroll_y, scroll_height}
- *   check({text|selector})                            -> {found:bool}
- *   wait({text|selector|ms, timeout_ms=10000})        -> Promise -> {found:bool, waited_ms}
- *       (Safari / synchronous callers: poll `check` instead.)
- *
- * Version 2 adds (all the same calling convention):
- *   snapshot / text accept {ref|selector} to read one section; text accepts {offset}; snapshot lists scrollable
- *       regions (`- scrollable ... [ref=eN]`) and gives every iframe a ref.
- *   dom({ref|selector, mode, max_chars, offset, properties, limit})  -> outer_html | inner_html | inner_text |
- *       attributes | computed_style | box | path | selection | source of an element (password / hidden values masked).
- *   hover({ref|selector|x,y, synthetic}) / hover_info({ref|selector}) -> pointer-over events + title / tooltip text.
- *   scroll({ref|selector, direction|dy|dx|to}) scrolls THAT container and returns its position (scroll_x/y, sizes, at_end).
- *   find({text, case_sensitive, limit, select}) -> matches with context, ref, rect (optionally selects the first).
- *   storage({kind: local|session|cookies, keys, limit})  -> entries (secret-looking values hidden; cookie names only).
- *   drag({from:{ref|selector|x,y}, to:{...}|dx,dy, steps}), put_file({id,...}) + upload({ref|selector, files|file_ids}).
- *   frames() -> Promise -> {key, url, children:[{key, ref, x, y, width, height, src, name}]}: the handshake the
- *       Chrome extension uses to give iframe contents refs (`f<frameId>:e12`). Only runs when asked.
- *   busy({ms}) marks the next ms as "the agent is driving"; activity({reset}) reports trusted user input outside
- *       those windows (so a tool result can say "the user changed the page; re-read it").
- *
- * Version 4 adds:
- *   snapshot({filter:"interactive", depth})  only lines with a ref / nothing nested deeper than depth.
- *   text({main:true})                         the article / main block (+ the page's h1) instead of the whole page.
- *   click({clicks:1|2|3, modifiers:["shift","ctrl","alt","cmd"]}), press({key:"Meta+a Backspace", repeat:n}).
- *   scroll({x, y, direction, amount})         the pane under a viewport point; amount = wheel ticks of 100 px.
- *       wheel_events:true (Safari) dispatches a WheelEvent first; a page that preventDefaults it is not scrolled (wheel_handled).
- *   find({query:"search box"})                elements ranked by name / role / placeholder / id / href (no model): refs.
- *   form_input({ref|selector, value})         select (value / label, a list for multi-select), checkbox / radio / switch
- *       (true / false, or a radio group's value), text, number, date ..., range, color, contenteditable.
- *   upload({x, y, files})                     a drop target by coordinates.
+ *   snapshot, text, dom, find      read the page: an outline with [ref=eN] handles, readable text, one element, a search
+ *   resolve, focus, at             where an element is, what covers it, what is under a point
+ *   click, type, press, hover, select, scroll, drag, form_input, put_file + upload      act
+ *   check                          is this text or selector on the page
+ *   frames                         the handshake that gives iframe contents refs (background/tools/frames.ts)
+ *   busy, activity                 tell the user's own input from the agent's, to report "the user changed the page"
  */
 (function () {
   "use strict";
-  var VERSION = "12";
+  var VERSION = "13";
   var root = typeof window !== "undefined" ? window : globalThis;
   if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
@@ -552,7 +513,12 @@
       if (!ps || ps.cursor !== "pointer") return { role: "clickable", kind: "action", soft: true };
     }
     // Tool palettes (paint apps, editors) are rows of titled boxes with no role and a default cursor.
-    if (el.hasAttribute("title") && el.getAttribute("class") && el.childElementCount <= 3 && likeSiblings(el) >= 2)
+    if (
+      el.hasAttribute("title") &&
+      el.getAttribute("class") &&
+      el.childElementCount <= 3 &&
+      likeSiblings(el) >= 2
+    )
       return { role: "clickable", kind: "action", soft: true };
     return null;
   }
@@ -562,7 +528,12 @@
     var p = el.parentElement;
     if (!p || p.childElementCount > 200) return 0;
     for (var c = p.firstElementChild; c && n < 2; c = c.nextElementSibling)
-      if (c !== el && c.getAttribute("class") === el.getAttribute("class") && c.hasAttribute("title")) n++;
+      if (
+        c !== el &&
+        c.getAttribute("class") === el.getAttribute("class") &&
+        c.hasAttribute("title")
+      )
+        n++;
     return n;
   }
 
@@ -647,8 +618,8 @@
     this.textDepth = 0;
     this.cap = null; // absolute length limit while inside a scrollable region (a long list must not eat the whole outline)
     this.cut = false;
-    this.interactive = false; // v4: only lines that carry a [ref=...]
-    this.maxDepth = null; // v4: nothing nested deeper than this
+    this.interactive = false; // only lines that carry a [ref=...]
+    this.maxDepth = null; // nothing nested deeper than this
   }
   Snap.prototype.push = function (depth, s) {
     if (this.full) return;
@@ -970,7 +941,8 @@
   /** Whether to read iframes too: the light DOM answers without scanning every node for shadow roots. */
   function frameCount() {
     var n =
-      document.getElementsByTagName("iframe").length + document.getElementsByTagName("frame").length;
+      document.getElementsByTagName("iframe").length +
+      document.getElementsByTagName("frame").length;
     return n || deepAll("iframe,frame").length;
   }
 
@@ -1050,17 +1022,16 @@
       } else t = pageText();
     } else t = pageText();
     var total = t.length;
-    if (off) t = t.slice(off);
-    var truncated = t.length > max;
+    var p = pageOf(t, off, max);
     var r = {
       url: location.href,
       title: document.title,
-      text: truncated ? t.slice(0, max) : t,
-      truncated: truncated,
+      text: p.part,
+      truncated: p.truncated,
       total_chars: total,
       iframes: frameCount(),
     };
-    if (truncated) r.next_offset = off + max;
+    if (p.truncated) r.next_offset = p.next;
     if (a.main) r.main = mainTag || "page";
     return r;
   }
@@ -1190,7 +1161,8 @@
     var ac = (el.getAttribute("autocomplete") || "").toLowerCase();
     if (ty === "password" || /current-password|new-password/.test(ac)) return "password";
     var nm = (el.getAttribute("name") || "") + " " + (el.getAttribute("id") || "");
-    if (ty === "hidden" || /(^|\s)cc-|one-time-code/.test(ac) || SECRET_KEY.test(nm)) return "hidden";
+    if (ty === "hidden" || /(^|\s)cc-|one-time-code/.test(ac) || SECRET_KEY.test(nm))
+      return "hidden";
     // React, Stripe and 2FA fields often have only a label, an aria-label or a placeholder.
     if (SECRET_LABEL.test(controlLabel(el) + " " + (el.getAttribute("placeholder") || "")))
       return "hidden";
@@ -1327,7 +1299,7 @@
     }
   }
 
-  /** {shiftKey, ctrlKey, altKey, metaKey} from ["shift", "ctrl", "alt", "cmd" ...] (v4). */
+  /** {shiftKey, ctrlKey, altKey, metaKey} from ["shift", "ctrl", "alt", "cmd" ...]. */
   function modInit(list) {
     var m = {};
     if (!Array.isArray(list)) return m;
@@ -1369,7 +1341,6 @@
       mods || {},
     );
     var times = clicks >= 1 ? Math.min(3, Math.floor(clicks)) : double ? 2 : 1;
-    double = times === 2;
     for (var i = 1; i <= times; i++) {
       base.detail = i;
       fire(
@@ -1544,7 +1515,7 @@
     return list;
   }
 
-  /** "Enter", "Meta+a", several keys separated by spaces ("Meta+a Backspace"), `repeat` times (v4). */
+  /** "Enter", "Meta+a", several keys separated by spaces ("Meta+a Backspace"), `repeat` times. */
   function press(a) {
     var spec = String(a.key || "");
     if (!spec) throw new Fail("invalid", "key is required");
@@ -1677,7 +1648,7 @@
     return best;
   }
 
-  // ------------------------------------------------------------------ v2 helpers
+  // ------------------------------------------------------------------ more helpers
   /** All elements matching `selector` in the document and in open shadow roots (document order, shadow content last). */
   function deepAll(selector) {
     var found = [];
@@ -1797,13 +1768,51 @@
   }
 
   var SECRET_KEY =
-    /pass(word|wd|code)?|secret|token|auth|session|jwt|credential|api[-_]?key|private|otp|cvv|cvc|card|ssn|bearer|csrf|xsrf|signature|cookie/i;
+    /pass(word|wd|code)?|secret|token|auth|session|jwt|credential|api[-_]?key|private|otp|cvv|cvc|card|ssn|bearer|csrf|xsrf|signature|cookie|pwd|(?:^|[\s_-])pin(?:$|[\s_-])/i;
   /** SECRET_KEY for visible prose (labels, placeholders): whole words, so "Author" or "Passport" stay readable. */
   var SECRET_LABEL =
-    /\b(password|passcode|cvv|cvc|security code|card number|credit card|one[- ]time|verification code|2fa|otp|(api|access|auth|secret|private)[ _-]?(key|token)|ssn|social security)\b/i;
+    /\b(password|passcode|cvv|cvc|security code|card number|credit card|one[- ]time|verification code|2fa|otp|pin|(api|access|auth|secret|private)[ _-]?(key|token)|ssn|social security)\b/i;
   // Attributes such as data-token="…" or data-api-key="…", as serialised (always double-quoted).
   var SECRET_ATTR =
     /(\s[\w:.-]*(?:secret|token|passw(?:or)?d|session|jwt|credential|api[-_]?key|csrf|xsrf|signature)[\w:.-]*=")[^"]*"/gi;
+
+  // Secrets in inline scripts: "accessToken":"…", accessToken: '…' (the same names as shared/redact.ts SECRET_JSON).
+  var SECRET_JSON =
+    /((\\{0,4}["']|&quot;|(?<![\w$-]))(?:[\w-]{0,64}(?:token|secret|password|passwd|authorization|(?:api|access|private|client|encryption|signing|auth)[_-]?key|session|jwt|credential|signature|cvv|cvc)[\w-]{0,64}|otp|ssn|pwd|pin)\2\s{0,20}:\s{0,20})(\\{0,4}["']|&quot;)(?:(?!\3)[^\n]){3,8192}\3/gi;
+  /** A bare number is secret only under a name that ends in one: "otp": 123456, not "max_tokens": 4096. */
+  var SECRET_NUMBER =
+    /((\\{0,4}["']|&quot;|(?<![\w$-]))(?:[\w-]{0,64}(?:token|secret|password|passwd|cvv|cvc|otp|pin)|ssn|pwd)\2\s{0,20}:\s{0,20})\d{3,}/gi;
+
+  // Text without spaces (Chinese, Japanese) breaks anywhere: a parameter name and its value are ASCII.
+  var BREAK = /[\s"'`<>]|[^\x00-\x7f]/;
+  /**
+   * `s` from `off`, at most `max` characters, cut only between words. A cut inside `?code=SECRET` would drop the name that
+   * marks the value as secret, so a start inside a word skips to the next one, and next_offset is always between two.
+   */
+  function pageOf(s, off, max) {
+    var from = off;
+    if (from > 0 && from < s.length && !BREAK.test(s[from - 1]))
+      while (from < s.length && !BREAK.test(s[from])) from++;
+    var to = Math.min(s.length, from + max);
+    if (to < s.length) {
+      var back = to;
+      while (back > from && !BREAK.test(s[back - 1])) back--;
+      if (back > from) to = back;
+    }
+    var r = { part: s.slice(from, to), truncated: to < s.length };
+    if (r.truncated) r.next = to;
+    return r;
+  }
+
+  /** <meta name="csrf-token" content="…"> and the like (name or property). */
+  function secretMeta(el) {
+    return (
+      tagOf(el) === "meta" &&
+      /csrf|xsrf|token|secret|api[-_]?key/i.test(
+        (el.getAttribute("name") || "") + " " + (el.getAttribute("property") || ""),
+      )
+    );
+  }
 
   /** Serialises an element for the model with secret-bearing values hidden. */
   function safeHtml(el, inner) {
@@ -1817,112 +1826,23 @@
       if (!n.getAttribute) continue;
       var t = tagOf(n);
       if (t === "meta") {
-        // <meta name="csrf-token" content="…">
-        var mn = n.getAttribute("name") || "";
-        if (/csrf|xsrf|token|secret|api[-_]?key/i.test(mn) && n.hasAttribute("content"))
-          n.setAttribute("content", "[hidden]");
+        if (secretMeta(n) && n.hasAttribute("content")) n.setAttribute("content", "[hidden]");
       } else if (secretKind(src)) {
         if (n.hasAttribute("value")) n.setAttribute("value", "[hidden]");
         if (t === "textarea") n.textContent = "[hidden]";
       }
     }
-    return (inner ? clone.innerHTML : clone.outerHTML).replace(SECRET_ATTR, '$1[hidden]"');
+    return (inner ? clone.innerHTML : clone.outerHTML)
+      .replace(SECRET_ATTR, '$1[hidden]"')
+      .replace(SECRET_JSON, "$1$3[hidden]$3")
+      .replace(SECRET_NUMBER, "$1[hidden]");
   }
 
-  // ------------------------------------------------------------------ v2: dom
-  var DEFAULT_STYLE_PROPS = [
-    "display",
-    "position",
-    "visibility",
-    "opacity",
-    "z-index",
-    "overflow",
-    "overflow-x",
-    "overflow-y",
-    "width",
-    "height",
-    "min-width",
-    "min-height",
-    "max-width",
-    "max-height",
-    "margin",
-    "padding",
-    "border",
-    "box-sizing",
-    "top",
-    "left",
-    "right",
-    "bottom",
-    "flex",
-    "flex-direction",
-    "justify-content",
-    "align-items",
-    "gap",
-    "grid-template-columns",
-    "color",
-    "background-color",
-    "background-image",
-    "font-family",
-    "font-size",
-    "font-weight",
-    "line-height",
-    "text-align",
-    "text-decoration",
-    "text-transform",
-    "cursor",
-    "pointer-events",
-    "transform",
-    "transition",
-    "animation",
-    "content",
-  ];
-
-  function pageSource(a) {
-    var max = Number(a.max_chars) > 0 ? Math.min(Math.floor(Number(a.max_chars)), 200000) : 30000;
-    var off = Number(a.offset) > 0 ? Math.floor(Number(a.offset)) : 0;
-    var html = safeHtml(document.documentElement, false);
-    var dt = document.doctype ? "<!DOCTYPE " + document.doctype.name + ">\n" : "";
-    html = dt + html;
-    var total = html.length;
-    var part = html.slice(off, off + max);
-    var r = {
-      url: location.href,
-      title: document.title,
-      mode: "source",
-      html: part,
-      total_chars: total,
-      truncated: off + max < total,
-    };
-    if (r.truncated) r.next_offset = off + max;
-    return r;
-  }
-
+  // ------------------------------------------------------------------ dom
   function dom(a) {
     var mode = String(a.mode || "outer_html");
-    if (mode === "source") return pageSource(a);
     var max = Number(a.max_chars) > 0 ? Math.min(Math.floor(Number(a.max_chars)), 200000) : 20000;
     var off = Number(a.offset) > 0 ? Math.floor(Number(a.offset)) : 0;
-    if (mode === "selection") {
-      var sel = (root.getSelection && root.getSelection()) || null;
-      var st0 = sel ? String(sel.toString()) : "";
-      var ae = deepActive();
-      if (
-        !st0 &&
-        ae &&
-        typeof ae.selectionStart === "number" &&
-        ae.selectionEnd > ae.selectionStart &&
-        ae.type !== "password"
-      ) {
-        st0 = String(ae.value).slice(ae.selectionStart, ae.selectionEnd);
-      }
-      return {
-        url: location.href,
-        mode: mode,
-        text: st0.slice(0, max),
-        length: st0.length,
-        truncated: st0.length > max,
-      };
-    }
     var multi = !!a.selector && !(a.ref != null && a.ref !== "");
     var el = target(a, false);
     var matches = 1;
@@ -1946,25 +1866,19 @@
     if (mode === "outer_html" || mode === "inner_html") {
       var html = safeHtml(el, mode === "inner_html");
       var total = html.length;
-      out = { html: html.slice(off, off + max), total_chars: total, truncated: off + max < total };
-      if (out.truncated) out.next_offset = off + max;
+      var hp = pageOf(html, off, max);
+      out = { html: hp.part, total_chars: total, truncated: hp.truncated };
+      if (hp.truncated) out.next_offset = hp.next;
       if (el.shadowRoot)
         out.shadow_root =
           "open (" +
           el.shadowRoot.childElementCount +
           " children; query inside it with a selector)";
-    } else if (mode === "inner_text" || mode === "text_content") {
-      var tx = secretKind(el)
-        ? "[hidden]"
-        : mode === "inner_text"
-          ? elementText(el)
-          : String(el.textContent || "");
-      out = {
-        text: tx.slice(off, off + max),
-        total_chars: tx.length,
-        truncated: off + max < tx.length,
-      };
-      if (out.truncated) out.next_offset = off + max;
+    } else if (mode === "inner_text") {
+      var tx = secretKind(el) ? "[hidden]" : elementText(el);
+      var tp = pageOf(tx, off, max);
+      out = { text: tp.part, total_chars: tx.length, truncated: tp.truncated };
+      if (tp.truncated) out.next_offset = tp.next;
     } else if (mode === "attributes") {
       var attrs = {};
       // A card number, one-time code or token field is as secret as a password (secretKind), in any mode.
@@ -1972,9 +1886,11 @@
       for (var i = 0; i < el.attributes.length; i++) {
         var at = el.attributes[i];
         var secret =
+          (at.name === "content" && secretMeta(el)) ||
           (at.name === "value" &&
             (secretField ||
-              (tagOf(el) === "input" && /^(password|hidden)$/i.test(el.getAttribute("type") || "")))) ||
+              (tagOf(el) === "input" &&
+                /^(password|hidden)$/i.test(el.getAttribute("type") || "")))) ||
           (SECRET_KEY.test(at.name) && at.name !== "aria-label");
         attrs[at.name] = secret ? "[hidden]" : String(at.value).slice(0, 500);
       }
@@ -2000,19 +1916,11 @@
       if (el.dataset) {
         props.dataset = {};
         for (var dk in el.dataset)
-          props.dataset[dk] = SECRET_KEY.test(dk) ? "[hidden]" : String(el.dataset[dk]).slice(0, 500);
+          props.dataset[dk] = SECRET_KEY.test(dk)
+            ? "[hidden]"
+            : String(el.dataset[dk]).slice(0, 500);
       }
       out = { attributes: attrs, properties: props };
-    } else if (mode === "computed_style") {
-      var want =
-        Array.isArray(a.properties) && a.properties.length
-          ? a.properties.map(String).slice(0, 80)
-          : DEFAULT_STYLE_PROPS;
-      var styles = {};
-      want.forEach(function (pn) {
-        if (cs) styles[pn] = cs.getPropertyValue(pn);
-      });
-      out = { styles: styles };
     } else if (mode === "box") {
       var r = el.getBoundingClientRect();
       var vw = root.innerWidth || document.documentElement.clientWidth;
@@ -2058,25 +1966,16 @@
         padding: cs ? cs.padding : "",
         border: cs ? cs.border : "",
       };
-    } else if (mode === "path") {
-      var chain = [];
-      var n = el;
-      var g = 0;
-      while (n && n.nodeType === 1 && g++ < 30) {
-        chain.unshift(describeEl(n));
-        n = n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
-      }
-      out = { path: chain };
     } else {
       throw new Fail(
         "invalid",
-        "mode must be outer_html, inner_html, inner_text, text_content, attributes, computed_style, box, path, selection or source",
+        "mode must be outer_html, inner_html, inner_text, attributes or box",
       );
     }
     return Object.assign(base, out);
   }
 
-  // ------------------------------------------------------------------ v2: hover
+  // ------------------------------------------------------------------ hover
   var lastHover = null; // the element the last synthetic hover ended on: leaving it is part of the next hover
   function ancestry(el) {
     var chain = [];
@@ -2179,7 +2078,9 @@
   function at(a) {
     var el = deepElementFromPoint(Number(a.x), Number(a.y));
     if (!el) return { hit: "" };
-    return a.ref ? { hit: describeEl(el), ref: refOf(el), tag: tagOf(el) } : { hit: describeEl(el) };
+    return a.ref
+      ? { hit: describeEl(el), ref: refOf(el), tag: tagOf(el) }
+      : { hit: describeEl(el) };
   }
 
   function hover_info(a) {
@@ -2189,7 +2090,7 @@
     return r;
   }
 
-  // ------------------------------------------------------------------ v2: scroll
+  // ------------------------------------------------------------------ scroll
   function windowScroll() {
     var se = document.scrollingElement || document.documentElement;
     return {
@@ -2202,7 +2103,7 @@
     };
   }
 
-  function scrollResult(box, el) {
+  function scrollResult(box) {
     var x;
     var y;
     var w;
@@ -2259,7 +2160,7 @@
 
   function scroll(a) {
     var el = (a.ref != null && a.ref !== "") || a.selector ? target(a, false) : null;
-    // v4: at a viewport point (the pane under the pointer scrolls, like a wheel there) and by an amount of wheel ticks (100 px each).
+    // At a viewport point (the pane under the pointer scrolls, like a wheel there) and by an amount of wheel ticks (100 px each).
     var fromPoint = false;
     if (!el && typeof a.x === "number" && typeof a.y === "number") {
       var at = deepElementFromPoint(a.x, a.y);
@@ -2287,10 +2188,9 @@
       } catch (e) {
         el.scrollIntoView();
       }
-      return scrollResult(scrollableAncestor(el), el);
+      return scrollResult(scrollableAncestor(el));
     }
     var box = el ? (scrollBox(el) ? el : scrollableAncestor(el)) : null;
-    if (el && !box) box = null; // the page itself scrolls
     if (!el) box = scrollTarget();
     var vh = box ? box.clientHeight : root.innerHeight || document.documentElement.clientHeight;
     var vw = box ? box.clientWidth : root.innerWidth || document.documentElement.clientWidth;
@@ -2313,43 +2213,7 @@
     else if (d === "right") toX = cur.x + vw * 0.85;
     else if (d != null)
       throw new Fail("invalid", "direction must be down, up, top, bottom, left or right");
-    // Safari (a.wheel_events): the page gets the real wheel first, like a browser does; a page that handles the wheel itself (maps,
-    // virtual lists, carousels) calls preventDefault and then the pane is NOT scrolled natively.
-    var wheelSent = false;
-    var wheelHandled = false;
-    if (
-      a.wheel_events &&
-      d !== "top" &&
-      d !== "start" &&
-      d !== "bottom" &&
-      d !== "end" &&
-      (toY !== cur.y || toX !== cur.x)
-    ) {
-      var wx = typeof a.x === "number" ? a.x : (root.innerWidth || 800) / 2;
-      var wy = typeof a.y === "number" ? a.y : (root.innerHeight || 600) / 2;
-      var wt =
-        box && !fromPoint ? box : deepElementFromPoint(wx, wy) || box || document.documentElement;
-      try {
-        var wev = new WheelEvent("wheel", {
-          deltaX: toX - cur.x,
-          deltaY: toY - cur.y,
-          deltaMode: 0,
-          clientX: wx,
-          clientY: wy,
-          view: root,
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-        });
-        wheelHandled = wt.dispatchEvent(wev) === false;
-        wheelSent = true;
-      } catch (e3) {
-        /* no WheelEvent constructor: scroll natively */
-      }
-    }
-    if (wheelHandled) {
-      // nothing native: the page's own wheel handler did the work (its scroll listeners already ran)
-    } else if (box) {
+    if (box) {
       box.scrollTop = toY;
       box.scrollLeft = toX;
     } else {
@@ -2359,16 +2223,12 @@
         root.scrollTo(toX, toY);
       }
     }
-    var res = scrollResult(box, el);
+    var res = scrollResult(box);
     res.moved = Math.round(cur.x) !== res.scroll_x || Math.round(cur.y) !== res.scroll_y;
-    if (wheelSent) {
-      res.wheel_event = true;
-      if (wheelHandled) res.wheel_handled = true; // the page took the wheel (preventDefault): look at the page, not at scroll_y
-    }
     return res;
   }
 
-  // ------------------------------------------------------------------ v2: find / select text
+  // ------------------------------------------------------------------ find / select text
   function find(a) {
     if (a.query != null && String(a.query).trim() && (a.text == null || a.text === ""))
       return findByQuery(a);
@@ -2477,13 +2337,22 @@
           text: clip(squash(el.textContent), 120),
           tag: tagOf(el),
           ref: refOf(el),
-          in_viewport: rb.bottom > 0 && rb.right > 0 && rb.top < (root.innerHeight || 0) && rb.left < (root.innerWidth || 0),
-          rect: { x: Math.round(rb.left), y: Math.round(rb.top), width: Math.round(rb.width), height: Math.round(rb.height) },
+          in_viewport:
+            rb.bottom > 0 &&
+            rb.right > 0 &&
+            rb.top < (root.innerHeight || 0) &&
+            rb.left < (root.innerWidth || 0),
+          rect: {
+            x: Math.round(rb.left),
+            y: Math.round(rb.top),
+            width: Math.round(rb.width),
+            height: Math.round(rb.height),
+          },
         });
       }
       // What can be clicked now first: visible, then on screen.
       matches.sort(function (x, y) {
-        return (shows(y) - shows(x)) || (y.in_viewport - x.in_viewport);
+        return shows(y) - shows(x) || y.in_viewport - x.in_viewport;
       });
       matches.length = Math.min(matches.length, limit);
       res.count = total;
@@ -2498,7 +2367,7 @@
     return res;
   }
 
-  // ------------------------------------------------------------------ v4: find an element by description (no LLM: a ranking)
+  // ------------------------------------------------------------------ find an element by description (no LLM: a ranking)
   var FIND_STOP = {
     the: 1,
     a: 1,
@@ -2707,7 +2576,7 @@
     return res;
   }
 
-  // ------------------------------------------------------------------ v4: form_input (set a control's value by ref)
+  // ------------------------------------------------------------------ form_input (set a control's value by ref)
   function truthy(v) {
     if (typeof v === "boolean") return v;
     if (typeof v === "number") return v !== 0;
@@ -2919,45 +2788,7 @@
     );
   }
 
-  // ------------------------------------------------------------------ v2: storage
-  function storage(a) {
-    var kind = String(a.kind || "local");
-    var limit = Number(a.limit) > 0 ? Math.min(Math.floor(Number(a.limit)), 300) : 100;
-    var keys = Array.isArray(a.keys) ? a.keys.map(String) : null;
-    if (kind === "cookies") {
-      var names = [];
-      String(document.cookie || "")
-        .split(";")
-        .forEach(function (p) {
-          var nm = p.split("=")[0].trim();
-          if (nm) names.push({ name: nm, value_length: p.length - p.indexOf("=") - 1 });
-        });
-      return {
-        kind: kind,
-        count: names.length,
-        entries: names.slice(0, limit),
-        note: "names only (values are never read); HttpOnly cookies are invisible to pages",
-      };
-    }
-    var st;
-    try {
-      st = kind === "session" ? root.sessionStorage : root.localStorage;
-    } catch (e) {
-      throw new Fail("not_allowed", "this page does not allow reading " + kind + " storage");
-    }
-    var entries = [];
-    var n = st.length;
-    for (var i = 0; i < n && entries.length < limit; i++) {
-      var k = st.key(i);
-      if (keys && keys.indexOf(k) < 0) continue;
-      var v = String(st.getItem(k) == null ? "" : st.getItem(k));
-      var hidden = SECRET_KEY.test(k) || /^eyJ[A-Za-z0-9_-]{8,}\./.test(v);
-      entries.push({ key: k, value: hidden ? "[hidden]" : clip(v, 300), length: v.length });
-    }
-    return { kind: kind, count: n, shown: entries.length, entries: entries };
-  }
-
-  // ------------------------------------------------------------------ v2: drag, upload
+  // ------------------------------------------------------------------ drag, upload
   function pointOf(spec) {
     if (spec && (spec.ref != null || spec.selector)) {
       var el = target(spec, false);
@@ -3133,13 +2964,7 @@
         var u = uploads[f.id];
         files.push(new File(u.parts, f.name || u.name, { type: f.mime || u.mime }));
         delete uploads[f.id];
-      } else if (f && f.data_b64 != null) {
-        files.push(
-          new File([b64ToBytes(f.data_b64)], String(f.name || "file"), {
-            type: String(f.mime || "application/octet-stream"),
-          }),
-        );
-      } else throw new Fail("invalid", "each file needs data_b64 or an uploaded id");
+      } else throw new Fail("invalid", "each file needs an uploaded id");
     });
     if (!files.length) throw new Fail("invalid", "no files");
     return files;
@@ -3170,7 +2995,7 @@
   function uploadFiles(a) {
     var el;
     if (a.ref == null && !a.selector && typeof a.x === "number" && typeof a.y === "number") {
-      el = deepElementFromPoint(a.x, a.y); // v4: a drop target by coordinates
+      el = deepElementFromPoint(a.x, a.y); // a drop target by coordinates
       if (!el) throw new Fail("no_element", "nothing at " + a.x + "," + a.y);
     } else el = target(a, false);
     var files = makeFiles(a);
@@ -3217,7 +3042,7 @@
     };
   }
 
-  // ------------------------------------------------------------------ v2: frames
+  // ------------------------------------------------------------------ frames
   var FRAME_KEY = "k" + Math.random().toString(36).slice(2, 10);
   var pongWait = null;
 
@@ -3306,7 +3131,7 @@
     });
   }
 
-  // ------------------------------------------------------------------ v2: the user's own input (shared control)
+  // ------------------------------------------------------------------ the user's own input (shared control)
   var act = { n: 0, kinds: {}, ts: 0, target: "", busyUntil: 0 };
   var ACT_EVENTS = ["pointerdown", "keydown", "input", "wheel", "dragstart", "drop"];
   function onUser(e) {
@@ -3374,56 +3199,8 @@
     return { found: found(a) };
   }
 
-  function wait(raw) {
-    var a = parseArgs(raw);
-    var started = Date.now();
-    var timeout = Number(a.timeout_ms) > 0 ? Number(a.timeout_ms) : 10000;
-    return new Promise(function (resolveP) {
-      if (a.text == null && !a.selector) {
-        var ms = Math.max(0, Math.min(Number(a.ms) || 0, 60000));
-        setTimeout(function () {
-          resolveP(out({ found: true, waited_ms: Date.now() - started }));
-        }, ms);
-        return;
-      }
-      var tick = function () {
-        var ok;
-        try {
-          ok = found(a);
-        } catch (e) {
-          resolveP(out({ error: { code: e.code || "invalid", message: e.message || String(e) } }));
-          return;
-        }
-        var waited = Date.now() - started;
-        if (ok || waited >= timeout) {
-          resolveP(out({ found: ok, waited_ms: waited }));
-          return;
-        }
-        setTimeout(tick, 100);
-      };
-      tick();
-    });
-  }
-
-  function info() {
-    var ws = windowScroll();
-    var f = deepActive();
-    return {
-      url: location.href,
-      title: document.title,
-      ready_state: document.readyState,
-      scroll_y: ws.y,
-      scroll_height: ws.h,
-      viewport: { width: ws.cw, height: ws.ch },
-      focused: f && f !== document.body && f !== document.documentElement ? describeEl(f) : "",
-      frame_key: FRAME_KEY,
-      top: root === root.top,
-    };
-  }
-
   var agent = {
     version: VERSION,
-    info: api(info),
     snapshot: api(snapshot),
     text: api(text),
     resolve: api(resolve),
@@ -3434,14 +3211,12 @@
     select: api(select),
     scroll: api(scroll),
     check: api(check),
-    wait: wait,
     dom: api(dom),
     hover: api(hover),
     hover_info: api(hover_info),
     at: api(at),
     find: api(find),
     form_input: api(form_input),
-    storage: api(storage),
     drag: api(drag),
     put_file: api(put_file),
     upload: api(upload),

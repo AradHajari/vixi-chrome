@@ -1,7 +1,7 @@
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { defaultDeviceName, detectBrowser, normalizeOrigin, wsUrl } from "../src/background/config";
-import { ToolError } from "../src/background/hnp";
+import { ToolError } from "../src/background/dispatcher";
 import { jpegSize } from "../src/background/tools/jpeg";
 import { MOD, parseKey } from "../src/background/tools/keymap";
 import { isRestrictedUrl } from "../src/background/tools/tabs";
@@ -18,11 +18,10 @@ describe("restricted URLs", () => {
     "devtools://devtools/x",
     "file:///Users/me/.ssh/config",
   ])("%s is restricted", (u) => expect(isRestrictedUrl(u)).toBe(true));
-  it.each([
-    "https://example.com",
-    "http://localhost:3000/a",
-    "https://google.com/webstorefront",
-  ])("%s is allowed", (u) => expect(isRestrictedUrl(u)).toBe(false));
+  it.each(["https://example.com", "http://localhost:3000/a", "https://google.com/webstorefront"])(
+    "%s is allowed",
+    (u) => expect(isRestrictedUrl(u)).toBe(false),
+  );
 });
 
 describe("key specs", () => {
@@ -64,7 +63,7 @@ describe("config", () => {
     expect(normalizeOrigin("vixi.example.com/x")).toBe("https://vixi.example.com");
     expect(normalizeOrigin("ftp://x")).toBeNull();
     expect(wsUrl("https://vixi.example.com")).toBe("wss://vixi.example.com/ws/browser-extension");
-    expect(wsUrl("http://localhost:3773")).toBe("ws://localhost:3773/ws/browser-extension");
+    expect(wsUrl("http://localhost:19990")).toBe("ws://localhost:19990/ws/browser-extension");
   });
 
   it("names the device after browser and OS", () => {

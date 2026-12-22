@@ -3,13 +3,47 @@
   <head>
     <title>Objects</title>
     <style>
-      body { margin: 0; font: 14px sans-serif; }
-      #box { position: absolute; left: 100px; top: 100px; width: 120px; height: 80px; background: #4a90e2; }
-      #box.selected { outline: 3px solid #1a5fb4; }
-      #pad { position: absolute; left: 400px; top: 100px; width: 200px; height: 150px; background: #eee; }
-      #status { position: absolute; width: 0; height: 0; overflow: hidden; }
-      [role="menu"] { position: absolute; left: 100px; top: 300px; }
-      iframe { position: absolute; left: 400px; top: 300px; width: 300px; height: 100px; }
+      body {
+        margin: 0;
+        font: 14px sans-serif;
+      }
+      #box {
+        position: absolute;
+        left: 100px;
+        top: 100px;
+        width: 120px;
+        height: 80px;
+        background: #4a90e2;
+      }
+      #box.selected {
+        outline: 3px solid #1a5fb4;
+      }
+      #pad {
+        position: absolute;
+        left: 400px;
+        top: 100px;
+        width: 200px;
+        height: 150px;
+        background: #eee;
+      }
+      #status {
+        position: absolute;
+        width: 0;
+        height: 0;
+        overflow: hidden;
+      }
+      [role="menu"] {
+        position: absolute;
+        left: 100px;
+        top: 300px;
+      }
+      iframe {
+        position: absolute;
+        left: 400px;
+        top: 300px;
+        width: 300px;
+        height: 100px;
+      }
     </style>
   </head>
   <body>
@@ -17,7 +51,10 @@
     <div id="box"></div>
     <div id="pad"></div>
     <div id="status"><span>Count Numbers</span></div>
-    <div role="menu"><div role="menuitem">N<u>u</u>mber</div><div role="menuitem">Text</div></div>
+    <div role="menu">
+      <div role="menuitem">N<u>u</u>mber</div>
+      <div role="menuitem">Text</div>
+    </div>
     <iframe title="Panel" srcdoc="<button>Inside the frame</button>"></iframe>
     <script>
       const box = document.getElementById("box");

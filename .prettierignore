@@ -1,0 +1,6 @@
+dist/
+dist-mcp/
+dist-zip/
+bench/results/
+package-lock.json
+*.md

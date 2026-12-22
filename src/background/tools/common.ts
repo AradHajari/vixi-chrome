@@ -1,7 +1,7 @@
 // Helpers shared by the browser.* tool groups (index.ts, devtools.ts, extra.ts).
 import { redactUrl } from "../../shared/redact";
 import { look, LOOK_LABEL, stillWorking } from "./cursor";
-import { type ToolArgs, type ToolContext, ToolError } from "../hnp";
+import { type ToolArgs, type ToolContext, ToolError } from "../dispatcher";
 import type { VixiSession } from "../session";
 import { CdpDialogOpen, type CdpManager, CdpUnavailable } from "./cdp";
 import { agentCall } from "./page";
@@ -47,7 +47,7 @@ export async function withCdp<T>(
   if (cdp.userCancelled(tabId))
     throw new ToolError(
       "user_stopped",
-      "You stopped Vixi on this tab (Chrome's debugging bar). It won't act here again for a few minutes unless you allow it.",
+      "The user stopped Vixi on this tab (Chrome's debugging bar). Stop working here and tell them.",
     );
   if (!cdp.usable(tabId)) return fallback();
   try {
@@ -99,16 +99,6 @@ export async function trusted<T>(
       await d.session.lock(tabId, false);
     }
   }
-}
-
-export async function cdpMove(cdp: CdpManager, tabId: number, x: number, y: number, buttons = 0) {
-  await cdp.send(tabId, "Input.dispatchMouseEvent", {
-    type: "mouseMoved",
-    x,
-    y,
-    button: buttons ? "left" : "none",
-    buttons,
-  });
 }
 
 /** `clicks` 1-3 (double = 2); `modifiers` is a CDP bitmask (keymap.modMask) held for the whole click. */
@@ -280,6 +270,8 @@ export interface TabToolOpts {
   dialogOk?: boolean;
   /** browser.close only: a tab Vixi itself opened may be closed even when it ended up on a blocked address. */
   closeOwn?: boolean;
+  /** The cursor shows no status label for this call. */
+  quiet?: boolean;
 }
 
 export const dialogError = (dlg: { type: string; message: string }) =>
@@ -289,8 +281,8 @@ export const dialogError = (dlg: { type: string; message: string }) =>
   );
 
 /**
- * Wraps a tool that targets one tab: resolves the tab, ADOPTS it into Vixi's session (group + in-page indicator + brings
- * it to the front the first time), aborts the call when the user presses Stop / Take over, and adds to the result
+ * Wraps a tool that targets one tab: resolves the tab, ADOPTS it into Vixi's session (group + in-page indicator, never
+ * brought to the front), aborts the call when the user presses Stop / Take over, and adds to the result
  * what the user did in the tab meanwhile and any page dialog that is open.
  */
 export function tabTool(
@@ -303,22 +295,27 @@ export function tabTool(
     const t = (o.restricted ? await getTab(args.tab) : await pageTab(args)) as chrome.tabs.Tab & {
       id: number;
     };
-    // Vixi's own origins and metadata addresses (policy.ts): no tool at all, restricted-page tools included.
+    // The paired server's origin and metadata addresses (policy.ts): no tool at all, restricted-page tools included.
     if (!(o.closeOwn && (await d.agentTabs.ids()).has(t.id))) assertAllowedTab(t);
     if (!o.dialogOk && d.cdp.hasLog(t.id) && d.cdp.log(t.id).dialog)
       throw dialogError(d.cdp.log(t.id).dialog!);
     if (!o.closeOwn) await d.agentTabs.setCurrent(t.id);
-    if (!o.noAdopt) await d.session.enter(t.id, name, { focus: false }); // never in front: the user keeps their screen
+    if (o.noAdopt) await d.session.assertNotUsers(t.id);
+    else await d.session.enter(t.id);
     const link = d.session.link(t.id, ctx.signal);
-    // A step that only looks at the page still shows what Vixi is doing (`live`: the handoff, which is not a step).
+    if (link.signal.aborted) {
+      link.done();
+      throw link.signal.reason;
+    }
+    // A step that only looks at the page still shows what Vixi is doing (`quiet`: the handoff, which is not a step).
     const lookKey = LOOK_LABEL[name];
     // browser.draw: the cursor follows the pen, and a "still working" label would pull it back to the corner mid-stroke.
-    const live =
-      args.live === true ||
+    const quiet =
+      o.quiet ||
       (name === "browser.dom" && args.mode === "box") ||
       name === "browser.draw" ||
       o.noAdopt;
-    const endLook = live ? undefined : lookKey ? look(d, t.id, lookKey) : stillWorking(d, t.id);
+    const endLook = quiet ? undefined : lookKey ? look(d, t.id, lookKey) : stillWorking(d, t.id);
     try {
       const res = await Promise.race([
         fn(args, { t, signal: link.signal, ctx, d }),
@@ -432,9 +429,7 @@ export function watchNewTabs(
     });
   };
   const viaUserTab = (t: chrome.tabs.Tab) =>
-    t.openerTabId != null &&
-    t.windowId === openerWindow &&
-    shown.get(t.windowId) === t.openerTabId;
+    t.openerTabId != null && t.windowId === openerWindow && shown.get(t.windowId) === t.openerTabId;
   // Every adopted tab used up one window open, including those Chrome credits to Vixi's tab directly.
   const credit = () => opens > seen.length;
   const on = (t: chrome.tabs.Tab) => {
@@ -471,9 +466,7 @@ export function watchNewTabs(
         if (!t || t.id == null) continue;
         if (isBlockedUrl(t.url) || isBlockedUrl(t.pendingUrl)) continue; // the user's own Vixi page: not adopted, not reported
         await d.agentTabs.add(t.id);
-        await d.session
-          .enter(t.id, "browser.click", { opened: true, focus: false })
-          .catch(() => undefined);
+        await d.session.enter(t.id, { opened: true }).catch(() => undefined);
         out.push({ tab: String(t.id), url: redactUrl(tabUrl(t)), title: t.title ?? "" });
       }
       return out;
@@ -482,7 +475,7 @@ export function watchNewTabs(
 }
 
 /**
- * A navigation (a redirect, or history) ended on one of Vixi's own origins or a metadata address: leave it (close a tab
+ * A navigation (a redirect, or history) ended on the paired server's origin or a metadata address: leave it (close a tab
  * Vixi just opened, otherwise go to about:blank) and fail the call. Every later tool call on such a tab is refused anyway.
  */
 export async function leaveBlocked(

@@ -7,7 +7,11 @@ export const countTokens = (text) => enc.encode(text).length;
 
 /** Tokens a client sends the model for a tool list: names, descriptions and input schemas (and the server instructions). */
 export function toolListTokens(tools, instructions = "") {
-  const shown = tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+  const shown = tools.map(({ name, description, inputSchema }) => ({
+    name,
+    description,
+    inputSchema,
+  }));
   return countTokens(JSON.stringify(shown)) + (instructions ? countTokens(instructions) : 0);
 }
 

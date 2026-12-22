@@ -1,4 +1,4 @@
-// Packs dist/ into dist-zip/vixi-ai-chrome-<version>.zip (Chrome Web Store upload / manual install).
+// Packs dist/ into dist-zip/vixi-chrome-<version>.zip (Chrome Web Store upload / manual install).
 // Minimal ZIP writer (deflate via node:zlib) so no extra dependency or `zip` binary is needed.
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
@@ -85,6 +85,6 @@ end.writeUInt32LE(offset, 16);
 
 const outDir = join(root, "dist-zip");
 await mkdir(outDir, { recursive: true });
-const out = join(outDir, `vixi-ai-chrome-${pkg.version}.zip`);
+const out = join(outDir, `vixi-chrome-${pkg.version}.zip`);
 await writeFile(out, Buffer.concat([...locals, central, end]));
 console.log(`wrote ${relative(root, out)} (${centrals.length / 2} files)`);

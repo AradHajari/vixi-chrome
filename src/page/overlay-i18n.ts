@@ -1,15 +1,7 @@
-// Strings of the in-page "Vixi is using this tab" indicator, in the 23 locales of the site (docs/brand/I18N.md).
+// Strings of the in-page "Vixi is using this tab" indicator, in 23 locales.
 // The extension has no other localised UI yet (popup and options are English), so this table lives next to the overlay.
 export type Key =
-  | "using"
-  | "takeover"
-  | "stop"
-  | "control"
-  | "handback"
-  | "stopped"
-  | "resume"
-  | "dismiss"
-  | "dialog";
+  "using" | "takeover" | "stop" | "control" | "handback" | "stopped" | "resume" | "dismiss";
 
 export const STRINGS: Record<string, Record<Key, string>> = {
   en: {
@@ -21,7 +13,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi stopped",
     resume: "Let Vixi continue",
     dismiss: "Dismiss",
-    dialog: "A page dialog is open",
   },
   fr: {
     using: "Vixi utilise cet onglet",
@@ -32,7 +23,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi s'est arrêté",
     resume: "Laisser Vixi continuer",
     dismiss: "Fermer",
-    dialog: "Une boîte de dialogue est ouverte",
   },
   es: {
     using: "Vixi está usando esta pestaña",
@@ -43,7 +33,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi se detuvo",
     resume: "Dejar que Vixi continúe",
     dismiss: "Descartar",
-    dialog: "Hay un diálogo abierto en la página",
   },
   de: {
     using: "Vixi nutzt diesen Tab",
@@ -54,7 +43,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi wurde gestoppt",
     resume: "Vixi weitermachen lassen",
     dismiss: "Schließen",
-    dialog: "Ein Seitendialog ist geöffnet",
   },
   it: {
     using: "Vixi sta usando questa scheda",
@@ -65,7 +53,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi si è fermato",
     resume: "Lascia continuare Vixi",
     dismiss: "Chiudi",
-    dialog: "Una finestra di dialogo è aperta",
   },
   "pt-BR": {
     using: "O Vixi está usando esta aba",
@@ -76,7 +63,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "O Vixi parou",
     resume: "Deixar o Vixi continuar",
     dismiss: "Dispensar",
-    dialog: "Há uma caixa de diálogo aberta",
   },
   nl: {
     using: "Vixi gebruikt dit tabblad",
@@ -87,7 +73,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi is gestopt",
     resume: "Vixi laten doorgaan",
     dismiss: "Sluiten",
-    dialog: "Er is een dialoogvenster open",
   },
   sv: {
     using: "Vixi använder den här fliken",
@@ -98,7 +83,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi stoppades",
     resume: "Låt Vixi fortsätta",
     dismiss: "Avfärda",
-    dialog: "En dialogruta är öppen",
   },
   pl: {
     using: "Vixi używa tej karty",
@@ -109,7 +93,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi się zatrzymał",
     resume: "Pozwól Vixi kontynuować",
     dismiss: "Zamknij",
-    dialog: "Otwarte jest okno dialogowe",
   },
   tr: {
     using: "Vixi bu sekmeyi kullanıyor",
@@ -120,7 +103,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi durdu",
     resume: "Vixi devam etsin",
     dismiss: "Kapat",
-    dialog: "Sayfada bir iletişim kutusu açık",
   },
   ru: {
     using: "Vixi использует эту вкладку",
@@ -131,7 +113,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi остановлен",
     resume: "Разрешить Vixi продолжить",
     dismiss: "Скрыть",
-    dialog: "На странице открыто диалоговое окно",
   },
   uk: {
     using: "Vixi використовує цю вкладку",
@@ -142,7 +123,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi зупинено",
     resume: "Дозволити Vixi продовжити",
     dismiss: "Сховати",
-    dialog: "На сторінці відкрито діалогове вікно",
   },
   ja: {
     using: "Vixi がこのタブを使用中",
@@ -153,7 +133,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi を停止しました",
     resume: "Vixi に続けさせる",
     dismiss: "閉じる",
-    dialog: "ページのダイアログが開いています",
   },
   ko: {
     using: "Vixi가 이 탭을 사용 중",
@@ -164,7 +143,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi가 중지됨",
     resume: "Vixi 계속하게 하기",
     dismiss: "닫기",
-    dialog: "페이지 대화상자가 열려 있음",
   },
   "zh-CN": {
     using: "Vixi 正在使用此标签页",
@@ -175,7 +153,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi 已停止",
     resume: "让 Vixi 继续",
     dismiss: "关闭",
-    dialog: "页面对话框已打开",
   },
   "zh-TW": {
     using: "Vixi 正在使用此分頁",
@@ -186,7 +163,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi 已停止",
     resume: "讓 Vixi 繼續",
     dismiss: "關閉",
-    dialog: "頁面對話方塊已開啟",
   },
   hi: {
     using: "Vixi इस टैब का उपयोग कर रहा है",
@@ -197,7 +173,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi रुक गया",
     resume: "Vixi को जारी रखने दें",
     dismiss: "बंद करें",
-    dialog: "पेज पर एक डायलॉग खुला है",
   },
   id: {
     using: "Vixi sedang memakai tab ini",
@@ -208,7 +183,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi dihentikan",
     resume: "Biarkan Vixi melanjutkan",
     dismiss: "Tutup",
-    dialog: "Ada dialog terbuka di halaman",
   },
   vi: {
     using: "Vixi đang dùng thẻ này",
@@ -219,7 +193,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi đã dừng",
     resume: "Cho Vixi tiếp tục",
     dismiss: "Đóng",
-    dialog: "Hộp thoại của trang đang mở",
   },
   th: {
     using: "Vixi กำลังใช้แท็บนี้",
@@ -230,7 +203,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi หยุดแล้ว",
     resume: "ให้ Vixi ทำต่อ",
     dismiss: "ปิด",
-    dialog: "มีกล่องโต้ตอบเปิดอยู่ในหน้า",
   },
   ar: {
     using: "Vixi يستخدم هذا التبويب",
@@ -241,7 +213,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "توقف Vixi",
     resume: "دع Vixi يكمل",
     dismiss: "إغلاق",
-    dialog: "يوجد مربع حوار مفتوح في الصفحة",
   },
   fa: {
     using: "Vixi از این زبانه استفاده می‌کند",
@@ -252,7 +223,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi متوقف شد",
     resume: "اجازهٔ ادامه به Vixi",
     dismiss: "بستن",
-    dialog: "یک پنجرهٔ گفتگو باز است",
   },
   he: {
     using: "Vixi משתמש בכרטיסייה הזו",
@@ -263,7 +233,6 @@ export const STRINGS: Record<string, Record<Key, string>> = {
     stopped: "Vixi נעצר",
     resume: "תן ל-Vixi להמשיך",
     dismiss: "סגור",
-    dialog: "תיבת דו-שיח פתוחה בעמוד",
   },
 };
 

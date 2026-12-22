@@ -2,39 +2,43 @@
 
 Let coding agents use **your real, signed-in Chrome** through MCP, without taking over your screen.
 
-Vixi for Chrome is a Chrome extension plus a small local MCP server. Any MCP client (Claude Code, Codex, Cursor,
-VS Code, Gemini CLI, ...) gets `chrome_*` tools that open, read and act on pages in your own browser profile, with
-your logins. The agent's tabs open **in the background of your current window**, grouped in a red **Vixi** tab
-group. Vixi never selects them on your screen, so you keep working while it works.
+It is a Chrome extension plus a small local MCP server. Any MCP client (Claude Code, Codex, Cursor, VS Code, Gemini
+CLI, ...) gets `chrome_*` tools that open, read and act on pages in your own browser profile, with your logins. The
+agent's tabs open **in the background of your current window**, in a red **Vixi** tab group, so you keep working
+while it works. It is part of [Vixi](https://tavix.dev), and works on its own.
 
-- **Your session, not a fresh browser:** sites you are signed in to just work. No credentials pass through the agent.
-- **Background tabs:** clicks, typing, drags and screenshots work in tabs you are not looking at.
-- **You can always see what it touches:** only the agent's tabs get the red border and the "Vixi is using this
-  tab" bar (with Take over and Stop), and they sit in the Vixi group. Your other tabs show nothing.
-- **Token-lean:** by default a page read is a compact outline of what can be acted on, with `[ref=…]` handles: 2.5–7×
-  fewer tokens than Playwright MCP's snapshot on the same pages ([benchmarks and caveats](docs/COMPARISON.md)).
-- **Built to be safe on your real browser:** the server proves its identity to the extension before getting the
-  token, page content is treated as untrusted, secrets are masked, uploads are sandboxed. See [SECURITY.md](SECURITY.md).
+[![An agent paints The Starry Night in jspaint with Vixi for Chrome](docs/media/paint-demo.gif)](https://tavix.dev/chrome)
+
+- **Your session, not a fresh browser.** Sites you are signed in to just work. No passwords pass through the agent.
+- **Background tabs.** Clicks, typing, drags and screenshots work in tabs you are not looking at.
+- **You can see what it touches.** The agent's tabs get a red border, a labelled cursor and a bar with **Take over** and
+  **Stop**. Your other tabs show nothing.
+- **Fewer tokens.** On five public pages, a full text read took 1.8–3.3× fewer tokens than Playwright MCP's snapshot.
+  The default read lists only what can be acted on and is smaller still ([results and caveats](docs/COMPARISON.md)).
+- **Careful with your accounts.** The server proves who it is before it gets the token, secrets are masked, and uploads
+  come only from folders you allow. [SECURITY.md](SECURITY.md) also says what it cannot protect.
 
 ## See it work
 
-Both recorded with [`scripts/demo.mjs`](scripts/demo.mjs) (a clean browser paired as its own device; 3× timelapse,
-with the model's thinking time cut short). Everything happens in background tabs.
+Full videos: **[tavix.dev/chrome](https://tavix.dev/chrome)**. Both are uncut and only sped up, so the time the
+model spends thinking is in them too.
 
-**Paint a picture by hand.** Opens a reference image and [jspaint](https://jspaint.app), then paints Van Gogh's
-*The Starry Night* with the mouse: palette, brush sizes, fill bucket and about 500 strokes.
+**Paint a picture by hand** (above; 18 minutes, shown at 16×). The agent opens a reference image and
+[jspaint](https://jspaint.app), then paints Van Gogh's *The Starry Night* with the mouse: palette, brush sizes, fill
+bucket and hundreds of strokes.
 
-![An agent paints The Starry Night in jspaint with Vixi for Chrome](docs/media/paint-demo.gif)
-
-**Research, then build a spreadsheet.** Reads five cities' population and area from Wikipedia in parallel tabs, then
-builds a Google Sheet with density formulas, totals, number formats, a sort and a titled chart, and reads the formulas
-back to check them.
+**Research, then build a spreadsheet** (just under 4 minutes, shown at 5×). It reads five cities' population and area from
+Wikipedia tabs, then builds a Google Sheet with density formulas, totals, number formats, a sort and a titled chart, and
+reads the formulas back to check them.
 
 ![An agent researches five cities and builds a Google Sheet with formulas and a chart](docs/media/sheets-demo.gif)
 
+They were recorded with [`scripts/demo.mjs`](scripts/demo.mjs) in a clean browser, which brings the agent's tab to the
+front so there is something to film.
+
 ## Quick start
 
-Requirements: Chrome 116+ (or another Chromium browser), Node.js 20+.
+Requirements: Chrome 116+ (or another Chromium browser), Node.js 22+.
 
 ```sh
 git clone https://github.com/AradHajari/vixi-chrome.git
@@ -61,6 +65,23 @@ npm run build:all          # dist/ (the extension) and dist-mcp/cli.mjs (the MCP
    `http://127.0.0.1:19989`. Open it in Chrome and click **Connect** in the Vixi popup. That is the only time you
    confirm anything; from then on the browser reconnects by itself.
 
+While the agent works, Chrome shows a bar saying Vixi "started debugging this browser". That is how Chrome tells you an
+extension is controlling pages. It goes away about 10 minutes after the agent's last call.
+
+**Update:** `git pull && npm ci && npm run build:all`, then press the reload arrow on the extension's card in
+`chrome://extensions`. **Remove:** `node dist-mcp/cli.mjs unpair all`, `node dist-mcp/cli.mjs stop`, remove the extension
+and the MCP server entry, and delete `~/.vixi/chrome-extension`.
+
+### If something is wrong
+
+| You see | Do this |
+| --- | --- |
+| The agent says no Chrome is connected | Ask it to connect Chrome and open the new link. Codes expire after 10 minutes. |
+| The popup says it cannot reach the server | Any agent call starts it. `node dist-mcp/cli.mjs status` shows whether it is running. |
+| "The port is held by another program" | Set `VIXI_CHROME_PORT` to a free port for the MCP server, then pair again. |
+| `user_stopped` or `user_took_over` | You pressed Stop or Take over. Press "Let Vixi continue" or "Hand back" in the tab's bar. |
+| Clicks fall back to simulated input | DevTools or another extension holds that tab's debugger. Close it. |
+
 ## Tools
 
 | Tool | What it does |
@@ -84,17 +105,18 @@ them apart. Tools default to the agent's **current tab**: the one it last opened
 ## How it works
 
 ```
-MCP client ──stdio──▶ dist-mcp/cli.mjs ──HTTP (loopback, shared secret)──▶ daemon (cli.mjs serve)
-                                                                              │  ws://127.0.0.1:19989
-                                                                              ▼  signed handshake
-                                                         Chrome extension (service worker)
-                                                           ├─ chrome.debugger (CDP): trusted input, screenshots, console/network
-                                                           └─ in-page agent (isolated world): snapshots, refs, reads
+MCP client ──stdio──▶ cli.mjs ──HTTP, loopback──▶ daemon ──WebSocket, signed handshake──▶ Chrome extension
+                                                                                           ├─ debugger: real input, screenshots
+                                                                                           └─ page agent: outlines, refs
 ```
 
-Each MCP client starts its own `cli.mjs`; the first one starts a small detached daemon that owns the loopback port
-and the browser's connection, so several agents can share one browser. The wire protocol is in
-[docs/PROTOCOL.md](docs/PROTOCOL.md).
+Your agent starts `cli.mjs`; the first one starts a small daemon that keeps the browser's connection, so several agents can
+share one browser. The extension reads a page as a short outline with a handle for each control, then sends real mouse and
+keyboard events through Chrome's debugger protocol, which also keeps background tabs awake.
+
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**: one click followed from agent to page and back, and why it is built this way.
+- [docs/PROTOCOL.md](docs/PROTOCOL.md): the messages between the server and the extension.
+- [docs/COMPARISON.md](docs/COMPARISON.md): measurements against other browser MCP servers, and where they are ahead.
 
 ## Configuration
 

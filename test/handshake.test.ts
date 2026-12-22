@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { Connection, type ServerKey, type WsCtor } from "../src/background/connection";
-import { Dispatcher } from "../src/background/hnp";
+import { Dispatcher } from "../src/background/dispatcher";
 import { Bridge, PAIR_PATH, WS_PATH } from "../src/mcp/bridge";
 import { DeviceStore, PairingCodes } from "../src/mcp/store";
 
@@ -56,7 +56,7 @@ async function pair(port: number, code: string) {
 }
 
 function connect(port: number, auth: { token: string; serverKey: ServerKey }) {
-  const dispatcher = new Dispatcher({ tools: {}, registerParams: () => ({}), notify: () => undefined });
+  const dispatcher = new Dispatcher({ tools: {} });
   const events: string[] = [];
   const conn = new Connection(
     `ws://127.0.0.1:${port}${WS_PATH}`,
@@ -118,6 +118,36 @@ describe("pinned server key", () => {
     expect(received.join(" ")).not.toContain(token);
   });
 
+  it("refuses a hello the real server signed for another port (a relay through a squatter)", async () => {
+    const { bridge, codes, store } = await startBridge();
+    const { token, serverKey } = await pair(bridge.port, codes.mint().code);
+    await bridge.close();
+    const moved = new Bridge({ store, codes, port: 0, distPath: "/x" });
+    await moved.start();
+    opened.push({ close: () => moved.close() });
+    const received: string[] = [];
+    const squatter = new WebSocketServer({ port: 0, handleProtocols: (p) => [...p][0] ?? false });
+    opened.push({ close: () => new Promise((r) => squatter.close(r)) });
+    squatter.on("connection", (ws, req) => {
+      ws.on("message", (d) => received.push(d.toString()));
+      const upstream = new WebSocket(
+        `ws://127.0.0.1:${moved.port}${WS_PATH}`,
+        String(req.headers["sec-websocket-protocol"]).split(/,\s*/),
+      );
+      upstream.once("message", (d) => ws.send(d.toString()));
+      upstream.on("error", () => undefined);
+      opened.push({ close: () => upstream.close() });
+    });
+    await new Promise((r) => squatter.once("listening", r));
+    const { conn, events } = connect((squatter.address() as { port: number }).port, {
+      token,
+      serverKey,
+    });
+    await until(() => events.includes("rejected"));
+    await expect(conn.opened).rejects.toThrow(/closed before opening/);
+    expect(received.join(" ")).not.toContain(token);
+  });
+
   it("refuses the old login with the token in the subprotocol header", async () => {
     const { bridge, codes } = await startBridge();
     const { token } = await pair(bridge.port, codes.mint().code);
@@ -172,7 +202,9 @@ describe("local HTTP gates", () => {
         sock.on("error", () => resolve(got));
         setTimeout(() => sock.destroy(), 500);
       });
-    expect(await raw(`GET //[ HTTP/1.1\r\nHost: 127.0.0.1:${bridge.port}\r\n\r\n`)).toMatch(/^HTTP\/1\.1 400/);
+    expect(await raw(`GET //[ HTTP/1.1\r\nHost: 127.0.0.1:${bridge.port}\r\n\r\n`)).toMatch(
+      /^HTTP\/1\.1 400/,
+    );
     await raw(
       `GET //[ HTTP/1.1\r\nHost: 127.0.0.1:${bridge.port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
     );
@@ -201,7 +233,13 @@ describe("local HTTP gates", () => {
       body,
     );
     expect(web.status).toBe(403);
-    const plain = await http(bridge.port, "POST", PAIR_PATH, { "content-type": "text/plain" }, body);
+    const plain = await http(
+      bridge.port,
+      "POST",
+      PAIR_PATH,
+      { "content-type": "text/plain" },
+      body,
+    );
     expect(plain.status).toBe(415);
     // Neither attempt counted against the code.
     await pair(bridge.port, code);

@@ -39,7 +39,13 @@ function setup() {
     session: { enter: async () => undefined },
   } as never;
   const open = (id: number, openerTabId: number) => {
-    const t = { id, windowId: 1, active: true, openerTabId, url: "https://example.com/" } as chrome.tabs.Tab;
+    const t = {
+      id,
+      windowId: 1,
+      active: true,
+      openerTabId,
+      url: "https://example.com/",
+    } as chrome.tabs.Tab;
     for (const o of tabs.values()) o.active = false; // Chrome selects a tab a link opens
     tabs.set(id, { ...t }); // onCreated gets a snapshot, not the live tab
     created?.(t);

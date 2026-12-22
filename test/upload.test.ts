@@ -38,7 +38,10 @@ describe("readUploads", () => {
     expect(() => readUploads(["photo.png"], [root])).toThrow(/absolute/);
     expect(() => readUploads([join(root, "missing.png")], [root])).toThrow(/no such file/);
     expect(() =>
-      readUploads(Array.from({ length: MAX_FILES + 1 }, () => join(root, "photo.png")), [root]),
+      readUploads(
+        Array.from({ length: MAX_FILES + 1 }, () => join(root, "photo.png")),
+        [root],
+      ),
     ).toThrow(/at most/);
   });
 
@@ -47,11 +50,12 @@ describe("readUploads", () => {
     expect(uploadRoots({ VIXI_CHROME_UPLOAD_ROOTS: root }, "/")).toEqual([root]);
   });
 
-  it("leaves out a working directory that is the home folder or the filesystem root", () => {
+  it("leaves out a working directory that is or contains the home folder", () => {
     const { root } = setup();
     const home = join(root, "..");
     expect(uploadRoots({}, root, home)).toContain(root);
     expect(uploadRoots({}, home, home)).not.toContain(realpathSync(home));
     expect(uploadRoots({}, "/", home)).not.toContain("/");
+    expect(uploadRoots({}, home, root)).not.toContain(realpathSync(home)); // one level above the home folder
   });
 });

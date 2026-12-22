@@ -161,9 +161,7 @@ export async function snapshotWithFrames(
       }
       const child = owner.children.find((c) => c.ref === m[2]);
       const link = child
-        ? linked.find(
-            (l) => l.parent.frameId === owner.frameId && l.child.ref === child.ref,
-          )
+        ? linked.find((l) => l.parent.frameId === owner.frameId && l.child.ref === child.ref)
         : undefined;
       if (!child || !link || child.hidden || depth >= 3 || budget < 400) {
         out.push(
@@ -208,7 +206,10 @@ export async function snapshotWithFrames(
       out.push(
         line
           .replace(/ src=\S+/, "")
-          .replace("(contents not included)", `[frame=f${link.frame.frameId}] ${frameAddress(link.frame.url)}`),
+          .replace(
+            "(contents not included)",
+            `[frame=f${link.frame.frameId}] ${frameAddress(link.frame.url)}`,
+          ),
       );
       out.push(...indentFrame(inner, link.frame.frameId, m[1]! + "  "));
     }

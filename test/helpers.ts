@@ -1,5 +1,5 @@
 // Test helpers: a scripted fetch and a fake WebSocket.
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync, type KeyObject, sign } from "node:crypto";
 import { serverHelloText } from "../src/mcp/store";
 
 /** A server identity for fakes: its public JWK (what pairing pins) and a signer for `auth.hello`. */
@@ -8,10 +8,11 @@ const other = generateKeyPairSync("ec", { namedCurve: "P-256" });
 export const TEST_SERVER_KEY = (({ kty, crv, x, y }) => ({ kty, crv, x, y }))(
   pair.publicKey.export({ format: "jwk" }) as { kty: string; crv: string; x: string; y: string },
 );
-export const signHello = (nonce: string, key = pair.privateKey) =>
-  sign("sha256", Buffer.from(serverHelloText(nonce)), { key, dsaEncoding: "ieee-p1363" }).toString(
-    "base64url",
-  );
+const signHello = (nonce: string, port: number, key: KeyObject) =>
+  sign("sha256", Buffer.from(serverHelloText(nonce, port)), {
+    key,
+    dsaEncoding: "ieee-p1363",
+  }).toString("base64url");
 
 export interface Call {
   method: string;
@@ -102,12 +103,16 @@ export class FakeWebSocket {
   open() {
     this.readyState = 1;
     this.onopen?.();
-    const nonce = Array.isArray(this.protocols) ? this.protocols[1]?.replace(/^n\./, "") : undefined;
+    const nonce = Array.isArray(this.protocols)
+      ? this.protocols[1]?.replace(/^n\./, "")
+      : undefined;
+    const { port, protocol } = new URL(this.url);
+    const key = (FakeWebSocket.squatter ? other : pair).privateKey;
     if (FakeWebSocket.handshake && nonce)
       this.receive({
         jsonrpc: "2.0",
         method: "auth.hello",
-        params: { sig: FakeWebSocket.squatter ? signHello(nonce, other.privateKey) : signHello(nonce) },
+        params: { sig: signHello(nonce, Number(port) || (protocol === "wss:" ? 443 : 80), key) },
       });
   }
 
@@ -115,7 +120,9 @@ export class FakeWebSocket {
     const m = JSON.parse(s) as { id?: unknown; method?: unknown };
     // The login is the handshake's, not traffic a test asserts on.
     if (FakeWebSocket.handshake && m.method === "auth.login")
-      return void queueMicrotask(() => this.receive({ jsonrpc: "2.0", id: m.id, result: { ok: true } }));
+      return void queueMicrotask(() =>
+        this.receive({ jsonrpc: "2.0", id: m.id, result: { ok: true } }),
+      );
     this.sent.push(m);
   }
 

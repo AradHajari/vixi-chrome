@@ -2,7 +2,6 @@
 
 export const WS_PATH = "/ws/browser-extension";
 export const PAIR_PATH = "/api/browser-extension/pair";
-export const DEFAULT_SERVER_PLACEHOLDER = "http://127.0.0.1:19989";
 
 export interface Settings {
   deviceName: string;
@@ -26,6 +25,8 @@ export function normalizeOrigin(raw: string): string | null {
       : "https";
     const u = new URL(/^[a-z]+:\/\//i.test(s) ? s : `${bare}://${s}`);
     if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+    // The daemon listens on 127.0.0.1 only; "localhost" can resolve to ::1, where another program could be listening.
+    if (u.hostname === "localhost") u.hostname = "127.0.0.1";
     return u.origin;
   } catch {
     return null;
@@ -41,9 +42,9 @@ export function wsUrl(server: string): string {
   return u.toString();
 }
 
-export type BrowserKind = "chrome" | "edge" | "brave" | "arc" | "vivaldi" | "opera" | "chromium";
+export type BrowserKind = "chrome" | "edge" | "brave" | "vivaldi" | "opera" | "chromium";
 
-/** Best effort from the service worker (no DOM): user agent plus Brave's `navigator.brave`. Arc is indistinguishable here. */
+/** Best effort from the service worker (no DOM): user agent plus Brave's `navigator.brave`. Arc reports itself as Chrome. */
 export function detectBrowser(userAgent: string, nav: { brave?: unknown } = {}): BrowserKind {
   if (/Edg\//.test(userAgent)) return "edge";
   if (nav.brave || /Brave/.test(userAgent)) return "brave";
@@ -57,7 +58,6 @@ const BROWSER_LABEL: Record<BrowserKind, string> = {
   chrome: "Chrome",
   edge: "Edge",
   brave: "Brave",
-  arc: "Arc",
   vivaldi: "Vivaldi",
   opera: "Opera",
   chromium: "Chromium",

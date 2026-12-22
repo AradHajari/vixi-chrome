@@ -42,10 +42,15 @@ const real = (p: string) => {
   }
 };
 
+const within = (root: string, file: string) => {
+  const rel = relative(root, file);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) ? rel : null;
+};
+
 /**
  * VIXI_CHROME_UPLOAD_ROOTS (path-list) when set; otherwise the working directory, the temp dir and ~/Downloads. A
- * working directory that is the home folder or the filesystem root (GUI hosts often start servers there) is left out:
- * it would open every file the user has.
+ * working directory that is or contains the home folder (GUI hosts often start servers there or in /) is left out: it
+ * would open every file the user has.
  */
 export function uploadRoots(
   env: NodeJS.ProcessEnv = process.env,
@@ -55,16 +60,16 @@ export function uploadRoots(
   const configured = (env.VIXI_CHROME_UPLOAD_ROOTS ?? "").split(delimiter).filter(Boolean);
   if (configured.length) return configured.map(real).filter((r): r is string => r != null);
   const dir = real(cwd);
-  const broad = dir == null || dir === real(home) || dir === parse(dir).root;
+  const homeDir = real(home);
+  const broad =
+    dir == null ||
+    dir === parse(dir).root ||
+    dir === homeDir ||
+    (homeDir != null && !!within(dir, homeDir));
   return [...(broad ? [] : [dir]), tmpdir(), join(home, "Downloads")]
     .map(real)
     .filter((r): r is string => r != null);
 }
-
-const within = (root: string, file: string) => {
-  const rel = relative(root, file);
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) ? rel : null;
-};
 
 /** Reads the files for an upload, or throws an Error whose message is safe to show the model. */
 export function readUploads(paths: unknown[], roots: string[]): UploadFile[] {
@@ -86,7 +91,9 @@ export function readUploads(paths: unknown[], roots: string[]): UploadFile[] {
         `${given} is outside the folders uploads may come from (${roots.join(", ")}). Ask the user to move the file there or to set VIXI_CHROME_UPLOAD_ROOTS.`,
       );
     if (rel.split(sep).some((part) => part.startsWith(".")))
-      throw new Error(`${given}: hidden files and folders (such as .ssh or .env) are never uploaded.`);
+      throw new Error(
+        `${given}: hidden files and folders (such as .ssh or .env) are never uploaded.`,
+      );
     const st = statSync(real);
     if (!st.isFile()) throw new Error(`${given} is not a file.`);
     total += st.size;

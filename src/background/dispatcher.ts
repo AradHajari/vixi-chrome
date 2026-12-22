@@ -1,8 +1,4 @@
-// HNP dispatcher (JSON-RPC 2.0) for the browser node:
-//   tool.invoke{call_id, tool, args, timeout_s} -> {call_id, ok, result, truncated}
-//       (also sent as a `tool.result` notification when the invoke was itself a notification)
-//   tool.cancel{call_id} -> {call_id, cancelled}
-//   policy.get{} -> {}   node.info{} -> the node.register payload   node.ping{} -> {ok:true}
+// Runs the server's requests (JSON-RPC 2.0, docs/PROTOCOL.md) against the extension's tools, one run per call id.
 
 export class ToolError extends Error {
   constructor(
@@ -40,13 +36,10 @@ export interface Activity {
 
 export interface DispatcherOptions {
   tools: Record<string, ToolFn>;
-  registerParams: () => Record<string, unknown>;
-  notify: (method: string, params: unknown) => void;
   isPaused?: () => boolean | Promise<boolean>;
   onActivity?: (a: Activity) => void;
   defaultTimeoutS?: number;
   maxTimeoutS?: number;
-  policy?: () => Record<string, unknown>;
 }
 
 const INVALID_REQUEST = -32600;
@@ -65,7 +58,7 @@ class RpcError extends Error {
 
 type Json = Record<string, unknown>;
 
-/** How long a finished call's result is remembered, and how many (Contract B: a repeated call_id gets the same result). */
+/** How long a finished call's result is remembered, and how many (a repeated call_id gets the same result). */
 export const RESULT_TTL_MS = 120_000;
 export const RESULT_MAX = 32;
 
@@ -107,7 +100,7 @@ export class Dispatcher {
     try {
       if (typeof params !== "object" || Array.isArray(params))
         throw new RpcError(INVALID_PARAMS, "params must be an object");
-      const result = await this.call(m.method, params as Json, isNote);
+      const result = await this.call(m.method, params as Json);
       return isNote ? null : { jsonrpc: "2.0", id: m.id, result };
     } catch (e) {
       if (isNote) return null;
@@ -116,23 +109,16 @@ export class Dispatcher {
     }
   }
 
-  private async call(method: string, p: Json, isNote: boolean): Promise<unknown> {
+  private async call(method: string, p: Json): Promise<unknown> {
     switch (method) {
-      case "tool.invoke": {
-        const res = await this.invoke(p);
-        if (isNote) this.o.notify("tool.result", res);
-        return res;
-      }
+      case "tool.invoke":
+        return this.invoke(p);
       case "tool.cancel": {
         const cid = p.call_id;
         const ac = typeof cid === "string" ? this.running.get(cid) : undefined;
         if (ac) ac.abort(new ToolError("cancelled", "the call was cancelled"));
         return { call_id: cid, cancelled: !!ac };
       }
-      case "policy.get":
-        return this.o.policy?.() ?? {};
-      case "node.info":
-        return this.o.registerParams();
       case "node.ping":
         return { ok: true };
       default:
