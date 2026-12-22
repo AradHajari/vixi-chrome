@@ -32,6 +32,10 @@ export const SHUTDOWN = "vixi.shutdown";
 /** Asks the daemon to unpair `deviceIds` and close their sockets as revoked (cli.mjs unpair). */
 export const UNPAIR = "vixi.unpair";
 
+/** Whether a daemon makes way for this version. A newer one stays: sessions still open from before an update use it as it is. */
+export const isOlder = (daemon: string | undefined, mine = VERSION) =>
+  !daemon || daemon.localeCompare(mine, "en", { numeric: true }) < 0;
+
 type Forwarded =
   | { kind: "ok"; result: CallResult }
   | { kind: "failed"; error: string }
@@ -283,7 +287,6 @@ export function createServer(
   let upgraded = false;
   /** A daemon left by an older install keeps serving its old code after an upgrade: ask it to exit, once. */
   const replaceStaleDaemon = async (found: BridgeFile) => {
-    if (upgraded || !spawnDaemon || found.version === VERSION) return;
     upgraded = true;
     log(
       `the daemon (pid ${found.pid}) runs ${found.version ?? "an older version"}; restarting it as ${VERSION}`,
@@ -335,7 +338,7 @@ export function createServer(
   ): Promise<CallResult> => {
     if (!owner) {
       let o = readOwner();
-      if (o && spawnDaemon && o.version !== VERSION && !upgraded) {
+      if (o && spawnDaemon && isOlder(o.version) && !upgraded) {
         await replaceStaleDaemon(o);
         o = null;
       }

@@ -5,11 +5,11 @@ import { createServer as createNetServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { PassThrough } from "node:stream";
 import { serveStdio } from "../src/mcp/mcp";
-import { UNPAIR, createServer } from "../src/mcp/server";
+import { UNPAIR, VERSION, createServer, isOlder } from "../src/mcp/server";
 import { DeviceStore } from "../src/mcp/store";
 import { resolveTarget } from "../src/mcp/tools";
 
@@ -619,6 +619,38 @@ describe("a shared daemon", () => {
     } finally {
       await first.close();
       await second.close();
+      for (const d of daemons) await d.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("replaces a daemon left by an older version, and leaves a newer one running", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vixi-mcp-version-"));
+    const opts = { env: { VIXI_CHROME_HOME: dir }, port: await freePort(), distPath: "/x/dist" };
+    const file = join(dir, "bridge.json");
+    const daemons: ReturnType<typeof createServer>[] = [];
+    const spawnDaemon = () => {
+      const d = createServer({ ...opts, onShutdown: () => void d.close() });
+      daemons.push(d);
+      void d.start();
+    };
+    const useWhenDaemonIs = async (version: string) => {
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), version }));
+      const s = createServer({ ...opts, spawnDaemon, daemonReadyMs: 3_000 });
+      await s.start();
+      const call = { name: "chrome_status", arguments: {} };
+      await s.handle({ jsonrpc: "2.0", id: ++ids, method: "tools/call", params: call });
+      await s.close();
+      return daemons.length;
+    };
+    try {
+      spawnDaemon();
+      await vi.waitFor(() => readFileSync(file));
+      expect(await useWhenDaemonIs(`${VERSION}.1`)).toBe(1);
+      expect(await useWhenDaemonIs("1.2.0")).toBe(2);
+      expect(isOlder("1.9.0", "1.10.0")).toBe(true);
+      expect(isOlder("1.10.0", "1.9.0")).toBe(false);
+    } finally {
       for (const d of daemons) await d.close();
       rmSync(dir, { recursive: true, force: true });
     }
