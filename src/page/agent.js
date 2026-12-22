@@ -309,7 +309,9 @@
     var s = "";
     // Inline elements are part of the word around them ("So<u>r</u>t range"); anything laid out as a box starts a new one.
     var descend = function (c) {
-      var gap = tagOf(c) === "br" || (styleOf(c) || {}).display !== "inline" ? " " : "";
+      var display = (styleOf(c) || {}).display;
+      if (display === "none") return; // nobody sees it (a menu's shortcut letter, say)
+      var gap = tagOf(c) === "br" || display !== "inline" ? " " : "";
       s += gap;
       walk(c.shadowRoot || c);
       s += gap;
@@ -1146,11 +1148,11 @@
     for (var n = top; n && n.nodeType === 1; n = n.parentElement) {
       if (tagOf(n) === "label") return n.control === el || contains(n, el);
     }
-    // A styled checkbox or radio: the input sits under its own drawn box, a sibling in a small wrapper.
+    // A styled checkbox or radio: the control sits under its own drawn box, a sibling in a small wrapper.
     var p = el.parentElement;
+    var toggle = tagOf(el) === "input" ? el.type : el.getAttribute("role");
     return (
-      tagOf(el) === "input" &&
-      /^(checkbox|radio)$/i.test(el.type || "") &&
+      /^(checkbox|radio|switch)$/i.test(toggle || "") &&
       !!p &&
       p.childElementCount <= 4 &&
       contains(p, top)
