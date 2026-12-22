@@ -25,7 +25,7 @@ await esbuild.build({
   banner: {
     js: [
       "#!/usr/bin/env node",
-      `/*! vixi-chrome ${pkg.version} | Apache-2.0 | bundles ws (https://github.com/websockets/ws):\n${wsLicense}\n*/`,
+      `/*! vixi-chrome ${pkg.version} | LicenseRef-MITNC-1.0 | bundles ws (https://github.com/websockets/ws):\n${wsLicense}\n*/`,
       'import { createRequire as __vixiCreateRequire } from "node:module";',
       "const require = __vixiCreateRequire(import.meta.url);",
     ].join("\n"),
