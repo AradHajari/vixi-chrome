@@ -1,6 +1,7 @@
 // The built extension in a real Chromium, paired with the real MCP server over the real socket, driving local pages.
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import { fixtures, startSite, startVixi, textOf, until } from "./harness";
@@ -189,6 +190,28 @@ describe("a real browser", () => {
     const scoped = textOf(await ok("chrome_snapshot", { tab, ref: frameRef }));
     expect(scoped).toContain("Inside the frame");
     await ok("chrome_close", { tab });
+  });
+
+  it("marks only the tab it is using", async () => {
+    const marked = (page: Page) =>
+      page.evaluate(() => !!document.querySelector("[data-vixi-overlay]"));
+    const user = await vixi.ctx.newPage();
+    await user.goto(`${siteOrigin}/form`);
+    const { tab } = JSON.parse(
+      textOf(await ok("chrome_open", { url: `${siteOrigin}/objects` })),
+    ) as { tab: string };
+    const agent = vixi.ctx.pages().find((p) => p.url().endsWith("/objects"))!;
+    await until(() => marked(agent));
+    const later = await vixi.ctx.newPage(); // opened while Vixi is working
+    await later.goto(`${siteOrigin}/resize`);
+    await ok("chrome_snapshot", { tab });
+    expect([await marked(user), await marked(later), await marked(agent)]).toEqual([
+      false,
+      false,
+      true,
+    ]);
+
+    await Promise.all([user.close(), later.close(), agent.close()]);
   });
 
   it("refuses what it must refuse", async () => {

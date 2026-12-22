@@ -68,7 +68,7 @@ stays in the background and your own tab stays selected.
 ### The debugging banner
 
 Chrome shows "Vixi started debugging this browser" while any extension uses the debugger, and resizes every page when that
-bar comes or goes. So Vixi stays attached while the agent is working, thinking pauses included, and lets go about 10
+bar comes or goes. So Vixi stays attached while the agent is working, thinking pauses included, and lets go about 2
 minutes after its last call, or when the agent's tabs close.
 
 ### Screenshots without a flash

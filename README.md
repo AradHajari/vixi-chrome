@@ -20,14 +20,14 @@ while it works. It is part of [Vixi](https://tavix.dev), and works on its own.
 
 ## See it work
 
-Full videos: **[tavix.dev/chrome](https://tavix.dev/chrome)**. Both are uncut and only sped up, so the time the
-model spends thinking is in them too.
+Full videos: **[tavix.dev/chrome](https://tavix.dev/chrome)**. Both are uncut, so the time the model spends
+thinking is in them too.
 
-**Paint a picture by hand** (above; 18 minutes, shown at 16×). The agent opens a reference image and
+**Paint a picture by hand** (18 minutes, shown at 5×; the preview above runs at 16×). The agent opens a reference image and
 [jspaint](https://jspaint.app), then paints Van Gogh's *The Starry Night* with the mouse: palette, brush sizes, fill
 bucket and hundreds of strokes.
 
-**Research, then build a spreadsheet** (just under 4 minutes, shown at 5×). It reads five cities' population and area from
+**Research, then build a spreadsheet** (just under 4 minutes, shown at its original speed; the preview below runs at 5×). It reads five cities' population and area from
 Wikipedia tabs, then builds a Google Sheet with density formulas, totals, number formats, a sort and a titled chart, and
 reads the formulas back to check them.
 
@@ -65,8 +65,18 @@ npm run build:all          # dist/ (the extension) and dist-mcp/cli.mjs (the MCP
    `http://127.0.0.1:19989`. Open it in Chrome and click **Connect** in the Vixi popup. That is the only time you
    confirm anything; from then on the browser reconnects by itself.
 
-While the agent works, Chrome shows a bar saying Vixi "started debugging this browser". That is how Chrome tells you an
-extension is controlling pages. It goes away about 10 minutes after the agent's last call.
+While the agent works, Vixi puts a red border on the tab it is using, and only there. Chrome adds its own bar saying Vixi
+"started debugging this browser". Chrome shows that bar on every tab, and an extension cannot change that. It goes away
+about 2 minutes after the agent's last call.
+
+To run without Chrome's bar, quit Chrome completely and start it with a flag (you need it each time you start Chrome):
+
+```sh
+open -a "Google Chrome" --args --silent-debugger-extension-api   # macOS
+```
+
+The flag hides the bar for every extension that uses the debugger, not only Vixi, so use it only if you trust all the
+extensions you have installed.
 
 **Update:** `git pull && npm ci && npm run build:all`, then press the reload arrow on the extension's card in
 `chrome://extensions`. **Remove:** `node dist-mcp/cli.mjs unpair all`, `node dist-mcp/cli.mjs stop`, remove the extension

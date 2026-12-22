@@ -72,6 +72,7 @@ const LIVE_HOLD_MS = 900; // a live cursor stays on the stroke this long after t
 const FADE_MS = 3000;
 const STILL_MS = 4000; // a status that lasts this long says "Still working…"
 const STATUS_GAP = 2800; // the same status repeated within this gap is one long step (the extension repeats it every 1.5 s)
+const ORPHAN_CHECK_MS = 2000;
 const POINTER = new Set<CursorAction>(["click", "dblclick", "rightclick", "hover", "drag"]);
 const g = globalThis as unknown as { __vixiOverlay?: Api };
 
@@ -299,7 +300,21 @@ function build(): Api {
   let compactTimer: ReturnType<typeof setTimeout> | null = null;
   let mounted = false;
 
+  // An updated or reloaded extension can no longer reach this page: the indicator takes itself down.
+  let orphanCheck: ReturnType<typeof setInterval> | null = null;
+  const unmount = () => {
+    if (orphanCheck) clearInterval(orphanCheck);
+    orphanCheck = null;
+    if (compactTimer) clearTimeout(compactTimer);
+    cursor.hide();
+    handoff.hidden = true;
+    host.remove();
+    mounted = false;
+  };
   const mount = () => {
+    orphanCheck ??= setInterval(() => {
+      if (!chrome.runtime?.id) unmount();
+    }, ORPHAN_CHECK_MS);
     if (mounted && host.isConnected) return;
     (document.documentElement || document).append(host);
     mounted = true;
@@ -364,10 +379,7 @@ function build(): Api {
           handoff.hidden = m.open === false;
           break;
         case "remove":
-          if (compactTimer) clearTimeout(compactTimer);
-          cursor.hide();
-          host.remove();
-          mounted = false;
+          unmount();
           break;
       }
     },
@@ -650,11 +662,23 @@ if (!g.__vixiOverlay || g.__vixiOverlay.version !== VERSION) {
     respond({ ok: true, ...(r ?? {}) });
     return false;
   });
-  // A document that loads while Vixi is driving the tab asks the extension for the current state.
-  chrome.runtime
-    .sendMessage({ type: "vixi:hello" })
-    .then((st: OverlayMsg | null) => {
-      if (st && st.type === "vixi:overlay") g.__vixiOverlay?.apply(st);
-    })
-    .catch(() => undefined);
+  // A document that loads while Vixi is driving the tab asks the extension for the current state. One the user comes back
+  // to asks again if it has the indicator: a "remove" cannot reach a page in the back/forward cache or a frozen tab.
+  const sync = async () => {
+    let st: OverlayMsg | null = null;
+    try {
+      st = (await chrome.runtime.sendMessage({ type: "vixi:hello" })) as OverlayMsg | null;
+    } catch {
+      /* the extension was reloaded */
+    }
+    api.apply(st?.type === "vixi:overlay" ? st : { type: "vixi:overlay", op: "remove" });
+  };
+  const resync = () => {
+    if (built && document.visibilityState === "visible") void sync();
+  };
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) resync();
+  });
+  document.addEventListener("visibilitychange", resync);
+  void sync();
 }

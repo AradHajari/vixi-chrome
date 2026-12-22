@@ -16,6 +16,7 @@ beforeAll(async () => {
   };
   (globalThis as unknown as { chrome: unknown }).chrome = {
     runtime: {
+      id: "vixi",
       onMessage: {
         addListener: (l: Listener) => {
           listener = l;
@@ -348,5 +349,41 @@ describe("overlay cursor", () => {
   it("clamps the point into the viewport", async () => {
     send({ op: "cursor", x: -50, y: 5000, action: "move", labelKey: "clickAny" });
     expect(cur().style.transform).toBe("translate3d(0px, 698px, 0)");
+  });
+});
+
+describe("an indicator the extension can no longer clear", () => {
+  const onPage = () => document.querySelector("[data-vixi-overlay]") !== null;
+  const runtime = () =>
+    (globalThis as unknown as { chrome: { runtime: { id?: string; sendMessage: unknown } } }).chrome
+      .runtime;
+
+  it("goes when the user returns to a page Vixi is done with, and stays on one it is using", async () => {
+    const back = async () => {
+      window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    const original = runtime().sendMessage;
+    try {
+      runtime().sendMessage = () => Promise.resolve({ type: "vixi:overlay", op: "set" });
+      await back();
+      expect(onPage()).toBe(true);
+      runtime().sendMessage = () => Promise.resolve(null);
+      await back();
+      expect(onPage()).toBe(false);
+    } finally {
+      runtime().sendMessage = original;
+    }
+  });
+
+  it("goes when the extension is updated or reloaded", async () => {
+    expect(onPage()).toBe(true);
+    runtime().id = undefined;
+    try {
+      await vi.advanceTimersByTimeAsync(2001);
+      expect(onPage()).toBe(false);
+    } finally {
+      runtime().id = "vixi";
+    }
   });
 });

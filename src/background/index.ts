@@ -196,8 +196,22 @@ chrome.tabs.onActivated.addListener(wake);
 chrome.tabs.onCreated.addListener(wake);
 (globalThis as unknown as EventTarget).addEventListener?.("online", wake);
 
+/** Indicators left in open pages by the version just replaced (1.0.0 did not take its own down). */
+async function clearOldIndicators() {
+  for (const tab of await chrome.tabs.query({ discarded: false })) {
+    if (tab.id == null) continue;
+    void chrome.scripting
+      .executeScript({
+        target: { tabId: tab.id },
+        func: () => document.querySelectorAll("[data-vixi-overlay]").forEach((el) => el.remove()),
+      })
+      .catch(() => undefined); // chrome:// pages and the web store
+  }
+}
+
 chrome.runtime.onInstalled.addListener((d) => {
   void ensureWatchdog();
+  if (d.reason === "update") void clearOldIndicators();
   if (d.reason === "install")
     void chrome.tabs.create({ url: chrome.runtime.getURL("options.html?welcome=1") });
 });

@@ -19,7 +19,7 @@ export class CdpDialogOpen extends Error {
 }
 
 export const IDLE_DETACH_MS = 30_000;
-export const WORK_IDLE_MS = 10 * 60_000;
+export const WORK_IDLE_MS = 2 * 60_000;
 
 type DebuggerApi = typeof chrome.debugger;
 
