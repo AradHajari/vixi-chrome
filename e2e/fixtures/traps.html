@@ -31,6 +31,12 @@
     </ul>
     <p><button type="button">Unsubscribe</button> <button type="button">Disapprove</button></p>
 
+    <!-- The button is in a shadow root, the words on it are not; and one that acts on the press and is drawn anew by it. -->
+    <p>
+      <slotted-button id="slotted"><span>Save draft</span></slotted-button>
+      <button type="button" id="redrawn"><b>Refresh</b></button>
+    </p>
+
     <ul role="tree" aria-label="Places">
       <li role="treeitem" tabindex="0">Canada</li>
     </ul>
@@ -116,6 +122,19 @@
         const b = e.target.closest("button, [role=treeitem], [role=option]");
         if (b && b.id !== "land") out(b.textContent.trim());
       });
+
+      customElements.define(
+        "slotted-button",
+        class extends HTMLElement {
+          constructor() {
+            super();
+            this.attachShadow({ mode: "open" }).innerHTML = "<button><slot></slot></button>";
+          }
+        },
+      );
+      $("slotted").onclick = () => out("Save draft");
+      $("redrawn").onpointerdown = () => out("Refresh");
+      addEventListener("pointerdown", () => ($("redrawn").innerHTML = "<b>Refresh</b>"), true);
 
       /** Moves the button by script, which nothing tells of beforehand. */
       window.slide = (ms) => {

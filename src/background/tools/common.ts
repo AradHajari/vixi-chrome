@@ -31,17 +31,21 @@ export const tabInfo = (t: chrome.tabs.Tab | null, fallbackId: number) => ({
   window: t ? String(t.windowId) : undefined,
 });
 
-/** Tries the CDP path; falls back cleanly to `chrome.scripting` on CdpUnavailable. */
+/**
+ * Does it through the debugger, or without it when that cannot be used. Not when the call was stopped: that takes the debugger
+ * away too.
+ */
 export async function withCdp<T>(
-  cdp: CdpManager,
-  tabId: number,
+  { d, t, signal }: Pick<Scope, "d" | "t" | "signal">,
   viaCdp: () => Promise<T>,
   fallback: () => Promise<T>,
 ): Promise<T> {
-  if (!cdp.usable(tabId)) return fallback();
+  signal.throwIfAborted();
+  if (!d.cdp.usable(t.id)) return fallback();
   try {
     return await viaCdp();
   } catch (e) {
+    signal.throwIfAborted();
     if (e instanceof CdpUnavailable) return fallback();
     if (e instanceof CdpDialogOpen) throw e;
     const msg = (e as Error)?.message ?? "";

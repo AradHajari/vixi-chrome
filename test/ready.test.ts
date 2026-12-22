@@ -1,7 +1,8 @@
 // What an action waits for before it goes ahead (target.ts) and after it (settle.ts), against a page scripted here.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToolError } from "../src/background/dispatcher";
-import type { Scope } from "../src/background/tools/common";
+import { CdpUnavailable } from "../src/background/tools/cdp";
+import { type Scope, withCdp } from "../src/background/tools/common";
 import { TabLog } from "../src/background/tools/logs";
 import * as page from "../src/background/tools/page";
 import { settled } from "../src/background/tools/settle";
@@ -39,6 +40,27 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("what cannot go through the debugger goes without it, but not once the call was stopped", async () => {
+  const stop = new AbortController();
+  const s = { ...setup().s, signal: stop.signal };
+  Object.assign(s.d.cdp, { usable: () => true });
+  const byDebugger = async () => {
+    throw new CdpUnavailable("gone");
+  };
+  const without = vi.fn(async () => "done");
+  expect(await withCdp(s, byDebugger, without)).toBe("done");
+  const stopped = withCdp(
+    s,
+    async () => {
+      stop.abort(new ToolError("user_stopped", "stopped"));
+      return byDebugger();
+    },
+    without,
+  );
+  await expect(stopped).rejects.toThrow("stopped");
+  expect(without).toHaveBeenCalledTimes(1);
 });
 
 describe("an action waits for its element", () => {

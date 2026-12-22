@@ -97,6 +97,14 @@
       aria-expanded="false"
       tabindex="0"
     ></div>
+    <div
+      class="control"
+      id="hiding"
+      role="combobox"
+      aria-label="Drinks"
+      aria-expanded="false"
+      tabindex="0"
+    ></div>
     <h2>Date</h2>
     <div role="group" aria-label="Start" id="start">
       <span role="spinbutton" contenteditable="true" aria-label="Month" aria-valuemax="12">MM</span
@@ -182,6 +190,21 @@
       };
       chips($("toggling"), ["Mayo", "Ketchup", "Pesto"], ["Mayo", "Pesto"], false);
       chips($("shrinking"), ["Fries", "Salad", "Rice"], ["Fries", "Rice"], true);
+
+      // This one says it, and hides its list instead of taking it off the page.
+      chips($("hiding"), ["Tea", "Milk"], ["Tea"], false);
+      const open = $("hiding").onclick;
+      $("hiding").onclick = () => {
+        open();
+        const box = document.querySelector(".popup");
+        const rows = [...box.querySelectorAll("[role=option]")];
+        const mark = () => {
+          const has = $("hiding").textContent;
+          for (const row of rows) row.ariaSelected = String(has.includes(row.textContent));
+        };
+        mark();
+        box.remove = () => (mark(), (box.hidden = true));
+      };
 
       const picked = new Set();
       const several = $("several");

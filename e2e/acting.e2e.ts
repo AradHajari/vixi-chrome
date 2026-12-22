@@ -234,9 +234,11 @@ describe("controls that are drawn by the page", () => {
   it("leaves what is picked already as it is", async () => {
     await act({ kind: "select", name: "Sauces", values: ["Mayo", "Ketchup"] });
     await act({ kind: "select", name: "Sides", values: ["Salad", "Rice"] });
+    await act({ kind: "select", name: "Drinks", values: ["Tea", "Milk"] });
     const chips = async (id: string) => (await page.locator(`#${id} b`).allTextContents()).sort();
     expect(await chips("toggling")).toEqual(["Ketchup", "Mayo", "Pesto"]);
     expect(await chips("shrinking")).toEqual(["Fries", "Rice", "Salad"]);
+    expect(await chips("hiding")).toEqual(["Milk", "Tea"]);
   });
 });
 
@@ -342,6 +344,13 @@ describe("what only looks right", () => {
     await page.evaluate("slide(500)");
     await act({ kind: "click", selector: "#moving" });
     expect(await said()).toBe("Catch me");
+  });
+
+  it("clicks a button whose words are not in it, and one that is drawn anew when it is pressed", async () => {
+    for (const name of ["Save draft", "Refresh"]) {
+      await act({ kind: "click", name });
+      expect(await said()).toBe(name);
+    }
   });
 
   it("clicks the label of a checkbox that is parked off the page", async () => {

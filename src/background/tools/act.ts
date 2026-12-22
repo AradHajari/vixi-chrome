@@ -144,11 +144,11 @@ function clickAt(s: Scope, at: { x: number; y: number }, el: Found | null, how: 
     2500,
     () =>
       withCdp(
-        s.d.cdp,
-        id,
+        s,
         () =>
           withKeysHeld(s.d.cdp, id, mask, async () => {
             const { x, y } = await pointAt(s, at, how.force ? null : el, mask);
+            s.signal.throwIfAborted();
             await cdpClick(s.d.cdp, id, x, y, how.button, how.double, how.clicks, mask);
             if (el && !how.force) await assertLanded(s, el);
           }),
@@ -164,9 +164,12 @@ function clickAt(s: Scope, at: { x: number; y: number }, el: Found | null, how: 
  */
 async function pointAt(s: Scope, at: { x: number; y: number }, el: Found | null, mask: number) {
   await cdpMove(s.d.cdp, s.t.id, at.x, at.y, mask);
-  for (let i = 0, now = el; now && i < FOLLOWS; i++) {
-    const is = await byScript<{ x: number; y: number }>(s, "aim", now).catch(() => null);
-    if (!is || Math.hypot(is.x - now.own.x, is.y - now.own.y) < 2) break;
+  for (let i = 0, now = el; now; i++) {
+    const is = await byScript<{ x: number; y: number }>(s, "aim", now).catch((e) => {
+      if (isMissing(e)) return null; // drawn anew
+      throw e;
+    });
+    if (i === FOLLOWS || (is && Math.hypot(is.x - now.own.x, is.y - now.own.y) < 2)) break;
     await sleep(STEP_MS, s.signal);
     at = now = await ready(s, now.by, { force: true });
     await cdpMove(s.d.cdp, s.t.id, at.x, at.y, mask);
@@ -257,8 +260,7 @@ async function typeInto(
     4600,
     () =>
       withCdp(
-        cdp,
-        id,
+        s,
         async () => {
           const focus = () =>
             byScript<State & { tag: string; ref: string; selected?: boolean }>(s, "focus", at, {
@@ -351,7 +353,7 @@ async function choose(
     await sleep(STEP_MS, s.signal);
     if (several && el.chosen === "maybe") {
       const now = await again(s, el.by).catch(() => el);
-      if (!now.chosen) await clickAt(s, now, now, PLAIN_CLICK);
+      if (!now.chosen && !now.hidden) await clickAt(s, now, now, PLAIN_CLICK); // it was, and is not any more
     }
     return el.matched;
   };
@@ -468,8 +470,7 @@ async function fillSections(s: Scope, el: Found, value: string): Promise<string 
       1000,
       () =>
         withCdp(
-          s.d.cdp,
-          id,
+          s,
           () => cdpType(s.d.cdp, id, text, s.signal),
           async () => void (await byScript(s, "type", part, { text })),
         ),
@@ -652,8 +653,7 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
           2500,
           () =>
             withCdp(
-              cdp,
-              id,
+              s,
               async () => {
                 for (let i = 0; i < repeat * keys.length; i++) {
                   s.signal.throwIfAborted();
@@ -772,8 +772,7 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
         2500 + ms,
         () =>
           withCdp(
-            cdp,
-            id,
+            s,
             async () => {
               // A real pointer: near, then onto the point (mouseenter, mouseover, :hover and tooltips all need real moves).
               await move(Math.max(0, p.x - 6), Math.max(0, p.y - 4));

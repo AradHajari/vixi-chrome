@@ -61,10 +61,47 @@ describe("CdpManager and the debugging bar", () => {
     await cdp.detach(3); // Stop
     expect(sent.slice(3)).toEqual(["keyUp", "mouseReleased 20"]);
     await expect(mouse("mouseReleased", 20)).rejects.toThrow("unavailable");
+    expect(await cdp.ensure(3)).toBe(false);
     expect([attached, cdp.isAttached(3)]).toEqual([1, false]);
     cdp.pin(3); // the next call
     await mouse("mouseMoved", 1);
     expect(attached).toBe(2);
+  });
+
+  it("sends nothing when it was let go of while it was still attaching", async () => {
+    const sent: string[] = [];
+    let attached = () => undefined as void;
+    const cdp = new CdpManager({
+      ...fakeApi().api,
+      attach: () => new Promise<void>((done) => (attached = done)),
+      sendCommand: async (_: unknown, method: string) => void sent.push(method),
+    } as unknown as typeof chrome.debugger);
+    const click = cdp.send(3, "Input.dispatchMouseEvent", { type: "mousePressed" });
+    const stop = cdp.detach(3);
+    attached();
+    await expect(click).rejects.toThrow("unavailable");
+    await stop;
+    expect(sent.filter((m) => m.startsWith("Input."))).toEqual([]);
+  });
+
+  it("lets go also while a dialog of the page is open, which answers no mouse event", async () => {
+    let event: (source: { tabId: number }, method: string, params: object) => void = () => {};
+    let detached = false;
+    const cdp = new CdpManager({
+      ...fakeApi().api,
+      onEvent: { addListener: (f: typeof event) => (event = f) },
+      detach: async () => void (detached = true),
+      sendCommand: (_: unknown, method: string) =>
+        method.startsWith("Input.") ? new Promise(() => undefined) : Promise.resolve({}),
+    } as unknown as typeof chrome.debugger);
+    await cdp.ensure(3);
+    const press = cdp.send(3, "Input.dispatchMouseEvent", { type: "mousePressed" });
+    await Promise.resolve(); // until it is sent
+    await Promise.resolve();
+    event({ tabId: 3 }, "Page.javascriptDialogOpening", { type: "alert", message: "Sure?" });
+    await expect(press).rejects.toThrow("dialog is open");
+    await cdp.detach(3);
+    expect(detached).toBe(true);
   });
 
   describe("keeps Chrome's debugging bar steady while the agent works", () => {
@@ -101,7 +138,9 @@ describe("CdpManager and the debugging bar", () => {
       cdp.pin(1);
       cdp.unpin(1, true);
       await cdp.detach(1);
-      await cdp.ensure(1);
+      cdp.pin(1);
+      cdp.unpin(1);
+      expect(await cdp.ensure(1)).toBe(true);
       await vi.advanceTimersByTimeAsync(30_001);
       expect(cdp.isAttached(1)).toBe(false);
     });

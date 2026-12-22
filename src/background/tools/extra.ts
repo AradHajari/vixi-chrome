@@ -391,8 +391,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
         (duration + STROKE_GAP_MS) * paths.length + 3000,
         () =>
           withCdp(
-            cdp,
-            id,
+            s,
             async () => {
               for (const path of paths) {
                 await mouse(id, "mouseMoved", path[0]!, "none", 0, modifiers);
@@ -481,8 +480,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
         1500,
         () =>
           withCdp(
-            cdp,
-            id,
+            s,
             () =>
               mouse(
                 id,

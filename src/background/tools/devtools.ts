@@ -382,10 +382,10 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
       let start: Spot | null = null;
       const res = await trusted<Record<string, unknown>>(s, 5000, () =>
         withCdp(
-          cdp,
-          id,
+          s,
           async () => {
             start = await spotAt(id, from).catch(() => null);
+            s.signal.throwIfAborted();
             const select = start?.pane === true;
             if (select) {
               await cdpMove(cdp, id, from.x, from.y);

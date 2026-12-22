@@ -39,7 +39,7 @@ export class CdpManager {
   private sessions = new Map<number, Entry>();
   private blocked = new Map<number, number>(); // tabId -> re-attach cooldown until (ms)
   private pinned = new Set<number>();
-  /** Tabs it was let go of. What a call that was cut short still sends must not bring it back; the next call may. */
+  /** Tabs it was let go of. What a call that was cut short still does must not bring it back; the next call (`pin`) may. */
   private ended = new Set<number>();
   private lingering = new Set<number>();
   private lastUse = 0;
@@ -141,9 +141,8 @@ export class CdpManager {
 
   /** Attach now and enable DevTools domains (including focus emulation for background tabs). */
   async ensure(tabId: number): Promise<boolean> {
-    if (!this.usable(tabId)) return false;
+    if (!this.usable(tabId) || this.ended.has(tabId)) return false;
     this.lastUse = this.now();
-    this.ended.delete(tabId);
     try {
       await this.attach(tabId);
       this.touch(tabId);
@@ -225,10 +224,14 @@ export class CdpManager {
     method: string,
     params: Record<string, unknown> = {},
   ): Promise<T> {
-    if (!this.usable(tabId) || this.ended.has(tabId))
-      throw new CdpUnavailable("debugger unavailable for this tab");
+    const refuse = () => {
+      if (!this.usable(tabId) || this.ended.has(tabId))
+        throw new CdpUnavailable("debugger unavailable for this tab");
+    };
+    refuse();
     this.lastUse = this.now();
     await this.attach(tabId);
+    refuse(); // it may have been let go of meanwhile
     this.touch(tabId);
     const log = this.log(tabId);
     if (log.dialog && !DIALOG_SAFE.test(method)) throw new CdpDialogOpen(log.dialog);
@@ -239,7 +242,9 @@ export class CdpManager {
       let stop: () => void = () => undefined;
       const dialog = new Promise<never>((_, reject) => {
         stop = log.watchDialog(() => {
-          if (log.dialog) reject(new CdpDialogOpen(log.dialog));
+          if (!log.dialog) return;
+          this.sessions.get(tabId)?.held.clear(); // as for a user: the dialog gets the release, and the page never does
+          reject(new CdpDialogOpen(log.dialog));
         });
       });
       try {
@@ -277,8 +282,8 @@ export class CdpManager {
       await s.attaching.catch(() => undefined); // nothing to detach before that
       if (this.sessions.has(tabId)) return; // a new call wants it again
     }
-    // A button left down would turn the user's next move into a drag.
-    for (const [method, params] of s.held.values())
+    // A button left down would turn the user's next move into a drag. An open dialog would keep the answer waiting.
+    for (const [method, params] of s.log.dialog ? [] : s.held.values())
       await this.api?.sendCommand({ tabId }, method, params).catch(() => undefined);
     try {
       await this.api?.detach({ tabId });

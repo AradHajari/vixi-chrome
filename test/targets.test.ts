@@ -125,6 +125,20 @@ describe("near", () => {
     install(`<div><b>Alpha</b><b>Beta</b><button id="b">Edit</button></div>`);
     expect(find({ name: "Edit", near: "Beta" })).toBe("b");
   });
+
+  it("goes by what can be seen, and by what an entry is rather than how it looks", () => {
+    install(`<table>${row("Item 10 <i style='display: none'>Item 1</i>", "ten")}</table>`);
+    expect(find({ name: "Edit", near: "Item 1" })).toContain("are not on the page");
+    const dialog = (look: string) =>
+      `<div role="dialog"><div class="${look}">Delete "Alpha"?</div>
+       <div class="${look}"><p>This cannot be undone.</p><button id="ok">Confirm</button></div></div>`;
+    for (const look of ["p-4 overflow-hidden", "col-12 shadow-sm", "md:order-2 d-flex w-full"]) {
+      install(dialog(look));
+      expect(find({ name: "Confirm", near: "Alpha" })).toBe("ok");
+    }
+    install(dialog("p-4 order-item"));
+    expect(find({ name: "Confirm", near: "Alpha" })).toMatch(/^no_element/);
+  });
 });
 
 describe("a list that is open", () => {
@@ -174,6 +188,14 @@ describe("a list that is open", () => {
     expect(call("resolve", { selector: "#c", scroll: false }).open).toBe(true);
     expect(option(refOf("#c")).ref).toBe(refOf("#c > div"));
     expect(call("list_open", { ref: refOf("#c") }).open).toBe(false); // nothing to close
+  });
+
+  it("shows what is picked already, however that is written, and not in its label", () => {
+    install(`<div><label id="l">Sauces: Mayo, Ketchup</label>
+      <div id="c" role="combobox" aria-labelledby="l"><b>Mayo,Pesto</b><b>Blue cheese ×</b></div></div>`);
+    const holds = (name: string) => call("holds", { ref: refOf("#c"), name }).holds as boolean;
+    expect(["Mayo", "Pesto", "Blue cheese"].map(holds)).toEqual([true, true, true]);
+    expect(["Ketchup", "Blue", "Sauces: Mayo"].map(holds)).toEqual([false, false, false]);
   });
 
   it("is scrolled, and not the page around it", () => {
@@ -234,6 +256,13 @@ describe("what a page holds", () => {
     ]);
     said.push(call("find", { query: "tok" }), call("find", { query: "password card number" }));
     expect(JSON.stringify(said)).not.toMatch(/s3cret|4242/);
+    // A text area holds its text as the content of the element, also in a slot, or as the only text there is.
+    install(`<my-card><textarea name="api_token">s3cret-3</textarea></my-card>`);
+    const card = document.querySelector("my-card")!.attachShadow({ mode: "open" });
+    card.innerHTML = `<button aria-describedby="x">Copy <slot></slot></button>`;
+    const seen = [call("snapshot"), call("text"), call("find", { query: "copy" })];
+    expect(JSON.stringify(seen)).toContain("Copy");
+    expect(JSON.stringify(seen)).not.toContain("s3cret");
     install('<input id="b" type="submit" value="Send it">');
     expect(call("hover_info", { selector: "#b" }).name).toBe("Send it"); // what a button says is its name
   });

@@ -346,12 +346,12 @@
       if (display === "none") return; // nobody sees it (a menu's shortcut letter, say)
       var gap = tagOf(c) === "br" || display !== "inline" ? " " : "";
       s += gap;
-      walk(c.shadowRoot || c);
+      walk((c.shadowRoot || c).childNodes);
       s += gap;
     };
-    var walk = function (n) {
-      if (s.length > 200) return;
-      for (var c = n.firstChild; c; c = c.nextSibling) {
+    var walk = function (nodes) {
+      for (var i = 0; i < nodes.length && s.length <= 200; i++) {
+        var c = nodes[i];
         if (c.nodeType === 3) s += c.nodeValue;
         else if (c.nodeType === 1) {
           var tg = tagOf(c);
@@ -360,10 +360,7 @@
           if (tg === "slot" && c.assignedNodes) {
             var an = c.assignedNodes({ flatten: true });
             if (an.length) {
-              for (var k = 0; k < an.length; k++) {
-                if (an[k].nodeType === 3) s += an[k].nodeValue;
-                else if (an[k].nodeType === 1) descend(an[k]);
-              }
+              walk(an);
               continue;
             }
           }
@@ -377,7 +374,7 @@
         }
       }
     };
-    walk(el.shadowRoot || el);
+    walk((el.shadowRoot || el).childNodes);
     s = squash(s);
     if (s) return s;
     v = el.getAttribute("title");
@@ -1044,7 +1041,7 @@
         for (var c = n.firstChild; c; c = c.nextSibling) {
           if (c.nodeType === 3) parts.push(c.nodeValue);
           else if (c.nodeType === 1) {
-            if (SKIP[tagOf(c)] || isHidden(c, styleOf(c))) continue;
+            if (SKIP[tagOf(c)] || tagOf(c) === "textarea" || isHidden(c, styleOf(c))) continue;
             var block = !INLINE[tagOf(c)];
             if (block) parts.push("\n");
             rec(c.shadowRoot || c);
@@ -1161,7 +1158,7 @@
    * it is then. The iframe itself may be taller than the window.
    */
   function reveal(a) {
-    var el = byRef(a.ref);
+    var el = target(a, false);
     var r = el.getBoundingClientRect();
     var at = { x: a.x - r.left, y: a.y - r.top };
     var place = function () {
@@ -1180,8 +1177,7 @@
       });
     };
     for (var n = around(el); n && n !== document.documentElement; n = around(n))
-      if (/auto|scroll|hidden/.test((styleOf(n) || {}).overflowY))
-        bring(n, n.getBoundingClientRect());
+      if (isScrollableStyle(styleOf(n))) bring(n, n.getBoundingClientRect());
     bring(root, { left: 0, top: 0, right: v.w, bottom: v.h });
     return place();
   }
@@ -1227,10 +1223,10 @@
   }
 
   function contains(a, b) {
-    // a contains b, across shadow boundaries.
+    // a contains b as they are drawn: across shadow boundaries, and with b in the slot that shows it.
     while (b) {
       if (a === b) return true;
-      b = b.parentNode || (b.host ? b.host : null);
+      b = b.assignedSlot || b.parentNode || b.host;
     }
     return false;
   }
@@ -1463,6 +1459,7 @@
   var pressedOn = "";
   /** Called with the pointer on the element `ref`: where it has to be now, if the page has moved. */
   function aim(a) {
+    aimed = null;
     var res = resolve({ ref: a.ref, scroll: false });
     aimed = byRef(a.ref);
     if (
@@ -1475,8 +1472,10 @@
   }
   function onPress(e) {
     if (!e.isTrusted || !aimed) return;
-    var top = e.composedPath()[0];
-    if (top.nodeType === 1 && !reaches(aimed, top)) pressedOn = describeEl(top);
+    // The path is from before the page saw the press: it may have drawn the inside of a button anew since.
+    var path = e.composedPath();
+    if (path.indexOf(aimed) < 0 && path[0].nodeType === 1 && !reaches(aimed, path[0]))
+      pressedOn = describeEl(path[0]);
     aimed = null;
   }
   /** What got the press instead of the element it was for; "" when it was that. */
@@ -3181,12 +3180,24 @@
     });
   }
 
-  /** Classes that say how a box looks (Tailwind, Bootstrap), not what it is. */
-  var LOOKS =
-    /^(?:[\w-]+:)*-?(?:(?:[mp][trblxyse]?|[wh]|gap|space|text|font|bg|border|rounded|items|justify|min|max)-.+|flex.*|grid|block|relative|border|rounded)$/;
+  /** Classes that say how a box looks (Tailwind, Bootstrap), not what it is: "order-2" is one, "order-item" is not. */
+  var LOOKS = new RegExp(
+    "^(?:[\\w-]+:)*-?(?:" +
+      [
+        "(?:[mp][trblxyse]?|[whdz]|gap|space|text|font|leading|tracking|bg|border|divide|ring|outline|rounded|shadow|opacity|items|justify|min|max|overflow|duration|ease|delay|animate|cursor|pointer-events|whitespace|line-clamp|backdrop|translate)-.+",
+        "(?:top|right|bottom|left|start|end|inset|inset-[xy]|size|basis|order|col|row|scale|rotate|grid-cols|grid-rows)-(?:\\d.*|\\[.+|auto|full|px|first|last|none|(?:span|start|end|sm|md|lg|xl|xxl)(?:-.+)?)",
+        "(?:self|content|place-\\w+|object|float|align|select|position|break|shrink|grow)-(?:\\d+|auto|start|end|center|between|around|evenly|stretch|baseline|cover|contain|fill|none|left|right|top|middle|bottom|text|all|words|keep|relative|absolute|fixed|sticky|static)",
+        "(?:flex|inline).*|grid|block|container|relative|absolute|fixed|sticky|static|border|rounded|shadow|ring|outline|truncate|grow|shrink|transition|transform|uppercase|lowercase|capitalize|italic|underline|visible|antialiased",
+      ].join("|") +
+      ")$",
+  );
   /** What a box is made of: the entries of a list are made alike, the head and the body of a card are not. */
   function shapeOf(el) {
     return Array.prototype.map.call(el.children, tagOf).join();
+  }
+  /** What an entry of a list has in common with the others. */
+  function kindOf(el) {
+    return el.className + "\n" + shapeOf(el);
   }
   function shareClass(a, b) {
     return Array.prototype.some.call(a.classList, function (c) {
@@ -3194,8 +3205,8 @@
     });
   }
 
-  /** Rows, entries and cards: `b` is one more like `a`. */
-  function alike(a, b) {
+  /** Rows, entries and cards: `b` is one more like `a`. `kinds`: how many there are of each kind in a box. */
+  function alike(a, b, kinds) {
     var role = b.getAttribute("role");
     if (a === b || tagOf(a) !== tagOf(b) || a.getAttribute("role") !== role) return false;
     if (tagOf(b) === "tr") return !!b.querySelector("td"); // not the header
@@ -3212,20 +3223,19 @@
     // Beside each other they are cards when they are made of the same parts, or else the columns of a row.
     if (ra.top < rb.bottom && rb.top < ra.bottom)
       return a.children.length > 1 && shape === shapeOf(b);
-    return (
-      shape === shapeOf(b) ||
-      shareClass(a, b) ||
-      Array.prototype.some.call(a.parentNode.children, function (c) {
-        return c !== a && c.className === a.className && shape === shapeOf(c);
-      })
-    );
+    return shape === shapeOf(b) || shareClass(a, b) || kinds(a.parentNode).get(kindOf(a)) > 1;
   }
 
-  /** The text of a box with a space between its pieces. */
+  /** The text of a box that can be seen, with a space between its pieces. */
   function apart(el) {
     var pieces = [];
     var walk = document.createTreeWalker(el, 4, null);
-    for (var node = walk.nextNode(); node; node = walk.nextNode()) pieces.push(node.nodeValue);
+    for (var node = walk.nextNode(); node; node = walk.nextNode()) {
+      var box = node.parentElement;
+      if (!/\S/.test(node.nodeValue) || !box || tagOf(box) === "textarea" || SKIP[tagOf(box)])
+        continue;
+      if (isRendered(box)) pieces.push(node.nodeValue);
+    }
     return pieces.join(" ");
   }
 
@@ -3243,13 +3253,21 @@
         return known.get(el);
       };
     };
+    var shown = memo(elementText);
     var text = memo(function (el) {
-      return flat(elementText(el));
+      return flat(shown(el));
+    });
+    var kinds = memo(function (parent) {
+      var count = new Map();
+      Array.prototype.forEach.call(parent.children, function (c) {
+        count.set(kindOf(c), (count.get(kindOf(c)) || 0) + 1);
+      });
+      return count;
     });
     // "Item 1" is not in "Item 10". Words may be laid out as boxes with no space between them.
     var has = memo(function (el) {
       if (text(el).indexOf(want) < 0) return false;
-      return hasWord(plain(elementText(el)), words) === 2 || hasWord(plain(apart(el)), words) === 2;
+      return hasWord(plain(shown(el)), words) === 2 || hasWord(plain(apart(el)), words) === 2;
     });
     var holders = memo(function (parent) {
       return Array.prototype.filter.call(parent.children, has);
@@ -3261,7 +3279,7 @@
       if (mine === el) return false;
       var parts = holders(mine.parentNode);
       var others = parts.every(function (part) {
-        return alike(mine, part);
+        return alike(mine, part, kinds);
       });
       if (!parts.length || !others) return false;
       // Only a cell, or a line of buttons, when it has no words of its own.
@@ -3554,6 +3572,15 @@
     };
   }
 
+  /** Whether `el` is a part of the label next to `control`, which may name values too: "Sauces (Mayo, Pesto)". */
+  function inLabel(el, control) {
+    var ids = (control.getAttribute("aria-labelledby") || "").split(/\s+/);
+    if (contains(control, el)) return false; // it may be labelled by its own value
+    for (var n = el; n && !contains(n, control); n = around(n))
+      if (/^(label|legend)$/.test(tagOf(n)) || (n.id && ids.indexOf(n.id) >= 0)) return true;
+    return false;
+  }
+
   /** Whether the control `ref` shows `name` as one of the values it has, outside its list. */
   function holds(a) {
     var control = byRef(a.ref);
@@ -3565,15 +3592,19 @@
     }
     if (!box) return { holds: false };
     var list = listOf(control);
-    var want = ", " + plain(a.name) + ", ";
+    var values = function (s) {
+      return ", " + plain(s).replace(/\s*[,;×✕✖]\s*/g, ", ") + ", "; // "Mayo,Pesto", "Pesto ×"
+    };
+    var want = values(a.name);
     var found = deepRoots().some(function (r) {
       var inside = r === box.getRootNode() ? box : r.host && contains(box, r.host) ? r : null;
       if (!inside) return false;
       var words = document.createTreeWalker(inside, 4, null);
       for (var node = words.nextNode(); node; node = words.nextNode()) {
         var el = node.parentElement;
-        if ((", " + plain(node.nodeValue) + ", ").indexOf(want) < 0) continue;
+        if (values(node.nodeValue).indexOf(want) < 0) continue;
         if (!el || !isShown(el) || (list && contains(list, el))) continue;
+        if (inLabel(el, control)) continue;
         if (!closestOut(el, "[role=listbox],[role=option]")) return true;
       }
       return false;

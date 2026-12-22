@@ -250,8 +250,7 @@ export function screenshotTools(d: ToolDeps): Record<string, ToolFn> {
       try {
         if (!indicator.edge) await indicator.clear();
         const data = await withCdp(
-          cdp,
-          id,
+          s,
           () =>
             cdpScreenshot(
               cdp,

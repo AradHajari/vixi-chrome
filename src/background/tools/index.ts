@@ -176,8 +176,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           // chrome.tabs.goBack skips entries Chrome marks "skippable" (pages that navigated without a user
           // gesture, e.g. every extension-driven navigation); the debugger's history walks the real list.
           await withCdp(
-            cdp,
-            id,
+            s,
             async () => {
               const h = await cdp.send<{ currentIndex: number; entries: Array<{ id: number }> }>(
                 id,
@@ -359,8 +358,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         const position = () =>
           agentCall<Pos>(id, "scroll", { x: under.x, y: under.y, dy: 0 }, under.frameId);
         const before = await withCdp(
-          cdp,
-          id,
+          s,
           async () => {
             const p = await position().catch(() => null);
             s.signal.throwIfAborted();
@@ -416,8 +414,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       await agentCall(id, "scripted", { ms: 300_000 }).catch(() => undefined);
       const value = await allowDialog(
         withCdp(
-          cdp,
-          id,
+          s,
           async () => {
             interface Evaluated {
               result: {
