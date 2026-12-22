@@ -1,0 +1,288 @@
+{
+  "date": "2026-12-22T05:56:33.894Z",
+  "totals": [
+    {
+      "server": "vixi-chrome",
+      "toolList": 3565,
+      "tasksDone": 8,
+      "calls": 30,
+      "tokens": 2894,
+      "contextRead": 141749,
+      "ms": 5348
+    },
+    {
+      "server": "@playwright/mcp@0.0.88",
+      "toolList": 4073,
+      "tasksDone": 8,
+      "calls": 38,
+      "tokens": 5247,
+      "contextRead": 203624,
+      "ms": 11391
+    },
+    {
+      "server": "chrome-devtools-mcp@1.17.0",
+      "toolList": 7934,
+      "tasksDone": 8,
+      "calls": 37,
+      "tokens": 3140,
+      "contextRead": 366313,
+      "ms": 14891
+    }
+  ],
+  "rows": [
+    {
+      "task": "Fill in and send a form of 7 fields",
+      "server": "vixi-chrome",
+      "done": 3,
+      "runs": 3,
+      "calls": 3,
+      "tokens": 653,
+      "contextRead": 15207,
+      "ms": 499
+    },
+    {
+      "task": "Fill in and send a form of 7 fields",
+      "server": "@playwright/mcp@0.0.88",
+      "done": 3,
+      "runs": 3,
+      "calls": 6,
+      "tokens": 1093,
+      "contextRead": 32731,
+      "ms": 643
+    },
+    {
+      "task": "Fill in and send a form of 7 fields",
+      "server": "chrome-devtools-mcp@1.17.0",
+      "done": 3,
+      "runs": 3,
+      "calls": 5,
+      "tokens": 823,
+      "contextRead": 49749,
+      "ms": 932
+    },
+    {
+      "task": "Rename a file through a menu that opens late",
+      "server": "vixi-chrome",
+      "done": 3,
+      "runs": 3,
+      "calls": 5,
+      "tokens": 615,
+      "contextRead": 22957,
+      "ms": 860
+    },
+    {
+      "task": "Rename a file through a menu that opens late",
+      "server": "@playwright/mcp@0.0.88",
+      "done": 3,
+      "runs": 3,
+      "calls": 6,
+      "tokens": 889,
+      "contextRead": 31476,
+      "ms": 1639
+    },
+    {
+      "task": "Rename a file through a menu that opens late",
+      "server": "chrome-devtools-mcp@1.17.0",
+      "done": 3,
+      "runs": 3,
+      "calls": 7,
+      "tokens": 515,
+      "contextRead": 65492,
+      "ms": 913
+    },
+    {
+      "task": "Find one value on a long page",
+      "server": "vixi-chrome",
+      "done": 3,
+      "runs": 3,
+      "calls": 2,
+      "tokens": 142,
+      "contextRead": 10898,
+      "ms": 56
+    },
+    {
+      "task": "Find one value on a long page",
+      "server": "@playwright/mcp@0.0.88",
+      "done": 3,
+      "runs": 3,
+      "calls": 2,
+      "tokens": 255,
+      "contextRead": 12577,
+      "ms": 61
+    },
+    {
+      "task": "Find one value on a long page",
+      "server": "chrome-devtools-mcp@1.17.0",
+      "done": 3,
+      "runs": 3,
+      "calls": 2,
+      "tokens": 145,
+      "contextRead": 24011,
+      "ms": 334
+    },
+    {
+      "task": "Use a form inside another site's frame",
+      "server": "vixi-chrome",
+      "done": 3,
+      "runs": 3,
+      "calls": 3,
+      "tokens": 351,
+      "contextRead": 14828,
+      "ms": 510
+    },
+    {
+      "task": "Use a form inside another site's frame",
+      "server": "@playwright/mcp@0.0.88",
+      "done": 3,
+      "runs": 3,
+      "calls": 5,
+      "tokens": 566,
+      "contextRead": 26146,
+      "ms": 628
+    },
+    {
+      "task": "Use a form inside another site's frame",
+      "server": "chrome-devtools-mcp@1.17.0",
+      "done": 3,
+      "runs": 3,
+      "calls": 4,
+      "tokens": 444,
+      "contextRead": 40638,
+      "ms": 597
+    },
+    {
+      "task": "Drag a card to another column",
+      "server": "vixi-chrome",
+      "done": 3,
+      "runs": 3,
+      "calls": 3,
+      "tokens": 212,
+      "contextRead": 14672,
+      "ms": 951
+    },
+    {
+      "task": "Drag a card to another column",
+      "server": "@playwright/mcp@0.0.88",
+      "done": 3,
+      "runs": 3,
+      "calls": 3,
+      "tokens": 319,
+      "contextRead": 16911,
+      "ms": 624
+    },
+    {
+      "task": "Drag a card to another column",
+      "server": "chrome-devtools-mcp@1.17.0",
+      "done": 3,
+      "runs": 3,
+      "calls": 3,
+      "tokens": 165,
+      "contextRead": 32096,
+      "ms": 495
+    },
+    {
+      "task": "Follow a link into a new tab and act there",
+      "server": "vixi-chrome",
+      "done": 3,
+      "runs": 3,
+      "calls": 5,
+      "tokens": 329,
+      "contextRead": 22375,
+      "ms": 863
+    },
+    {
+      "task": "Follow a link into a new tab and act there",
+      "server": "@playwright/mcp@0.0.88",
+      "done": 3,
+      "runs": 3,
+      "calls": 6,
+      "tokens": 732,
+      "contextRead": 30798,
+      "ms": 1153
+    },
+    {
+      "task": "Follow a link into a new tab and act there",
+      "server": "chrome-devtools-mcp@1.17.0",
+      "done": 3,
+      "runs": 3,
+      "calls": 6,
+      "tokens": 334,
+      "contextRead": 56779,
+      "ms": 644
+    },
+    {
+      "task": "Click a button under a cookie banner",
+      "server": "vixi-chrome",
+      "done": 3,
+      "runs": 3,
+      "calls": 4,
+      "tokens": 295,
+      "contextRead": 18503,
+      "ms": 842
+    },
+    {
+      "task": "Click a button under a cookie banner",
+      "server": "@playwright/mcp@0.0.88",
+      "done": 3,
+      "runs": 3,
+      "calls": 5,
+      "tokens": 753,
+      "contextRead": 26665,
+      "ms": 6066
+    },
+    {
+      "task": "Click a button under a cookie banner",
+      "server": "chrome-devtools-mcp@1.17.0",
+      "done": 3,
+      "runs": 3,
+      "calls": 5,
+      "tokens": 305,
+      "contextRead": 48669,
+      "ms": 5613
+    },
+    {
+      "task": "Use a button after the list was redrawn",
+      "server": "vixi-chrome",
+      "done": 3,
+      "runs": 3,
+      "calls": 5,
+      "tokens": 297,
+      "contextRead": 22309,
+      "ms": 767
+    },
+    {
+      "task": "Use a button after the list was redrawn",
+      "server": "@playwright/mcp@0.0.88",
+      "done": 3,
+      "runs": 3,
+      "calls": 5,
+      "tokens": 640,
+      "contextRead": 26320,
+      "ms": 577
+    },
+    {
+      "task": "Use a button after the list was redrawn",
+      "server": "chrome-devtools-mcp@1.17.0",
+      "done": 3,
+      "runs": 3,
+      "calls": 5,
+      "tokens": 409,
+      "contextRead": 48879,
+      "ms": 5363
+    }
+  ],
+  "sample": {
+    "vixi-chrome": {
+      "tokens": 168,
+      "text": "{\"tab\":\"1916323027\",\"url\":\"http://localhost:51105/signup\",\"title\":\"Create an account\",\"truncated\":false}\n\n  - textbox \"First name\" [ref=e1] name=first required\n  - textbox \"Last name\" [ref=e2] name=last required\n  - textbox \"Company\" [ref=e3] name=company\n  - textbox \"City\" [ref=e4] name=city\n  - textbox \"Team size\" [ref=e5] type=number name=size\n  - combobox \"Plan\" [ref=e6] name=plan options=[\"Free\"*, \"Team\", \"Business\"]\n  - checkbox \"I accept the terms\" [ref=e7] name=terms unchecked\n  - button \"Create account\" [ref=e8]"
+    },
+    "@playwright/mcp@0.0.88": {
+      "tokens": 356,
+      "text": "### Page\n- Page URL: http://localhost:51105/signup\n- Page Title: Create an account\n### Snapshot r2\n```yaml\n- generic [active] [ref=e1]:\n  - heading \"Create an account\" [level=1] [ref=e2]\n  - generic [ref=e3]:\n    - paragraph [ref=e4]:\n      - generic [ref=e5]:\n        - text: First name\n        - textbox \"First name\" [required] [ref=e6]\n    - paragraph [ref=e7]:\n      - generic [ref=e8]:\n        - text: Last name\n        - textbox \"Last name\" [required] [ref=e9]\n    - paragraph [ref=e10]:\n      - generic [ref=e11]:\n        - text: Company\n        - textbox \"Company\" [ref=e12]\n    - paragraph [ref=e13]:\n      - generic [ref=e14]:\n        - text: City\n        - textbox \"City\" [ref=e15]\n    - paragraph [ref=e16]:\n      - generic [ref=e17]:\n        - text: Team size\n        - spinbutton \"Team size\" [ref=e18]\n    - paragraph [ref=e19]:\n      - generic [ref=e20]:\n        - text: Plan\n        - combobox \"Plan\" [ref=e21]:\n          - option \"Free\" [selected]\n          - option \"Team\"\n          - option \"Business\"\n    - paragraph [ref=e22]:\n      - generic [ref=e23]:\n        - checkbox \"I accept the terms\" [ref=e24]\n        - text: I accept the terms\n    - button \"Create account\" [ref=e25]\n  - status\n```"
+    },
+    "chrome-devtools-mcp@1.17.0": {
+      "tokens": 278,
+      "text": "## Latest page snapshot\nuid=40_0 RootWebArea \"Create an account\" url=\"http://localhost:51105/signup\"\n  uid=40_1 heading \"Create an account\" level=\"1\"\n  uid=40_2 form\n    uid=40_3 \"First name \"\n    uid=40_4 textbox \"First name\" required\n    uid=40_5 \"Last name \"\n    uid=40_6 textbox \"Last name\" required\n    uid=40_7 \"Company \"\n    uid=40_8 textbox \"Company\"\n    uid=40_9 \"City \"\n    uid=40_10 textbox \"City\"\n    uid=40_11 \"Team size \"\n    uid=40_12 spinbutton \"Team size\" valuemax=\"0\" valuemin=\"0\" valuetext=\"\"\n    uid=40_13 \"Plan \"\n    uid=40_14 combobox \"Plan\" expandable haspopup=\"menu\" value=\"Free\"\n      uid=40_15 option \"Free\" selected\n      uid=40_16 option \"Team\"\n      uid=40_17 option \"Business\"\n    uid=40_18 checkbox \"I accept the terms\"\n    uid=40_19 button \"Create account\"\n  uid=40_20 status atomic live=\"polite\" relevant=\"additions text\"\n"
+    }
+  }
+}

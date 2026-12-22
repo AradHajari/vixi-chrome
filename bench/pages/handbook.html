@@ -1,0 +1,23 @@
+<!doctype html>
+<title>Operations handbook</title>
+<main id="main"></main>
+<script>
+  // A long page with one fact to find: 60 sections with links, and a table in each.
+  const words =
+    "service region window request queue retry backup restore owner review deploy limit alert metric cache".split(
+      " ",
+    );
+  let seed = 7;
+  const pick = () => words[(seed = (seed * 48271) % 2147483647) % words.length];
+  const line = (n) => Array.from({ length: n }, pick).join(" ");
+  main.innerHTML =
+    "<h1>Operations handbook</h1>" +
+    Array.from(
+      { length: 60 },
+      (_, i) => `
+    <section><h2>${i + 1}. ${line(3)}</h2><p>${line(35)} <a href="#s${i}">${line(2)}</a> ${line(25)}.</p>
+    <table><tr><th>Setting</th><th>Value</th></tr>
+    <tr><td>${line(2)}</td><td>${(i * 37) % 90} s</td></tr>
+    <tr><td>${i === 41 ? "Failover timeout" : line(2)}</td><td>${i === 41 ? "340 s" : ((i * 53) % 700) + " s"}</td></tr></table></section>`,
+    ).join("");
+</script>

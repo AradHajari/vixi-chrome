@@ -1,12 +1,12 @@
 {
-  "date": "2026-12-22T04:45:35.314Z",
+  "date": "2026-12-22T05:57:36.473Z",
   "settleMs": 2500,
   "rows": [
     {
       "tool": "vixi-chrome",
       "page": "https://en.wikipedia.org/wiki/Web_browser",
-      "tokens": 6065,
-      "fullTokens": 19304,
+      "tokens": 6052,
+      "fullTokens": 18855,
       "truncated": true
     },
     {
@@ -22,119 +22,119 @@
     {
       "tool": "vixi-chrome",
       "page": "https://news.ycombinator.com/",
-      "tokens": 4824,
-      "fullTokens": 5836,
+      "tokens": 4809,
+      "fullTokens": 5821,
       "truncated": false
     },
     {
       "tool": "@playwright/mcp@0.0.88",
       "page": "https://news.ycombinator.com/",
-      "tokens": 12346
+      "tokens": 12331
     },
     {
       "tool": "chrome-devtools-mcp@1.17.0",
       "page": "https://news.ycombinator.com/",
-      "tokens": 8783
+      "tokens": 8768
     },
     {
       "tool": "vixi-chrome",
       "page": "https://github.com/microsoft/playwright-mcp",
-      "tokens": 6976,
-      "fullTokens": 8605,
+      "tokens": 6981,
+      "fullTokens": 8625,
       "truncated": true
     },
     {
       "tool": "@playwright/mcp@0.0.88",
       "page": "https://github.com/microsoft/playwright-mcp",
-      "tokens": 23272
+      "tokens": 22708
     },
     {
       "tool": "chrome-devtools-mcp@1.17.0",
       "page": "https://github.com/microsoft/playwright-mcp",
-      "tokens": 29958
+      "tokens": 29959
     },
     {
       "tool": "vixi-chrome",
       "page": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/form",
-      "tokens": 6458,
-      "fullTokens": 16382,
+      "tokens": 6460,
+      "fullTokens": 16435,
       "truncated": true
     },
     {
       "tool": "@playwright/mcp@0.0.88",
       "page": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/form",
-      "tokens": 41524
+      "tokens": 41520
     },
     {
       "tool": "chrome-devtools-mcp@1.17.0",
       "page": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/form",
-      "tokens": 22639
+      "tokens": 22666
     },
     {
       "tool": "vixi-chrome",
       "page": "https://www.bbc.com/news",
-      "tokens": 3498,
-      "fullTokens": 3764,
+      "tokens": 3528,
+      "fullTokens": 3780,
       "truncated": false
     },
     {
       "tool": "@playwright/mcp@0.0.88",
       "page": "https://www.bbc.com/news",
-      "tokens": 12624
+      "tokens": 12517
     },
     {
       "tool": "chrome-devtools-mcp@1.17.0",
       "page": "https://www.bbc.com/news",
-      "tokens": 10535
+      "tokens": 10507
     }
   ],
   "speed": [
     {
       "tool": "vixi-chrome",
-      "openMs": 70,
-      "snapshotMs": 19,
-      "typeMs": 42,
-      "clickMs": 424,
+      "openMs": 47,
+      "snapshotMs": 8,
+      "typeMs": 8,
+      "clickMs": 392,
       "tokens": 162
     },
     {
       "tool": "@playwright/mcp@0.0.88",
-      "openMs": 52,
-      "snapshotMs": 5,
-      "typeMs": 34,
-      "clickMs": 555,
+      "openMs": 34,
+      "snapshotMs": 4,
+      "typeMs": 16,
+      "clickMs": 550,
       "tokens": 631
     },
     {
       "tool": "vixi-chrome",
-      "openMs": 37,
-      "snapshotMs": 14,
-      "typeMs": 7,
-      "clickMs": 413,
+      "openMs": 42,
+      "snapshotMs": 17,
+      "typeMs": 6,
+      "clickMs": 389,
       "tokens": 162
     },
     {
       "tool": "@playwright/mcp@0.0.88",
-      "openMs": 37,
-      "snapshotMs": 4,
-      "typeMs": 21,
-      "clickMs": 541,
+      "openMs": 19,
+      "snapshotMs": 3,
+      "typeMs": 12,
+      "clickMs": 547,
       "tokens": 629
     },
     {
       "tool": "vixi-chrome",
-      "openMs": 47,
-      "snapshotMs": 22,
-      "typeMs": 8,
-      "clickMs": 413,
+      "openMs": 46,
+      "snapshotMs": 14,
+      "typeMs": 6,
+      "clickMs": 390,
       "tokens": 162
     },
     {
       "tool": "@playwright/mcp@0.0.88",
-      "openMs": 26,
-      "snapshotMs": 3,
-      "typeMs": 20,
-      "clickMs": 537,
+      "openMs": 19,
+      "snapshotMs": 2,
+      "typeMs": 12,
+      "clickMs": 547,
       "tokens": 629
     }
   ]

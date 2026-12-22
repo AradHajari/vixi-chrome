@@ -1,0 +1,47 @@
+<!doctype html>
+<title>Create an account</title>
+<h1>Create an account</h1>
+<form id="form">
+  <p>
+    <label>First name <input name="first" required /></label>
+  </p>
+  <p>
+    <label>Last name <input name="last" required /></label>
+  </p>
+  <p>
+    <label>Company <input name="company" /></label>
+  </p>
+  <p>
+    <label>City <input name="city" /></label>
+  </p>
+  <p>
+    <label>Team size <input name="size" type="number" /></label>
+  </p>
+  <p>
+    <label
+      >Plan
+      <select name="plan">
+        <option>Free</option>
+        <option>Team</option>
+        <option>Business</option>
+      </select></label
+    >
+  </p>
+  <p>
+    <label><input name="terms" type="checkbox" /> I accept the terms</label>
+  </p>
+  <button>Create account</button>
+</form>
+<p id="done" role="status"></p>
+<script>
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    window.sent = f;
+    // As a server would, a moment later.
+    setTimeout(
+      () => (done.textContent = `Welcome, ${f.first}. Your code is KX-${f.size}-${f.plan}.`),
+      300,
+    );
+  });
+</script>

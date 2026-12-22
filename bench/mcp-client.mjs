@@ -1,10 +1,11 @@
 // Minimal stdio MCP client for the benchmarks: spawns a server, initializes, and exposes call().
 import { spawn } from "node:child_process";
 
-export async function connect(command, args, { env = {}, timeoutMs = 120_000 } = {}) {
+export async function connect(command, args, { env = {}, cwd, timeoutMs = 120_000 } = {}) {
   const child = spawn(command, args, {
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, ...env },
+    cwd,
   });
   let buf = "";
   let nextId = 1;

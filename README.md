@@ -7,7 +7,7 @@ Code, Codex, Cursor, VS Code, Gemini CLI and others) gets 19 `chrome_*` tools to
 second browser profile, no remote-debugging port and no restart of Chrome. It is part of [Vixi](https://tavix.dev) and works
 on its own.
 
-[![An agent looks up five cities on Wikipedia and builds a Google Sheet with formulas and a chart](docs/media/sheets-demo.gif)](https://tavix.dev/chrome)
+[![Gemini Helium looks up five cities on Wikipedia and builds a Google Sheet with formulas and a chart](docs/media/sheets-demo.gif)](https://tavix.dev/chrome)
 
 - **Works in the background.** Real mouse and keyboard input, screenshots and drags in hidden tabs. When a click opens a
   new tab, yours stays in front.
@@ -15,27 +15,27 @@ on its own.
   on its own. Tabs it is not using get no script (only `localhost` pages get a small one, to find the pairing link).
 - **Shows what it does, and stops when told.** The tab in use has a red border, a cursor that says what it is doing, and a
   bar with **Take over** and **Stop**.
-- **Costs few tokens.** Pages are read as a short outline with a handle for each control. Five public pages took 53,891
-  tokens in full, against 124,801 for Playwright MCP and 106,633 for Chrome DevTools MCP
-  ([results and caveats](docs/COMPARISON.md)).
+- **Takes fewer calls, tokens and seconds.** On the same eight tasks an agent needs 30 calls and reads 142k tokens along the
+  way, against 38 and 204k with Playwright MCP and 37 and 366k with Chrome DevTools MCP. All three finish all eight; Vixi
+  takes 5.3 s, the others 11.4 s and 14.9 s ([method, limits and where the others win](docs/COMPARISON.md)).
 - **Treats pages and local programs as hostile.** The server proves its identity before it gets the browser's token,
   secrets are masked in what the agent reads, and uploads come only from folders you allow ([SECURITY.md](SECURITY.md)).
 - **Several agents, one browser.** Each has its own current tab. The browser stays connected when a session ends.
 
 ## See it work
 
-Both videos are at **[tavix.dev/chrome](https://tavix.dev/chrome)**, at their original speed. The waits before the work starts
-are cut, and one before the last steps of the first video; the pauses in between are the model thinking. The agent is Gemini Helium; the recorder is [`scripts/demo.mjs`](scripts/demo.mjs).
+**Gemini Helium** did both of these on its own with Vixi for Chrome, from one written request each. The full videos are at
+**[tavix.dev/chrome](https://tavix.dev/chrome)**; the recorder is [`scripts/demo.mjs`](scripts/demo.mjs).
 
-**Five cities, one spreadsheet** (1 min 37 s; the preview above plays at 4×). The agent reads population and area
-from five Wikipedia tabs, types them into Google Sheets, adds density formulas and totals, formats and sorts the table, inserts
-a titled chart, moves it beside the table, and reads the formulas back to check them. The grid of a sheet is one canvas, so it works from pictures and
-coordinates there.
+**Five cities, one spreadsheet** (above, at 4×). Gemini Helium reads population and area from five Wikipedia tabs, types them
+into Google Sheets, adds density formulas and totals, formats and sorts the table, inserts a titled chart, moves it beside the
+table, and reads the formulas back to check them. The grid of a sheet is one canvas, so it works from pictures and
+coordinates there: 119 steps in 16 batches.
 
-**The Starry Night, by mouse** (8 min 20 s; the preview below plays at 20×). It looks at Van Gogh's painting and
-paints it in [jspaint](https://jspaint.app) with the palette, the fill bucket and 1,031 brush strokes.
+**The Starry Night, by mouse** (below, at 20×). It looks at Van Gogh's painting and paints it in
+[jspaint](https://jspaint.app) with the palette, the fill bucket and 1,031 brush strokes, sent in nine batches.
 
-![An agent paints The Starry Night in jspaint](docs/media/paint-demo.gif)
+![Gemini Helium paints The Starry Night in jspaint](docs/media/paint-demo.gif)
 
 ## Quick start
 
@@ -157,6 +157,7 @@ npm test                   # unit tests
 npm run test:e2e           # the built extension in a real Chromium, with the real server
 npm run bench:schema       # tokens the tool list costs, next to other servers
 npm run bench:pages        # tokens and speed on real pages
+npm run bench:tasks        # the same eight tasks with three servers: calls, tokens, time, and whether each worked
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the setup and what a pull request needs.

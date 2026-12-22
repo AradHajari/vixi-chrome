@@ -1,0 +1,14 @@
+<!doctype html>
+<title>Checkout</title>
+<h1>Checkout</h1>
+<p>Total: $48.00</p>
+<iframe id="frame" title="Discount" width="420" height="140"></iframe>
+<p id="total" role="status"></p>
+<script>
+  // The form is served from another site, as payment and login widgets are.
+  frame.src = location.href.replace("localhost", "127.0.0.1").replace("checkout", "discount");
+  addEventListener(
+    "message",
+    (e) => (total.textContent = `New total: $${e.data === "SAVE20" ? "38.40" : "48.00"}`),
+  );
+</script>

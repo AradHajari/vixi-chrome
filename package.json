@@ -1,6 +1,6 @@
 {
   "name": "vixi-chrome",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "private": true,
   "description": "Let coding agents work in your own signed-in Chrome, in background tabs. Chrome extension and MCP server.",
   "license": "Apache-2.0",
@@ -17,7 +17,8 @@
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "bench:schema": "node bench/schema.mjs",
-    "bench:pages": "vitest run --config vitest.bench.config.ts"
+    "bench:pages": "vitest run --config vitest.bench.config.ts pages",
+    "bench:tasks": "vitest run --config vitest.bench.config.ts tasks"
   },
   "devDependencies": {
     "@types/chrome": "0.3.4",

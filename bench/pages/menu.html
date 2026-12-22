@@ -1,0 +1,47 @@
+<!doctype html>
+<title>Files</title>
+<style>
+  [role="menu"] {
+    position: absolute;
+    border: 1px solid #999;
+    background: #fff;
+    padding: 4px;
+  }
+  [role="menuitem"] {
+    padding: 6px 12px;
+    cursor: pointer;
+  }
+</style>
+<h1>Files</h1>
+<ul>
+  <li>
+    <span class="name">budget.xlsx</span>
+    <button aria-label="More actions for budget.xlsx">…</button>
+  </li>
+  <li>
+    <span class="name">notes.md</span> <button aria-label="More actions for notes.md">…</button>
+  </li>
+</ul>
+<div id="layer"></div>
+<script>
+  // The menu and the rename field are created when asked for, after a moment, as most apps do.
+  for (const b of document.querySelectorAll("li button"))
+    b.onclick = () =>
+      setTimeout(() => {
+        layer.innerHTML =
+          '<div role="menu"><div role="menuitem">Open</div><div role="menuitem">Rename</div><div role="menuitem">Delete</div></div>';
+        layer.querySelectorAll("[role=menuitem]")[1].onclick = () => {
+          layer.innerHTML = "";
+          const name = b.parentElement.querySelector(".name");
+          const field = document.createElement("input");
+          field.setAttribute("aria-label", "New name");
+          field.onkeydown = (e) => {
+            if (e.key !== "Enter") return;
+            name.textContent = field.value;
+            field.replaceWith(name);
+          };
+          name.replaceWith(field);
+          field.focus();
+        };
+      }, 250);
+</script>

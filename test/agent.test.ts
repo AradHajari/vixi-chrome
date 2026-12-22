@@ -439,6 +439,29 @@ describe("page agent", () => {
     expect(s).not.toContain("Just a tooltip");
   });
 
+  it("gives the entries of a menu or tree open inside its item their own refs, at every depth", () => {
+    install(`<table><tr><td id="edit" role="menuitem" aria-haspopup="true">Edit<ul><li><span>Undo</span> <span>Cmd-Z</span></li>
+        <li class="separator"></li><li>Find component</li></ul></td><td role="menuitem">Draw</td></tr></table>
+      <ul role="tree"><li role="treeitem" aria-expanded="true">src <button>New file</button><ul role="group"><li role="treeitem" aria-expanded="true">page
+        <ul role="group"><li role="treeitem" id="file">agent.js</li></ul></li></ul></li></ul>`);
+    const s = call("snapshot", { interactiveOnly: true }).snapshot as string;
+    const lines = s.split("\n").map((l) => l.trim().replace(/ \[ref=e\d+\]/, ""));
+    expect(lines).toEqual([
+      '- menuitem "Edit"',
+      '- menuitem "Undo Cmd-Z"',
+      '- menuitem "Find component"',
+      '- menuitem "Draw"',
+      '- treeitem "src New file" expanded',
+      '- button "New file"',
+      '- treeitem "page" expanded',
+      '- treeitem "agent.js"',
+    ]);
+    document.querySelector("#edit ul")!.setAttribute("style", "display:none");
+    const closed = call("snapshot", { interactiveOnly: true }).snapshot as string;
+    expect(closed).toContain('menuitem "Edit"');
+    expect(closed).not.toContain("Undo");
+  });
+
   it("hover reports the menu that opened, not the closed dropdowns of a toolbar", () => {
     install(`<div role="listbox" aria-expanded="false">Default (Arial)</div>
       <div id="item" role="menuitem">Sort range</div><div role="menu">Sheet A to Z</div>`);
@@ -495,6 +518,25 @@ describe("page agent", () => {
     } finally {
       Element.prototype.getBoundingClientRect = real;
     }
+  });
+
+  it("find gives the row of a match in a table, so the value beside a name comes with it", () => {
+    install(`<table><tr><th>Setting</th><th>Value</th></tr>
+      <tr><td>Failover timeout</td><td>340 s</td></tr></table><p>The failover timeout is long.</p>`);
+    const contexts = call("find", { text: "failover timeout" }).matches.map((m: any) => m.context);
+    expect(contexts).toEqual(["Failover timeout | 340 s", "The failover timeout is long."]);
+  });
+
+  it("gives a named part of the page a ref, to read it alone or to drop something on it", () => {
+    install(`<div role="group" aria-label="Doing"></div><div role="group"><p>loose</p></div>
+      <nav aria-label="Main"><a href="/a">A</a></nav><main><p>text</p></main>`);
+    const s = call("snapshot").snapshot as string;
+    expect(s).toMatch(/- group "Doing" \[ref=e\d+\]/);
+    expect(s).not.toContain("- group\n");
+    expect(s).toMatch(/^- main$/m); // no name, no ref: nothing to pay for
+    const nav = call("snapshot", { ref: refFor(s, "navigation") }).snapshot;
+    expect(nav).toContain('link "A"');
+    expect(nav).not.toContain("text");
   });
 
   it("a snapshot scoped to an iframe gives the frame line the extension expands", () => {

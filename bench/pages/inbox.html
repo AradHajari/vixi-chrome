@@ -1,0 +1,26 @@
+<!doctype html>
+<title>Inbox</title>
+<h1>Inbox</h1>
+<ul id="list"></ul>
+<script>
+  window.archived = [];
+  let mails = ["Ana: lunch", "Ben: invoice", "Cleo: contract"];
+  // The whole list is drawn again when a mail arrives, with new elements and in a new order.
+  const draw = () => {
+    list.innerHTML = mails
+      .map((m) => `<li>${m} <button aria-label="Archive ${m}">Archive</button></li>`)
+      .join("");
+    list
+      .querySelectorAll("button")
+      .forEach(
+        (b, i) =>
+          (b.onclick = () => (
+            archived.push(mails[i]),
+            (mails = mails.filter((x) => x !== mails[i])),
+            draw()
+          )),
+      );
+  };
+  draw();
+  window.arrive = () => ((mails = ["Dev: build failed", ...mails]), draw());
+</script>

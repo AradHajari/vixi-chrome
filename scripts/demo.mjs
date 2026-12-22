@@ -82,9 +82,13 @@ async function record(page) {
     // Some pages repaint all the time with nothing changing: keep only frames that differ.
     if (f.data === rec.last) return;
     rec.last = f.data;
+    // More pictures than the video can show would only fill the disk: a newer one then replaces the last. It is never
+    // simply dropped, or the video would miss how things ended up before a pause.
+    const t = Date.now() / 1000;
+    if (rec.shots.length > 1 && t - rec.shots.at(-2).t < speed / fps) rec.shots.pop();
     const file = join(frames, `${String(rec.shots.length).padStart(6, "0")}.jpg`);
     writeFileSync(file, Buffer.from(f.data, "base64"));
-    rec.shots.push({ file, t: Date.now() / 1000, rec });
+    rec.shots.push({ file, t, rec });
     rec.url = page.url();
   });
   await cdp
@@ -231,7 +235,7 @@ async function titleCard(text, seconds) {
     <div style="display:flex;align-items:center;gap:10px;color:#f87171;font-weight:600;letter-spacing:.02em">
     <span style="width:12px;height:12px;border-radius:50%;background:#ef4444"></span>Vixi for Chrome</div>
     <div style="margin-top:18px;font-size:34px;line-height:1.3;font-weight:600">${esc(text)}</div>
-    <div style="margin-top:22px;color:#a1a1aa">Uncut: ${took} of work at ${rate}</div></div></body>`);
+    <div style="margin-top:22px;color:#a1a1aa">${took} of work at ${rate}</div></div></body>`);
   const file = join(work, "title.jpg");
   await page.screenshot({ path: file, type: "jpeg", quality: 95 });
   await page.close();

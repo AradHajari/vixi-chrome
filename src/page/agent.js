@@ -22,7 +22,7 @@
  */
 (function () {
   "use strict";
-  var VERSION = "15";
+  var VERSION = "16";
   var root = typeof window !== "undefined" ? window : globalThis;
   if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
@@ -298,7 +298,8 @@
     return "";
   }
 
-  function contentName(el) {
+  /** `without`: an element whose text is left out. */
+  function contentName(el, without) {
     var v = el.getAttribute("aria-label");
     if (v && squash(v)) return squash(v);
     v = el.getAttribute("aria-labelledby");
@@ -309,6 +310,7 @@
     var s = "";
     // Inline elements are part of the word around them ("So<u>r</u>t range"); anything laid out as a box starts a new one.
     var descend = function (c) {
+      if (c === without) return;
       var display = (styleOf(c) || {}).display;
       if (display === "none") return; // nobody sees it (a menu's shortcut letter, say)
       var gap = tagOf(c) === "br" || display !== "inline" ? " " : "";
@@ -501,6 +503,8 @@
       return { role: "img", kind: "img" };
     }
     if (role && LANDMARK_ROLES[role]) return { role: role, kind: "landmark" };
+    if (role === "group" && (el.getAttribute("aria-label") || el.getAttribute("aria-labelledby")))
+      return { role: "group", kind: "landmark" };
     if (LANDMARKS[t]) return { role: LANDMARKS[t], kind: "landmark" };
     if (t === "header" && !el.closest("article,section,main,aside,nav"))
       return { role: "banner", kind: "landmark" };
@@ -514,6 +518,9 @@
       var box = el.getBoundingClientRect();
       if (box.width >= 64 && box.height >= 64) return { role: "canvas", kind: "action" };
     }
+    // The entries of a menu whose author gave only the menu itself a role.
+    if (t === "li" && !role && !el.querySelector("li,a,button") && el.closest("[role=menuitem]"))
+      return /\S/.test(el.textContent) ? { role: "menuitem", kind: "action" } : null;
     // Generic clickables: inline handlers, focusable via tabindex, or a pointer cursor that starts here.
     var tabindex = el.getAttribute("tabindex");
     if (
@@ -550,6 +557,16 @@
       )
         n++;
     return n;
+  }
+
+  /**
+   * The open list inside a menu or tree item (a submenu, a folder's files). Its entries are targets of their own: they
+   * get their own lines and are not part of the item's name.
+   */
+  function itemList(el, role) {
+    if (!/^(menuitem|menuitemcheckbox|menuitemradio|treeitem)$/.test(role)) return null;
+    var list = el.querySelector("[role=menu],[role=group],ul,ol");
+    return list && !isHidden(list, styleOf(list)) && !zeroSize(list) ? list : null;
   }
 
   function describeAction(el, role) {
@@ -611,7 +628,7 @@
         root.top === root ? size + " at " + Math.round(cb.x) + "," + Math.round(cb.y) : size,
       );
     } else {
-      name = contentName(el);
+      name = contentName(el, itemList(el, role));
       var ac = el.getAttribute("aria-checked");
       if (ac) bits.push(ac === "true" ? "checked" : ac === "mixed" ? "mixed" : "unchecked");
       var ap = el.getAttribute("aria-pressed");
@@ -808,7 +825,14 @@
             "]" +
             (d.bits.length ? " " + d.bits.join(" ") : ""),
         );
-        if (n.getAttribute("role") === "option" || n.getAttribute("role") === "menuitem") continue;
+        var list = itemList(n, c.role);
+        if (list) {
+          walkActionsOnly(snap, n, depth + 1, list);
+          walk(snap, list, depth + 1, false, noText);
+          snap.flush();
+          continue;
+        }
+        if (c.role === "option" || c.role === "menuitem") continue;
         // Descend into composite widgets only for nested actionables (e.g. a link inside a [role=button] card).
         if (
           t !== "input" &&
@@ -849,12 +873,15 @@
           (n.getAttribute("aria-labelledby")
             ? textOfIds(n, n.getAttribute("aria-labelledby"))
             : "");
+        var scrolls = scrollBox(n, st);
         snap.push(
           depth,
           "- " +
             c.role +
             (label ? " " + q(clip(label, 80)) : "") +
-            (scrollBox(n, st) ? " [ref=" + refOf(n) + "] scrollable " + scrollInfo(n) : ""),
+            // A part of the page with a name of its own is one to read alone, or to drop something on.
+            (label || scrolls ? " [ref=" + refOf(n) + "]" : "") +
+            (scrolls ? " scrollable " + scrollInfo(n) : ""),
         );
         walk(snap, n, depth + 1, pointerCtx);
         snap.flush();
@@ -862,11 +889,11 @@
     }
   }
 
-  function walkActionsOnly(snap, parent, depth) {
+  function walkActionsOnly(snap, parent, depth, without) {
     var kids = childrenOf(parent);
     for (var i = 0; i < kids.length; i++) {
       var n = kids[i];
-      if (n.nodeType !== 1) continue;
+      if (n.nodeType !== 1 || n === without) continue;
       var t = tagOf(n);
       if (SKIP[t]) continue;
       var st = styleOf(n);
@@ -884,7 +911,9 @@
             "]" +
             (d.bits.length ? " " + d.bits.join(" ") : ""),
         );
-      } else walkActionsOnly(snap, n, depth);
+        var list = itemList(n, c.role);
+        if (list) walkActionsOnly(snap, list, depth + 1);
+      } else walkActionsOnly(snap, n, depth, without);
     }
   }
 
@@ -2288,6 +2317,20 @@
   }
 
   // ------------------------------------------------------------------ find / select text
+  /** The row a table cell is in: what was looked for is usually the name, and what is wanted the cell next to it. */
+  function rowText(el) {
+    var cell = el.closest("td,th,[role=cell],[role=gridcell],[role=rowheader]");
+    var row = cell && cell.closest("tr,[role=row]");
+    if (!row) return "";
+    var text = Array.prototype.map
+      .call(row.children, function (c) {
+        return squash(c.textContent);
+      })
+      .filter(Boolean)
+      .join(" | ");
+    return text.length <= 200 ? text : ""; // a table used for layout
+  }
+
   function find(a) {
     if (a.query != null && String(a.query).trim() && (a.text == null || a.text === ""))
       return findByQuery(a);
@@ -2328,7 +2371,10 @@
             var vh = root.innerHeight || document.documentElement.clientHeight;
             matches.push({
               text: val.substr(at, needle.length),
-              context: clip(val.slice(Math.max(0, at - 60), at + needle.length + 60), 200),
+              context: clip(
+                rowText(pe) || val.slice(Math.max(0, at - 60), at + needle.length + 60),
+                200,
+              ),
               tag: tagOf(pe),
               ref: refOf(pe),
               in_viewport: rc.bottom > 0 && rc.right > 0 && rc.top < vh && rc.left < vw,

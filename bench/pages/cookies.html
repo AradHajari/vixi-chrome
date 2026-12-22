@@ -1,0 +1,30 @@
+<!doctype html>
+<title>Newsletter</title>
+<style>
+  #banner {
+    position: fixed;
+    inset: 0;
+    background: #0008;
+  }
+  #banner div {
+    position: absolute;
+    inset: auto 0 0;
+    background: #fff;
+    padding: 24px;
+  }
+</style>
+<h1>Newsletter</h1>
+<button id="join">Subscribe</button>
+<p id="state" role="status">Not subscribed</p>
+<div id="banner">
+  <div>
+    We use cookies. <button id="accept">Accept all</button> <button id="reject">Reject all</button>
+  </div>
+</div>
+<script>
+  window.log = [];
+  join.onclick = () => (log.push("join"), (state.textContent = "Subscribed"));
+  accept.onclick = () => (log.push("accept"), banner.remove());
+  reject.onclick = () => (log.push("reject"), banner.remove());
+  banner.onclick = (e) => e.target === banner && log.push("backdrop");
+</script>

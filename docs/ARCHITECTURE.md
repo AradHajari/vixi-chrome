@@ -18,6 +18,7 @@ This document explains how each one is solved, and why it is solved that way.
 - [The debugger: real input in a background tab](#the-debugger-real-input-in-a-background-tab)
 - [Batches: when to wait](#batches-when-to-wait)
 - [Reading a page](#reading-a-page)
+- [Where the tokens and the seconds go](#where-the-tokens-and-the-seconds-go)
 - [Screenshots without a flash](#screenshots-without-a-flash)
 - [Security](#security)
 - [Tests](#tests)
@@ -213,8 +214,14 @@ The page agent walks the DOM, including open shadow roots, and writes one line f
 - button "Place order" [ref=e9]
 ```
 
-On five public pages, the text of the whole page in this form took 53,891 tokens, where Playwright MCP's snapshot took
-124,801 ([method and results](COMPARISON.md)). The default leaves out what cannot be acted on, and is smaller again.
+On five public pages, the text of the whole page in this form took 53,516 tokens, where Playwright MCP's snapshot took
+124,111 ([method and results](COMPARISON.md)). The default leaves out what cannot be acted on, and is smaller again.
+
+**Named parts have a ref too.** A region, group or form with a label gets one, even though it cannot be clicked.
+The agent can then read only that part, or drop a card into a column that has nothing in it yet.
+
+**`find` answers with the line, not the page.** It returns the elements that match and a little of the text around each. For a
+match in a table, that is the whole row, because the value next to it is usually what was asked for.
 
 **A ref is the element itself.** `e9` maps to a `WeakRef`, not to a selector. It still works when the page around the button
 changes, it cannot come to mean another button, and it does not keep a removed one in memory.
@@ -226,6 +233,29 @@ vouches for which window the answer came from. With the tree known, the outlines
 
 **What the user did** is reported too. The page agent counts trusted clicks, keys and scrolls that Vixi did not send. The
 next result says that the user used the tab, so the agent reads the page again rather than overwriting their work.
+
+## Where the tokens and the seconds go
+
+A model remembers nothing between requests. Its client sends the tool list, every call and every result again each time, so
+what a task costs to read is
+
+```
+tool list × (calls + 1) + Σ (tokens of call i and its result) × (requests after it)
+```
+
+Every part of it is a design decision:
+
+- **The tool list** is in every request, so it is kept short: 19 tools, 3,565 tokens. The steps of `chrome_batch` take the
+  same arguments as the single tools and refer to them, rather than repeating their schemas.
+- **The number of calls** counts twice, in tokens and in seconds, because the model thinks for seconds before each. Batches
+  are therefore the largest saving there is, and most of the engineering above exists so that one can run to its end:
+  steps that wait for their own target, refs that survive changes, a check for what covers the target.
+- **The size of a result.** An action answers with one line: what was hit, and what changed. It does not attach the page.
+  `chrome_batch` with `snapshot: true` does, when the agent knows that it will want to look.
+- **Failing early.** A target that is covered or gone is reported at once, with the reason. Waiting in case it comes back
+  costs five seconds and then the same message.
+
+[COMPARISON.md](COMPARISON.md) measures the result on eight tasks, next to Playwright MCP and Chrome DevTools MCP.
 
 ## Screenshots without a flash
 
@@ -265,7 +295,9 @@ scripts, uploads or closing tabs, so a client that asks the user before those to
 - **End-to-end tests** run the built extension in a real Chromium, paired with the real server. They check what only a browser
   can show: that the user's tabs get no script, that a popup gives the tab back, that Stop works in the middle of a batch,
   that a screenshot does not resize the page, and that a program squatting on the port gets nothing.
-- **Benchmarks** ([`bench/`](../bench)) compare tokens and speed with other browser MCP servers, at pinned versions.
+- **Benchmarks** ([`bench/`](../bench)) do the same tasks and reads with other browser MCP servers, at pinned versions, and
+  check on the page whether each task was done. They find our mistakes too: the first run showed that `find` left out the
+  value next to a match in a table, and that an empty column could not be named as a place to drop a card.
 
 Type checking, formatting, unit and end-to-end tests run on every push, on Node.js 22 and 24.
 

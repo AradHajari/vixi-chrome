@@ -1,0 +1,47 @@
+<!doctype html>
+<title>Board</title>
+<style>
+  body {
+    font: 14px sans-serif;
+    user-select: none;
+  }
+  .column {
+    position: absolute;
+    top: 80px;
+    width: 220px;
+    height: 320px;
+    background: #eee;
+    padding: 8px;
+  }
+  .card {
+    background: #fff;
+    border: 1px solid #bbb;
+    padding: 12px;
+    margin-bottom: 8px;
+    cursor: grab;
+  }
+</style>
+<h1>Board</h1>
+<div class="column" id="todo" role="group" aria-label="To do" style="left: 20px">
+  <div class="card" id="card" role="button" tabindex="0">Fix login</div>
+</div>
+<div class="column" id="doing" role="group" aria-label="Doing" style="left: 300px"></div>
+<script>
+  // Dragging with pointer events and a threshold, as most board and canvas libraries do.
+  let from = null,
+    dragging = false;
+  card.onpointerdown = (e) => (from = [e.clientX, e.clientY]);
+  addEventListener("pointermove", (e) => {
+    if (!from) return;
+    if (!dragging && Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 8) return;
+    dragging = true;
+    card.style.pointerEvents = "none";
+    card.style.transform = `translate(${e.clientX - from[0]}px, ${e.clientY - from[1]}px)`;
+  });
+  addEventListener("pointerup", (e) => {
+    if (dragging) document.elementFromPoint(e.clientX, e.clientY)?.closest(".column")?.append(card);
+    card.style = "";
+    from = null;
+    dragging = false;
+  });
+</script>
