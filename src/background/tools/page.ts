@@ -5,7 +5,7 @@ import { blockedError, pageGuardPattern } from "./policy";
 
 export const AGENT_FILE = "page/agent.js";
 /** Must equal VERSION in page/agent.js: a tab still running an older agent gets the new one injected. */
-export const AGENT_VERSION = "19";
+export const AGENT_VERSION = "20";
 
 /** Chrome's error page (a mistyped or unreachable address): chrome-error:// documents and the scripting/CDP texts for them. */
 export const PAGE_LOAD_FAILED_RE = /showing error page|chrome-error:\/\/|net::ERR_[A-Z_]+/i;
@@ -208,7 +208,7 @@ export async function agentCallAll<T = Record<string, unknown>>(
   const failing = (e: unknown): never => {
     throw mapScriptingError(e);
   };
-  // First the agent in every frame that lacks it: `frames` in one waits for the answers of the others.
+  // First the agent in every frame that lacks it.
   const ready = await chrome.scripting
     .executeScript({ ...everywhere, func: hasAgent, args: [AGENT_VERSION] })
     .catch(failing);

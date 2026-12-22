@@ -286,12 +286,15 @@ the new page, once it has loaded and has its data.
 **A ref is the element itself.** `e9` maps to a `WeakRef`, not to a selector. It still works when the page around the button
 changes, it cannot come to mean another button, and it does not keep a removed one in memory.
 
-**Iframes** each run their own page agent. A parent page cannot look into a frame from another site, so the frames find each
-other with `postMessage`: the parent asks each `<iframe>`, the child answers with a random key, and the browser itself
-vouches for which window the answer came from. With the tree known, the outlines are joined and the offsets added up.
-`f3:e12` is element 12 in frame 3, and a click on it lands on the right pixel of the page. A frame could answer with
-another's key, to have a click meant for that one. If two answer with the same, neither is placed. Before a click, each page
-around the frame is asked whether that `<iframe>` is on top at that point.
+**Iframes** each run their own page agent. A parent page cannot look into a frame from another site, but each window may see
+which one it is among the frames of the page around it. So a frame says "the third of five", the page says the same of an
+`<iframe>`, and the two belong together. With the tree known, the outlines are joined and the offsets added up. `f3:e12` is
+element 12 in frame 3, and a click on it lands on the right pixel of the page. A page cannot change these places, and where
+two frames could be meant neither is placed. Before a click, each page around the frame is asked whether that `<iframe>` is
+on top at that point.
+
+Up to 1.3.0 the frames found each other with `postMessage`. The page heard those messages too, and one that acts on every
+message it gets, without a look at what is in it, could take Vixi's for one of its own.
 
 **What the user did** is reported too. The page agent counts trusted clicks, keys and scrolls that Vixi did not send. The
 next result says that the user used the tab, so the agent reads the page again rather than overwriting their work.
@@ -307,7 +310,7 @@ tool list × (calls + 1) + Σ (tokens of call i and its result) × (requests aft
 
 Every part of it is a design decision:
 
-- **The tool list** is in every request, so it is kept short: 19 tools, 3,962 tokens. The steps of `chrome_batch` take the
+- **The tool list** is in every request, so it is kept short: 19 tools, 3,985 tokens. The steps of `chrome_batch` take the
   same arguments as the single tools and refer to them, rather than repeating their schemas.
 - **The number of calls** counts twice, in tokens and in seconds, because the model thinks for seconds before each. Batches
   are therefore the largest saving there is, and most of the engineering above exists so that one can run to its end:
@@ -376,8 +379,9 @@ scripts, uploads or closing tabs, so a client that asks the user before those to
   One page is made of traps: a button that moves, a row without the button asked for, a list whose options also stand
   elsewhere, a select that goes back to its old value, a secret in a text field.
 - **Benchmarks** ([`bench/`](../bench)) do the same tasks and reads with other browser MCP servers, at pinned versions, and
-  check on the page whether each task was done. They find our mistakes too: the first run showed that `find` left out the
-  value next to a match in a table, and that an empty column could not be named as a place to drop a card.
+  check on the page whether each task was done. They find our mistakes too: that `find` left out the value next to a match in
+  a table, that an empty column could not be named as a place to drop a card, and that Vixi's messages between frames reached
+  the page.
 
 Type checking, formatting, unit and end-to-end tests run on every push, on Node.js 22 and 24.
 

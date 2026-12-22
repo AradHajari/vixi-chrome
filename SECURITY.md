@@ -59,7 +59,7 @@ within a week.
 - **Pause** cancels the call that is running, a batch included, refuses new ones and lets go of every tab. **Stop** and
   **Take over** do the same for one tab, and closing the tab is refused too. The bar with both stays usable while a batch
   runs. After either, nothing that the ended call had begun goes on: no key, no click, and the debugger is not attached again.
-- An iframe cannot have a click sent elsewhere: one that answers with the key of another is not placed at all, and each page
+- An iframe cannot have a click sent elsewhere: its place comes from the browser, not from the page, and each page
   around a frame is asked whether that frame is on top before it is clicked in.
 - `chrome_handoff` shows the page's real hostname next to the agent's message, so a message cannot pretend to be
   another site.

@@ -23,13 +23,18 @@
         const other = document.createElement("iframe");
         other.src = location.href.replace("localhost", "127.0.0.1");
         document.body.append(other);
-        addEventListener("message", (e) => e.data.embedded && (window.inner = e.data));
+        window.strange = [];
+        addEventListener("message", ({ data }) =>
+          data.embedded ? (window.inner = data) : strange.push(data),
+        );
       } else {
         document.body.style.height = "2000px";
         document.body.innerHTML = '<input value="old" style="margin: 20px" />';
+        let heard = 0;
+        addEventListener("message", () => heard++);
         const tell = () =>
           parent.postMessage(
-            { embedded: true, value: document.querySelector("input").value, y: scrollY },
+            { embedded: true, value: document.querySelector("input").value, y: scrollY, heard },
             "*",
           );
         addEventListener("input", tell);

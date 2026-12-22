@@ -6,8 +6,8 @@
  * (and its refs) unless VERSION differs. Bump VERSION, and AGENT_VERSION in background/tools/page.ts, with any change here.
  *
  * Calling convention: every function in `agent` (end of file) takes ONE argument, a JSON string or a plain object, and
- * returns a JSON STRING (frames() returns a Promise of one). Failures never throw; they return
- * {"error": {"code", "message"}} with the codes of docs/PROTOCOL.md.
+ * returns a JSON STRING. Failures never throw; they return {"error": {"code", "message"}} with the codes of
+ * docs/PROTOCOL.md.
  *
  * Elements are addressed by {ref} (from a snapshot; stable for the life of the page), {selector}, {name, role, near} (the
  * words on it, as a person would say it) or viewport {x, y}.
@@ -25,7 +25,7 @@
  */
 (function () {
   "use strict";
-  var VERSION = "19";
+  var VERSION = "20";
   var root = typeof window !== "undefined" ? window : globalThis;
   if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
@@ -4142,92 +4142,51 @@
   }
 
   // ------------------------------------------------------------------ frames
-  var FRAME_KEY = "k" + Math.random().toString(36).slice(2, 10);
-  var pongWait = null;
-
-  function onMessage(ev) {
-    var d = ev && ev.data;
-    if (!d || typeof d !== "object" || d.__vixi !== 1) return;
-    // Only the embedding page's agent asks: any other window (a sibling or nested frame) gets no key to replay.
-    if (d.t === "ping" && ev.source && ev.source === root.parent && root.parent !== root) {
-      try {
-        ev.source.postMessage({ __vixi: 1, t: "pong", nonce: d.nonce, key: FRAME_KEY }, "*");
-      } catch (e) {
-        /* the parent went away */
-      }
-    } else if (d.t === "pong" && pongWait && d.nonce === pongWait.nonce) {
-      pongWait.got.push({ win: ev.source, key: d.key });
-    }
+  // Windows of any site may see each other's place in the page, so nothing has to be sent: the page would hear a message too.
+  /** Which one a window is among the frames of the one around it: "2/5". An iframe in a shadow root is not among them. */
+  function placeOf(win, around) {
+    for (var i = 0; i < around.length; i++) if (around[i] === win) return i + "/" + around.length;
+    return "?";
   }
-  root.addEventListener("message", onMessage, true);
 
-  function frames(raw) {
-    var a = parseArgs(raw);
+  /** The places of the frames around this one and its own, the outermost first; "" for the page itself. */
+  function pathHere() {
+    var path = [];
+    for (var w = root; w !== w.parent; w = w.parent) path.unshift(placeOf(w, w.parent));
+    return path.join(" ");
+  }
+
+  function frames() {
     var list;
     try {
       list = deepAll("iframe,frame");
     } catch (e) {
       list = [];
     }
-    var nonce = Math.random().toString(36).slice(2);
-    pongWait = { nonce: nonce, got: [] };
-    list.forEach(function (f) {
-      try {
-        if (f.contentWindow)
-          f.contentWindow.postMessage({ __vixi: 1, t: "ping", nonce: nonce }, "*");
-      } catch (e) {
-        /* cross-origin postMessage never throws; a detached frame might */
-      }
-    });
-    var describe = function () {
-      var got = pongWait ? pongWait.got : [];
-      return out({
-        key: FRAME_KEY,
-        url: location.href,
-        title: document.title,
-        top: root === root.top,
-        children: list.map(function (f) {
-          var r = f.getBoundingClientRect();
-          var cs = styleOf(f);
-          var padL = cs ? parseFloat(cs.paddingLeft) || 0 : 0;
-          var padT = cs ? parseFloat(cs.paddingTop) || 0 : 0;
-          var hit = null;
-          for (var i = 0; i < got.length; i++) if (got[i].win === f.contentWindow) hit = got[i];
-          return {
-            key: hit ? hit.key : null,
-            ref: refOf(f),
-            src: f.getAttribute("src") || "",
-            name: f.getAttribute("name") || "",
-            title: f.getAttribute("title") || "",
-            x: r.left + (f.clientLeft || 0) + padL,
-            y: r.top + (f.clientTop || 0) + padT,
-            width: f.clientWidth,
-            height: f.clientHeight,
-            focused: f === deepActive(),
-            hidden: isHidden(f, cs) || (r.width === 0 && r.height === 0),
-          };
-        }),
-      });
-    };
-    return new Promise(function (resolveP) {
-      if (!list.length) {
-        pongWait = null;
-        resolveP(describe());
-        return;
-      }
-      var waited = 0;
-      var tick = function () {
-        waited += 20;
-        if (
-          (pongWait && pongWait.got.length >= list.length) ||
-          waited >= (Number(a.wait_ms) || 160)
-        ) {
-          var res = describe();
-          pongWait = null;
-          resolveP(res);
-        } else setTimeout(tick, 20);
-      };
-      setTimeout(tick, 20);
+    return out({
+      path: pathHere(),
+      url: location.href,
+      title: document.title,
+      top: root === root.top,
+      children: list.map(function (f) {
+        var r = f.getBoundingClientRect();
+        var cs = styleOf(f);
+        var padL = cs ? parseFloat(cs.paddingLeft) || 0 : 0;
+        var padT = cs ? parseFloat(cs.paddingTop) || 0 : 0;
+        return {
+          place: placeOf(f.contentWindow, root),
+          ref: refOf(f),
+          src: f.getAttribute("src") || "",
+          name: f.getAttribute("name") || "",
+          title: f.getAttribute("title") || "",
+          x: r.left + (f.clientLeft || 0) + padL,
+          y: r.top + (f.clientTop || 0) + padT,
+          width: f.clientWidth,
+          height: f.clientHeight,
+          focused: f === deepActive(),
+          hidden: isHidden(f, cs) || (r.width === 0 && r.height === 0),
+        };
+      }),
     });
   }
 
@@ -4353,7 +4312,6 @@
 
   root.__vixiAgentCleanup = function () {
     root.removeEventListener("pointerdown", onPress, { capture: true });
-    root.removeEventListener("message", onMessage, true);
     ACT_EVENTS.forEach(function (t) {
       root.removeEventListener(t, onUser, { capture: true });
     });

@@ -664,18 +664,6 @@ describe("page agent", () => {
     expect(r.iframes).toBe(1);
   });
 
-  it("frames answers a key only to its own parent window", () => {
-    install("<p>x</p>");
-    const got: unknown[] = [];
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: { __vixi: 1, t: "ping", nonce: "n" },
-        source: { postMessage: (m: unknown) => got.push(m) } as unknown as Window,
-      }),
-    );
-    expect(got).toEqual([]);
-  });
-
   it("forgets the files of an upload that failed", () => {
     install('<input id="f" type="file">');
     const b64 = Buffer.from("abc").toString("base64");
@@ -706,16 +694,15 @@ describe("page agent", () => {
     expect(call("scroll", { selector: "#pane", direction: "sideways" }).error.code).toBe("invalid");
   });
 
-  it("frames lists iframes with refs for the extension's frame handshake", async () => {
+  it("frames lists iframes with refs and places", () => {
     install('<iframe id="fr" src="https://child.example/x" title="Child"></iframe>');
-    const r = JSON.parse(await agent().frames!({ wait_ms: 30 }));
+    const r = call("frames");
     expect(r.children).toHaveLength(1);
     expect(r.children[0]).toMatchObject({
       src: "https://child.example/x",
       title: "Child",
-      key: null,
+      place: "?", // happy-dom gives it no window
     });
-    expect(typeof r.key).toBe("string");
-    expect(r.top).toBe(true);
+    expect(r).toMatchObject({ path: "", top: true });
   });
 });

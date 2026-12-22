@@ -1,15 +1,15 @@
 // Iframes: the page agent runs in every frame; this stitches their outlines into the top frame's, and works out where a
 // frame sits in the top viewport (so a trusted click on `f3:e12` lands on the right pixel).
 //
-// How a frame is matched to its <iframe> element without webNavigation: the agent in each frame answers a postMessage
-// ping from its parent with a random key (frames()), and the parent matches `event.source` with each iframe's
-// contentWindow. Each frame reports its own key and its children's (key, ref, rect), which gives the tree and offsets.
+// How a frame is matched to its <iframe> element without webNavigation: each says which one it is among the frames of the
+// page around it (frames() in the page agent). With the places and offsets of every iframe that gives the tree.
 import { redactUrl } from "../../shared/redact";
 import { ToolError } from "../dispatcher";
 import { agentCall, agentCallAll } from "./page";
 
 export interface ChildInfo {
-  key: string | null;
+  /** Which of its page's frames it is, "2/5", or "?" in a shadow root. */
+  place: string;
   ref: string;
   src: string;
   name: string;
@@ -24,7 +24,8 @@ export interface ChildInfo {
 }
 export interface FrameInfo {
   frameId: number;
-  key: string;
+  /** The places of the iframes around it and its own, the outermost first. */
+  path: string;
   url: string;
   title: string;
   top: boolean;
@@ -33,12 +34,12 @@ export interface FrameInfo {
 
 export async function listFrames(tabId: number): Promise<FrameInfo[]> {
   const rows = await agentCallAll<{
-    key: string;
+    path: string;
     url: string;
     title: string;
     top: boolean;
     children: ChildInfo[];
-  }>(tabId, "frames", { wait_ms: 160 });
+  }>(tabId, "frames");
   return rows.map((r) => ({ frameId: r.frameId, ...r.result }));
 }
 
@@ -57,27 +58,26 @@ function addressOf(src: string, base: string): string | null {
   }
 }
 
-/** child frame key -> (parent frame, its <iframe> info). Frames whose handshake failed are matched by URL as a fallback. */
+/** Each frame's id -> the page around it and its <iframe> there. A click must not go to the wrong one, so what is in doubt is left out. */
 function links(frames: FrameInfo[]): Map<number, Link> {
-  const byKey = new Map(frames.map((f) => [f.key, f]));
   const out = new Map<number, Link>();
-  // A page can have one of its frames repeat the key of another. Then neither is placed: a click must not go to the wrong one.
-  const claims = new Map<string, number>();
-  for (const { key } of frames.flatMap((p) => p.children))
-    if (key) claims.set(key, (claims.get(key) ?? 0) + 1);
-  for (const p of frames) {
-    for (const c of p.children) {
-      const f = c.key && claims.get(c.key) === 1 ? byKey.get(c.key) : undefined;
-      if (f) out.set(f.frameId, { parent: p, child: c, frame: f });
+  const at = (parent: FrameInfo, place: string) => `${parent.path} ${place}`.trim();
+  const only = (path: string) => {
+    const [frame, another] = frames.filter((f) => f.path === path);
+    return another ? undefined : frame;
+  };
+  const silent: Array<Omit<Link, "frame"> & { url: string | null }> = [];
+  for (const parent of frames) {
+    const hidden = parent.children.filter((child) => child.place === "?");
+    for (const child of parent.children) {
+      const isKnown = only(parent.path) && (child.place !== "?" || hidden.length === 1);
+      const frame = isKnown ? only(at(parent, child.place)) : undefined;
+      if (frame) out.set(frame.frameId, { parent, child, frame });
+      else silent.push({ parent, child, url: addressOf(child.src, parent.url) });
     }
   }
-  // By address only when that leaves no doubt: one iframe that did not answer, and one frame that nobody spoke for.
-  const silent = frames.flatMap((parent) =>
-    parent.children
-      .filter((child) => !child.key)
-      .map((child) => ({ parent, child, url: addressOf(child.src, parent.url) })),
-  );
-  const unplaced = frames.filter((f) => !f.top && !out.has(f.frameId) && !claims.has(f.key));
+  // Several in shadow roots, or iframes came or went meanwhile: by address, when that leaves no doubt.
+  const unplaced = frames.filter((f) => !f.top && !out.has(f.frameId));
   for (const { url, ...link } of silent) {
     const [frame, another] = unplaced.filter((f) => f.url === url);
     if (frame && !another && silent.filter((s) => s.url === url).length === 1)

@@ -344,7 +344,10 @@ describe("a real browser", () => {
       textOf(await ok("chrome_act", { tab, kind: "scroll", x: 300, y: 250, dy: 400 })),
     );
     expect(scrolled).toMatchObject({ moved: true, scroll_y: 400 });
-    expect(await inner()).toMatchObject({ value: "new", y: 400 });
+    // Neither page hears what Vixi's own code in the two says to each other.
+    expect(await inner()).toMatchObject({ value: "new", y: 400, heard: 0 });
+    const strange = await ok("chrome_evaluate", { tab, expression: "window.strange" });
+    expect(JSON.parse(textOf(strange)).value).toEqual([]);
     await ok("chrome_close", { tab });
   });
 
