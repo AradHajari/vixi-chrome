@@ -13,6 +13,7 @@ import {
 } from "./common";
 import { BATCH_STEPS } from "../../shared/batch";
 import { modMask } from "./keymap";
+import { follower, isShown } from "./cursor";
 import { agentCall } from "./page";
 import { sleep, tabUrl } from "./tabs";
 
@@ -24,8 +25,6 @@ export interface Point {
 const MAX_DRAW_MS = 10_000;
 const MAX_STEPS = 2_000;
 const MAX_STROKES = 50;
-/** How often a stroke being drawn moves the on-page cursor (about 25 times a second). */
-const FOLLOW_MS = 40;
 const STROKE_GAP_MS = 20;
 const MAX_HANDOFF_MS = 900_000;
 
@@ -362,22 +361,8 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
       const arrive = await d.workspace
         .cursor(id, { action: "drag", labelKey: "drawing", x: first.x, y: first.y })
         .catch(() => 0);
-      // Nobody sees the cursor in a background tab: no waiting for it, and no messages to the page for every move.
-      const shown = await chrome.tabs.get(id).then(
-        (t) => t.active,
-        () => false,
-      );
-      if (shown && arrive) await sleep(Math.min(arrive, 500), s.signal);
-      let shownAt = 0;
-      const follow = (p: { x: number; y: number }, force = false) => {
-        const now = Date.now();
-        if (!force && now - shownAt < FOLLOW_MS) return;
-        shownAt = now;
-        if (!shown) return;
-        void d.workspace
-          .cursor(id, { action: "drag", labelKey: "drawing", x: p.x, y: p.y, live: true })
-          .catch(() => 0);
-      };
+      if (arrive && (await isShown(id))) await sleep(Math.min(arrive, 500), s.signal);
+      const follow = await follower(d, id, "drawing");
       await trusted(
         d,
         id,

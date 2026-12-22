@@ -1,12 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  BRIEF_GLIDE_MS,
-  aim,
-  clipName,
-  cursorLabel,
-  hostLabel,
-  safeName,
-} from "../src/background/tools/cursor";
+import { aim, clipName, cursorLabel, hostLabel, safeName } from "../src/background/tools/cursor";
 import { keyMayOpenPopup } from "../src/background/tools/index";
 import { CURSOR_STRINGS, LOCALES, STRINGS } from "../src/page/overlay-i18n";
 import type { OverlayMsg } from "../src/page/overlay";
@@ -205,18 +198,6 @@ describe("aim (the message flow of a tool call)", () => {
     expect(sent).toEqual([{ action: "move", labelKey: "open", labelArg: "example.com" }]);
   });
 
-  it("a drag by an offset ends that far from its start", async () => {
-    const { sent, d } = deps();
-    await aim(
-      d,
-      1,
-      "drag",
-      { from: { x: 10, y: 20 }, dx: 100, dy: -5 },
-      { spec: { x: 10, y: 20 } },
-    );
-    expect(sent[0]).toMatchObject({ action: "drag", x: 10, y: 20, to: { x: 110, y: 15 } });
-  });
-
   it("typing and scrolling carry coordinates when targeted, and rest when untargeted (never leaking typed text)", async () => {
     const { sent, d } = deps();
     await aim(d, 1, "type", { x: 50, y: 60, text: "secret" });
@@ -237,15 +218,12 @@ describe("aim (the message flow of a tool call)", () => {
     expect(sent[1]).toMatchObject({ action: "rightclick", labelKey: "rightclickAny", x: 5, y: 6 });
   });
 
-  it("waits only a moment for the glide in a batch", async () => {
-    const { sent, d } = deps("active", 450);
+  it("asks for a quick glide in a batch, and still waits for the cursor to arrive before it clicks", async () => {
+    const { sent, d } = deps("active", 160);
     const t0 = Date.now();
     await aim(d, 1, "click", { x: 120, y: 80 }, { brief: true });
-    const elapsed = Date.now() - t0;
-    expect(elapsed).toBeGreaterThanOrEqual(25);
-    expect(elapsed).toBeLessThan(200);
-    expect(BRIEF_GLIDE_MS).toBeLessThanOrEqual(100);
-    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ brief: true });
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(155);
   });
 
   it("keyMayOpenPopup only watches for popups on Enter/Space, not editing shortcuts like Meta+a or Ctrl+c", () => {

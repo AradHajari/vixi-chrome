@@ -229,6 +229,19 @@ describe("a real browser", () => {
     expect(second.source_moved).toBeUndefined();
     expect(await boxAt()).toEqual([200, 100]);
 
+    // An object under a pane that the first press only takes away: one drag selects it and moves it.
+    const evaluate = async (expression: string) =>
+      JSON.parse(textOf(await ok("chrome_evaluate", { tab, expression }))).value;
+    const chart = JSON.parse(
+      textOf(await ok("chrome_act", { tab, kind: "drag", x: 180, y: 480, dx: 100, dy: 40 })),
+    );
+    expect(chart).toMatchObject({ dragged: true, selected_first: true });
+    expect(chart.source_moved).toBeUndefined();
+    expect(await evaluate("[chart.offsetLeft, chart.offsetTop]")).toEqual([200, 480]);
+    // A list drawn again after the drop, with another card where this one was: dragged once, not twice.
+    await ok("chrome_act", { tab, kind: "drag", x: 800, y: 120, dx: 0, dy: 120 });
+    expect(await evaluate("[drops, cards.join('')]")).toEqual([1, "BCA"]);
+
     const found = JSON.parse(
       textOf(await ok("chrome_read", { tab, kind: "find", query: "Number" })),
     );

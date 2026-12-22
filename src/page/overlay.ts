@@ -47,11 +47,11 @@ export interface OverlayMsg {
   labelArg?: string;
   /** cursor, action "scroll": which way the chevron points. */
   dir?: "up" | "down";
-  /** cursor, action "drag": where the drag ends. */
-  to?: { x: number; y: number };
   /** cursor: the real pointer is moving (a stroke being drawn): follow it at an even pace, no glide or ripple, and go
    * back to rest only once the updates stop. */
   live?: boolean;
+  /** cursor: get there quickly (a step of a batch, where the real click waits for it). */
+  brief?: boolean;
   state?: OverlayState;
   interactive?: boolean;
   /** interactive: false, only if the bar is in one of these. */
@@ -63,7 +63,7 @@ export interface OverlayMsg {
 
 interface Api {
   version: number;
-  /** "cursor" answers how long the glide (and a drag's second leg) takes, so the extension can time the real input after it. */
+  /** "cursor" answers how long the glide takes, so the extension can time the real input after it. */
   apply: (m: OverlayMsg) => { ms: number } | void;
 }
 
@@ -77,6 +77,7 @@ const NARROW = 640; // below this width the bar spans the bottom: rest sits abov
 const BAR_CLEAR = 60;
 const BACK_MS = 600;
 const SAME_SPOT_MS = 80;
+const BRIEF_MS = 160;
 const LIVE_STEP_MS = 40; // a live update eases over about the time until the next one
 const LIVE_HOLD_MS = 900; // a live cursor stays on the stroke this long after the last update
 const FADE_MS = 3000;
@@ -530,8 +531,8 @@ function build(): Api {
       const dist = cx < 0 ? 0 : Math.hypot(x - cx, y - cy);
       return reduced() || dist < 2 ? 0 : Math.round(clamp(260 + dist * 0.35, 260, 450));
     };
-    const glide = (x: number, y: number) => {
-      const ms = glideMs(x, y);
+    const glide = (x: number, y: number, brief?: boolean) => {
+      const ms = Math.min(glideMs(x, y), brief ? BRIEF_MS : Infinity);
       place(x, y, ms);
       return ms;
     };
@@ -632,7 +633,7 @@ function build(): Api {
         }, LIVE_HOLD_MS);
         return 0;
       }
-      let total = glide(x, y);
+      let total = glide(x, y, m.brief);
       flip(x, y);
       if (action === "click" || action === "dblclick" || action === "rightclick") {
         wait(click, total);
@@ -640,19 +641,6 @@ function build(): Api {
         if (total === 0 && !reduced()) total = SAME_SPOT_MS;
       }
       if (action === "dblclick") wait(click, total + (reduced() ? 0 : 170));
-      if (action === "drag" && m.to && finite(m.to.x) && finite(m.to.y)) {
-        const to = m.to;
-        const hold = reduced() ? 0 : 140;
-        wait(
-          () =>
-            void glide(clamp(to.x, 0, Math.max(0, vw - 2)), clamp(to.y, 0, Math.max(0, vh - 2))),
-          total + hold,
-        );
-        const d2 = reduced()
-          ? 0
-          : Math.round(clamp(260 + Math.hypot(to.x - x, to.y - y) * 0.35, 260, 450));
-        total += hold + d2;
-      }
       // Then back to rest in the corner (with the status it had before, or "Working…"), and fade a few quiet seconds later.
       const back =
         total + (reduced() ? 0 : BACK_MS) + (action === "dblclick" && !reduced() ? 170 : 0);

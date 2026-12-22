@@ -305,22 +305,6 @@ describe("overlay cursor", () => {
     expect(host.style.visibility).toBe("visible");
   });
 
-  it("drag: glides to the start, holds, then to the end", () => {
-    const r = send({
-      op: "cursor",
-      x: 100,
-      y: 100,
-      action: "drag",
-      labelKey: "drag",
-      labelArg: "Card",
-      to: { x: 500, y: 300 },
-    });
-    expect(cur().style.transform).toBe("translate3d(100px, 100px, 0)");
-    vi.advanceTimersByTime(1000);
-    expect(cur().style.transform).toBe("translate3d(500px, 300px, 0)");
-    expect(r.ms).toBeGreaterThan(260 + 140);
-  });
-
   it("live: follows a stroke point by point at an even pace, and goes back to rest only once the updates stop", () => {
     send({ op: "cursor", x: 100, y: 100, action: "drag", labelKey: "dragAny" });
     vi.advanceTimersByTime(500);
@@ -362,6 +346,22 @@ describe("overlay cursor", () => {
     send({ op: "cursor", x: -50, y: 5000, action: "move", labelKey: "clickAny" });
     expect(cur().style.transform).toBe("translate3d(0px, 698px, 0)");
   });
+});
+
+it("a brief glide is quick however far it goes, and says how long it takes", () => {
+  send({ op: "cursor", x: 10, y: 10, action: "click", labelKey: "clickAny" });
+  const far = send({ op: "cursor", x: 900, y: 600, action: "click", labelKey: "clickAny" });
+  const brief = send({
+    op: "cursor",
+    x: 10,
+    y: 10,
+    action: "click",
+    labelKey: "clickAny",
+    brief: true,
+  });
+  expect(far.ms).toBeGreaterThan(400);
+  expect(brief.ms).toBe(160);
+  expect(cur().style.transform).toBe("translate3d(10px, 10px, 0)");
 });
 
 describe("the bar while Vixi sends real input", () => {

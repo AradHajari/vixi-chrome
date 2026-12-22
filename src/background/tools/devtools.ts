@@ -12,7 +12,7 @@ import {
   trusted,
   withCdp,
 } from "./common";
-import { aim } from "./cursor";
+import { aim, follower } from "./cursor";
 import { toTopCoords } from "./frames";
 import { agentCall, frameOf } from "./page";
 import { clipWhole, redactBody } from "../../shared/redact";
@@ -26,31 +26,58 @@ const TEXT_MIME =
 /** Characters of a response body shown to the model. */
 const MAX_BODY = 64 * 1024;
 
-type Center = { x: number; y: number };
+interface Point {
+  x: number;
+  y: number;
+}
+/** An element and its place: the middle and the size of its box. */
+interface Spot extends Point {
+  ref: string;
+  name: string;
+  width: number;
+  height: number;
+}
 
-/** The element under a drag's start point (top frame) and where it is. */
-async function sourceAt(tabId: number, from: unknown): Promise<{ ref: string; at: Center } | null> {
-  const p = await pointFor(tabId, from, "from");
+const placeOf = (tabId: number, ref: string) =>
+  agentCall<Omit<Spot, "ref">>(tabId, "resolve", { ref, scroll: false });
+
+/** What is under a point of the page. */
+async function spotAt(tabId: number, p: Point): Promise<Spot | null> {
   const hit = await agentCall<{ ref?: string; tag?: string }>(tabId, "at", {
     x: p.x,
     y: p.y,
     ref: true,
   });
   if (!hit.ref || /^(iframe|frame|html|body)$/.test(hit.tag ?? "")) return null;
-  const r = await agentCall<Center>(tabId, "resolve", { ref: hit.ref, scroll: false });
-  return { ref: hit.ref, at: { x: r.x, y: r.y } };
+  return { ...(await placeOf(tabId, hit.ref)), ref: hit.ref };
 }
 
-/** false when that element is still exactly where it was; null when it cannot be told (gone or re-rendered). */
-async function movedSince(
-  tabId: number,
-  start: { ref: string; at: Center },
-): Promise<boolean | null> {
-  const r = await agentCall<Center>(tabId, "resolve", { ref: start.ref, scroll: false }).catch(
-    () => null,
-  );
-  if (!r) return null;
-  return Math.abs(r.x - start.at.x) >= 1 || Math.abs(r.y - start.at.y) >= 1;
+const near = (a: number, b: number) => Math.abs(a - b) < 1;
+
+/** false when `was` is still exactly where it was; null when it cannot be told (it is gone or hidden). */
+async function movedSince(tabId: number, was: Spot): Promise<boolean | null> {
+  const now = await placeOf(tabId, was.ref).catch(() => null);
+  if (!now || (!now.width && !now.height)) return null;
+  return !near(now.x, was.x) || !near(now.y, was.y);
+}
+
+/**
+ * The object a press uncovered: `was` was an empty pane over it (no text, no label) that the page has since hidden, and what
+ * is at that point now has the same box. That is how a spreadsheet's chart looks after its first press, which selects it and
+ * ignores the rest of the drag.
+ */
+async function uncovered(tabId: number, was: Spot, at: Point): Promise<Spot | null> {
+  if (was.name) return null;
+  const pane = await placeOf(tabId, was.ref).catch(() => null);
+  if (!pane || pane.width || pane.height) return null;
+  const now = await spotAt(tabId, at).catch(() => null);
+  return now &&
+    near(now.x, was.x) &&
+    near(now.y, was.y) &&
+    near(now.width, was.width) &&
+    near(now.height, was.height)
+    ? now
+    : null;
 }
 
 /** Viewport coordinates of an element or point (top-frame pixels, even for an element inside an iframe). */
@@ -207,7 +234,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
         s.t.id,
         typeof args.value === "string" || typeof args.value === "number" ? "type" : "click",
         args,
-        { wait: false, signal: s.signal },
+        { wait: false, brief: !!s.ctx.batch, signal: s.signal },
       );
       return agentCall(
         s.t.id,
@@ -352,98 +379,105 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
     "browser.drag": tabTool(d, "browser.drag", {}, async (args, s) => {
       const id = s.t.id;
       const steps = Math.max(2, Math.min(num(args.steps) ?? 10, 40));
-      const run = async () => {
-        const a = await pointFor(id, args.from, "from");
-        let b: { x: number; y: number };
-        if (args.to) b = await pointFor(id, args.to, "to");
-        else if (typeof args.dx === "number" || typeof args.dy === "number")
-          b = { x: a.x + (num(args.dx) ?? 0), y: a.y + (num(args.dy) ?? 0) };
-        else throw new ToolError("invalid", "pass to ({ref}, {selector} or {x, y}), or dx / dy");
+
+      const drag = async (a: Point, b: Point) => {
+        const follow = await follower(d, id, "dragAny");
         let dragData: Record<string, unknown> | null = null;
         const off = cdp.listen((tid, method, params) => {
           if (tid === id && method === "Input.dragIntercepted")
             dragData = (params as { data?: Record<string, unknown> }).data ?? null;
         });
-        await cdp.send(id, "Input.setInterceptDrags", { enabled: true }).catch(() => undefined);
-        const mv = (x: number, y: number, down = true) =>
+        const button = (type: string, p: Point, buttons: number) =>
           cdp.send(id, "Input.dispatchMouseEvent", {
-            type: "mouseMoved",
-            x,
-            y,
-            button: down ? "left" : "none",
-            buttons: down ? 1 : 0,
+            type,
+            x: p.x,
+            y: p.y,
+            button: type === "mouseMoved" && !buttons ? "none" : "left",
+            buttons,
+            ...(type === "mouseMoved" ? {} : { clickCount: 1 }),
           });
+        await cdp.send(id, "Input.setInterceptDrags", { enabled: true }).catch(() => undefined);
         try {
-          await mv(a.x, a.y, false);
-          await cdp.send(id, "Input.dispatchMouseEvent", {
-            type: "mousePressed",
-            x: a.x,
-            y: a.y,
-            button: "left",
-            buttons: 1,
-            clickCount: 1,
-          });
-          // Apps read pointer moves once a frame and start a drag only past a threshold held over time (charts,
-          // canvases): a frame between moves, and a pause on the press and before the release.
-          await sleep(60, s.signal);
-          for (let i = 1; i <= steps; i++) {
-            await mv(a.x + ((b.x - a.x) * i) / steps, a.y + ((b.y - a.y) * i) / steps);
-            await sleep(i === 1 ? 40 : 16, s.signal); // the first: let dragIntercepted arrive
+          await button("mouseMoved", a, 0);
+          follow(a, true);
+          await button("mousePressed", a, 1);
+          let at = a;
+          try {
+            // Apps read pointer moves once a frame and start a drag only past a threshold held over time (charts,
+            // canvases): a frame between moves, and a pause on the press and before the release.
+            await sleep(60, s.signal);
+            for (let i = 1; i <= steps; i++) {
+              at = { x: a.x + ((b.x - a.x) * i) / steps, y: a.y + ((b.y - a.y) * i) / steps };
+              await button("mouseMoved", at, 1);
+              follow(at, i === steps);
+              await sleep(i === 1 ? 40 : 16, s.signal); // the first: let dragIntercepted arrive
+            }
+            await sleep(60, s.signal);
+            for (const type of dragData ? ["dragEnter", "dragOver", "drop"] : [])
+              await cdp.send(id, "Input.dispatchDragEvent", { type, ...b, data: dragData });
+          } finally {
+            // Also when the call is cut short: a button left down would turn the user's next move into a drag.
+            await button("mouseReleased", at, 0).catch(() => undefined);
           }
-          await sleep(60, s.signal);
-          if (dragData) {
-            const ev = (type: string) =>
-              cdp.send(id, "Input.dispatchDragEvent", { type, x: b.x, y: b.y, data: dragData });
-            await ev("dragEnter");
-            await ev("dragOver");
-            await ev("drop");
-          }
-          await cdp.send(id, "Input.dispatchMouseEvent", {
-            type: "mouseReleased",
-            x: b.x,
-            y: b.y,
-            button: "left",
-            buttons: 0,
-            clickCount: 1,
-          });
         } finally {
           off();
           await cdp.send(id, "Input.setInterceptDrags", { enabled: false }).catch(() => undefined);
         }
-        return {
-          dragged: true,
-          mode: dragData ? "html5" : "pointer",
-          from: { x: Math.round(a.x), y: Math.round(a.y) },
-          to: { x: Math.round(b.x), y: Math.round(b.y) },
-        };
+        return dragData ? "html5" : "pointer";
       };
-      // What sits under the start point, and where: a drag that moved nothing should not read as a success.
-      let start: { ref: string; at: { x: number; y: number } } | null = null;
-      const res = await trusted(d, id, 5000, async () => {
+
+      let start: Spot | null = null;
+      const res = await trusted<Record<string, unknown>>(d, id, 5000, async () => {
         await aim(d, id, "drag", args, {
           spec: args.from,
-          to: args.to,
           brief: !!s.ctx.batch,
           signal: s.signal,
         });
-        start = await sourceAt(id, args.from).catch(() => null);
-        return withCdp(cdp, id, run, async () => {
-          const r = await agentCall<Record<string, unknown>>(id, "drag", {
-            from: args.from,
-            to: args.to,
-            dx: args.dx,
-            dy: args.dy,
-            steps,
-          });
-          return { ...r, mode: `${String(r.mode)} (synthetic)` };
-        }).catch((e) => {
+        return withCdp(
+          cdp,
+          id,
+          async () => {
+            const from = await pointFor(id, args.from, "from");
+            let to: Point;
+            if (args.to) to = await pointFor(id, args.to, "to");
+            else if (typeof args.dx === "number" || typeof args.dy === "number")
+              to = { x: from.x + (num(args.dx) ?? 0), y: from.y + (num(args.dy) ?? 0) };
+            else
+              throw new ToolError("invalid", "pass to ({ref}, {selector} or {x, y}), or dx / dy");
+            start = await spotAt(id, from).catch(() => null);
+            const mode = await drag(from, to);
+            // The first press only selected it: drag it now, as a person would.
+            const object = mode === "pointer" && start ? await uncovered(id, start, from) : null;
+            if (object) {
+              start = object;
+              await drag(from, to);
+            }
+            return {
+              dragged: true,
+              mode,
+              ...(object ? { selected_first: true } : {}),
+              from: { x: Math.round(from.x), y: Math.round(from.y) },
+              to: { x: Math.round(to.x), y: Math.round(to.y) },
+            };
+          },
+          async () => {
+            const r = await agentCall<Record<string, unknown>>(id, "drag", {
+              from: args.from,
+              to: args.to,
+              dx: args.dx,
+              dy: args.dy,
+              steps,
+            });
+            return { ...r, mode: `${String(r.mode)} (synthetic)` };
+          },
+        ).catch((e) => {
           if (e instanceof CdpDialogOpen) return { dragged: true };
           throw e;
         });
       });
       const after = await afterAction(id, s);
-      const moved =
-        start && "mode" in res && res.mode === "pointer" ? await movedSince(id, start) : null;
+      // A drag that moved nothing should not read as a success.
+      const moved = start && res.mode === "pointer" ? await movedSince(id, start) : null;
       return {
         ...res,
         ...(moved === false

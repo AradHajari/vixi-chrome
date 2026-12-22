@@ -26,6 +26,25 @@
         height: 150px;
         background: #eee;
       }
+      /* A chart in a spreadsheet: an empty pane lies over it until a first press has selected it. */
+      #chart,
+      #pane {
+        position: absolute;
+        left: 100px;
+        top: 440px;
+        width: 160px;
+        height: 90px;
+      }
+      #chart {
+        background: #57e389;
+      }
+      .card {
+        position: absolute;
+        left: 760px;
+        width: 100px;
+        height: 40px;
+        background: #f9f06b;
+      }
       #status {
         position: absolute;
         width: 0;
@@ -47,9 +66,12 @@
     </style>
   </head>
   <body>
-    <!-- Like a chart in a spreadsheet: the first press selects it, only a press on a selected box drags it. -->
+    <!-- The first press selects it; only a press on a selected box drags it. -->
     <div id="box"></div>
     <div id="pad"></div>
+    <div id="chart"></div>
+    <div id="pane"></div>
+    <div id="cards"></div>
     <div id="status"><span>Count Numbers</span></div>
     <div role="menu">
       <div role="menuitem">N<u>u</u>mber</div>
@@ -58,17 +80,47 @@
     <iframe title="Panel" srcdoc="<button>Inside the frame</button>"></iframe>
     <script>
       const box = document.getElementById("box");
+      const chart = document.getElementById("chart");
+      const pane = document.getElementById("pane");
       let grab = null;
+      const grabs = (el, e) => {
+        grab = { el, x: e.clientX - el.offsetLeft, y: e.clientY - el.offsetTop };
+      };
       box.addEventListener("pointerdown", (e) => {
         if (!box.classList.contains("selected")) return void box.classList.add("selected");
-        grab = { x: e.clientX - box.offsetLeft, y: e.clientY - box.offsetTop };
+        grabs(box, e);
       });
+      chart.addEventListener("pointerdown", (e) => grabs(chart, e));
+      pane.addEventListener("pointerdown", () =>
+        addEventListener("pointerup", () => (pane.style.display = "none"), { once: true }),
+      );
       addEventListener("pointermove", (e) => {
         if (!grab) return;
-        box.style.left = `${e.clientX - grab.x}px`;
-        box.style.top = `${e.clientY - grab.y}px`;
+        grab.el.style.left = `${e.clientX - grab.x}px`;
+        grab.el.style.top = `${e.clientY - grab.y}px`;
       });
       addEventListener("pointerup", () => (grab = null));
+
+      // A list that draws itself again after every drop: another card then lies exactly where the dragged one was.
+      let cards = ["A", "B", "C"];
+      let drops = 0;
+      const drawCards = () => {
+        document.getElementById("cards").innerHTML = cards
+          .map((name, i) => `<div class="card" style="top: ${100 + i * 50}px">${name}</div>`)
+          .join("");
+        for (const el of document.querySelectorAll(".card"))
+          el.onpointerdown = () =>
+            addEventListener(
+              "pointerup",
+              () => {
+                cards = [...cards.filter((c) => c !== el.textContent), el.textContent];
+                drops++;
+                drawCards();
+              },
+              { once: true },
+            );
+      };
+      drawCards();
     </script>
   </body>
 </html>

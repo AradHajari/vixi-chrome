@@ -22,10 +22,8 @@ export interface Aim {
 }
 
 const MAX_NAME = 40;
-/** The longest the real input waits for the cursor to arrive (the glide is 260-450 ms; a drag adds its second leg). */
+/** The longest the real input waits for the cursor to arrive (the glide is 260-450 ms). */
 export const MAX_GLIDE_MS = 800;
-/** The same in a batch, where up to 50 of them would add up: the click lands while the cursor is still arriving. */
-export const BRIEF_GLIDE_MS = 90;
 
 /** One line, no control characters, at most `max` characters (an ellipsis marks the cut). Empty for non-strings. */
 export function clipName(v: unknown, max = MAX_NAME): string {
@@ -177,13 +175,11 @@ async function locate(
 export interface AimOpts {
   /** The spec of the point when it is not in `args` itself (browser.drag: args.from). */
   spec?: unknown;
-  /** Where a drag ends (spec of the second point). */
-  to?: unknown;
   /** Scroll the element into view first (default true; browser.scroll leaves the page where it is). */
   scrollTo?: boolean;
   /** Wait for the cursor to arrive before the real input (default true). */
   wait?: boolean;
-  /** Wait only BRIEF_GLIDE_MS (a batch step). */
+  /** A quick glide: a step of a batch, where up to 50 of them add up. */
   brief?: boolean;
   signal?: AbortSignal;
 }
@@ -209,23 +205,6 @@ export async function aim(
       spec && typeof spec === "object"
         ? await locate(tabId, spec, o.scrollTo !== false).catch(() => null)
         : null;
-    let to =
-      o.to && typeof o.to === "object"
-        ? await locate(tabId, o.to as Record<string, unknown>, false).catch(() => null)
-        : null;
-    // A drag by an offset (dx / dy) ends that far from where it starts.
-    if (
-      !to &&
-      at &&
-      kind === "drag" &&
-      (typeof args.dx === "number" || typeof args.dy === "number")
-    ) {
-      to = {
-        x: at.x + (typeof args.dx === "number" ? args.dx : 0),
-        y: at.y + (typeof args.dy === "number" ? args.dy : 0),
-        target: {},
-      };
-    }
     const l = cursorLabel(kind, args, at?.target);
     const ms = await d.workspace.cursor(tabId, {
       action: mouseAction(kind, args),
@@ -233,17 +212,11 @@ export async function aim(
       ...(l.labelArg ? { labelArg: l.labelArg } : {}),
       ...(l.dir ? { dir: l.dir } : {}),
       ...(at ? { x: at.x, y: at.y } : {}),
-      ...(to ? { to: { x: to.x, y: to.y } } : {}),
+      ...(o.brief ? { brief: true } : {}),
     });
     // The glide is for a user watching; nobody sees it in a background tab, so the action does not wait for it.
-    const shown =
-      ms > 0 &&
-      (await chrome.tabs.get(tabId).then(
-        (t) => t.active,
-        () => false,
-      ));
-    if (shown && o.wait !== false) {
-      await sleep(Math.min(ms, o.brief ? BRIEF_GLIDE_MS : MAX_GLIDE_MS), o.signal);
+    if (ms > 0 && o.wait !== false && (await isShown(tabId))) {
+      await sleep(Math.min(ms, MAX_GLIDE_MS), o.signal);
       return null; // the page had time to move
     }
     return at?.resolved ? { ...at.resolved, x: at.x, y: at.y } : null;
@@ -251,6 +224,33 @@ export async function aim(
     if (o.signal?.aborted) throw e; // Stop / Take over while waiting: the call ends
     return null;
   }
+}
+
+export const isShown = (tabId: number) =>
+  chrome.tabs.get(tabId).then(
+    (t) => t.active,
+    () => false,
+  );
+
+/** How often a moving pointer moves the cursor on the page (about 25 times a second). */
+const FOLLOW_MS = 40;
+
+/** Moves the cursor along with the real pointer. Nobody sees it in a background tab: there it sends nothing. */
+export async function follower(
+  d: ToolDeps,
+  tabId: number,
+  labelKey: CursorKey,
+): Promise<(p: { x: number; y: number }, force?: boolean) => void> {
+  const shown = await isShown(tabId);
+  let last = 0;
+  return (p, force = false) => {
+    const now = Date.now();
+    if (!shown || (!force && now - last < FOLLOW_MS)) return;
+    last = now;
+    void d.workspace
+      .cursor(tabId, { action: "drag", labelKey, x: p.x, y: p.y, live: true })
+      .catch(() => 0);
+  };
 }
 
 /** The steps with no pointer: the label says what Vixi is doing and the cursor rests in the corner for as long as the step runs. */

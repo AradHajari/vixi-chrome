@@ -93,7 +93,6 @@ async function record(page) {
       quality: 90,
       maxWidth: viewport.width,
       maxHeight: viewport.height,
-      everyNthFrame: Math.max(1, Math.round(60 / fps)), // Chrome draws 60 a second
     })
     .catch(() => undefined);
 }

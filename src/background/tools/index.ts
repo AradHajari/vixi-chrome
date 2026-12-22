@@ -631,7 +631,11 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           id,
           4600,
           async () => {
-            const aimed = await aim(d, id, "type", args, { wait: false, signal: s.signal });
+            const aimed = await aim(d, id, "type", args, {
+              wait: false,
+              brief: !!s.ctx.batch,
+              signal: s.signal,
+            });
             return withCdp(
               cdp,
               id,
@@ -733,7 +737,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
     "browser.scroll": tabTool(d, "browser.scroll", {}, async (args, s) => {
       const { frameId, args: fa } = frameOf(args);
       const id = s.t.id;
-      await aim(d, id, "scroll", args, { scrollTo: false, wait: false });
+      await aim(d, id, "scroll", args, { scrollTo: false, wait: false, brief: !!s.ctx.batch });
       const at =
         fa.ref == null && !fa.selector && num(args.x) != null && num(args.y) != null
           ? { x: num(args.x)!, y: num(args.y)! }
