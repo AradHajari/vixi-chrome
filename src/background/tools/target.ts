@@ -89,7 +89,8 @@ const isMissing = (e: unknown): e is ToolError =>
   e instanceof ToolError && (e.code === "no_element" || e.code === "page_busy");
 
 /** `quiet`: only whether it is there, without what to say to the model if not. */
-async function locate(tabId: number, spec: Spec, need: Need, quiet: boolean): Promise<Found> {
+async function locate(s: Scope, spec: Spec, need: Need, quiet: boolean): Promise<Found> {
+  const tabId = s.t.id;
   const { frameId, args } = frameOf(spec);
   const { ref, selector, name, role, near } = args;
   const want = spec.want ?? need.want;
@@ -127,12 +128,14 @@ async function locate(tabId: number, spec: Spec, need: Need, quiet: boolean): Pr
         `it is in several frames of the page: pass a ref${one.length ? ` (${one.map((f) => `f${f.frameId}:${f.result.ref}`).join(", ")})` : ""}${several.length ? `; there are more than one in ${several.map((id) => `f${id}`).join(", ")}` : ""}`,
       );
     if (!one.length) throw e;
-    at = one[0]!.frameId;
-    r = await ask(at, { ref: one[0]!.result.ref });
+    const { frameId, result } = one[0]!;
+    at = frameId;
+    r = { ...(await ask(at, { ref: result.ref })), matched: result.matched };
   }
   if (!at) return found(r, 0);
   // Nothing of the frame's own covers it; something of the pages around it still may, or it is scrolled away there.
-  const points = await outward(tabId, at, r);
+  s.signal.throwIfAborted();
+  const points = await outward(tabId, at, r, need.still);
   const { x, y } = points.at(-1)!;
   const el = found({ ...r, x, y }, at);
   for (const p of points) {
@@ -197,12 +200,12 @@ export async function ready(s: Scope, spec: Spec | Spec[], need: Need = {}): Pro
   const started = Date.now();
   let quiet = need.waitMs !== 0;
   for (;;) {
-    s.signal.throwIfAborted();
     let found: Found | null = null;
     let why: ToolError | null = null;
     for (const one of specs) {
       try {
-        found = await locate(s.t.id, one, need, quiet);
+        s.signal.throwIfAborted();
+        found = await locate(s, one, need, quiet);
         why = problem(found, need);
         break;
       } catch (e) {

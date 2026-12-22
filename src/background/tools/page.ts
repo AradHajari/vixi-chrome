@@ -42,6 +42,7 @@ export type AgentFn =
   | "at"
   | "aim"
   | "landed"
+  | "reveal"
   | "snapshot"
   | "text"
   | "resolve"
@@ -180,6 +181,7 @@ async function ask(tabId: number, frameId: number, fn: AgentFn, args: string): P
     if ((r as Refusal)?.__noagent) {
       await inject(tabId, frameId);
       r = await exec(tabId, frameId, fn, args);
+      if ((r as Refusal)?.__blocked) throw blockedError();
     }
     return r;
   } catch (e) {
@@ -211,14 +213,14 @@ export async function agentCallAll<T = Record<string, unknown>>(
     .executeScript({ ...everywhere, func: hasAgent, args: [AGENT_VERSION] })
     .catch(failing);
   const without = ready.filter((r) => !r.result).map((r) => r.frameId);
-  if (without.length)
+  if (without.length) {
+    const files = [AGENT_FILE];
     await chrome.scripting
-      .executeScript({
-        target: { tabId, frameIds: without },
-        world: "ISOLATED",
-        files: [AGENT_FILE],
-      })
+      .executeScript({ target: { tabId, frameIds: without }, world: "ISOLATED", files })
+      // One of them went away, and Chrome then does none of them.
+      .catch(() => chrome.scripting.executeScript({ ...everywhere, files }))
       .catch(() => undefined);
+  }
   const res = await chrome.scripting
     .executeScript({
       ...everywhere,

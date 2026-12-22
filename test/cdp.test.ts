@@ -40,6 +40,33 @@ describe("CdpManager and the debugging bar", () => {
     expect(cdp.usable(3)).toBe(true);
   });
 
+  it("once let go of a tab is not brought back by a call that was cut short, and leaves nothing pressed", async () => {
+    const sent: string[] = [];
+    let attached = 0;
+    const cdp = new CdpManager({
+      ...fakeApi().api,
+      attach: async () => void attached++,
+      sendCommand: async (_: unknown, method: string, p: { type?: string; x?: number } = {}) => {
+        if (method.startsWith("Input.")) sent.push(`${p.type} ${p.x ?? ""}`.trim());
+        return {};
+      },
+    } as unknown as typeof chrome.debugger);
+    const mouse = (type: string, x: number) =>
+      cdp.send(3, "Input.dispatchMouseEvent", { type, x, y: 5, button: "left" });
+    cdp.pin(3);
+    await cdp.send(3, "Input.dispatchKeyEvent", { type: "keyDown", code: "ShiftLeft" });
+    await mouse("mousePressed", 10);
+    await mouse("mouseMoved", 20);
+    cdp.unpin(3);
+    await cdp.detach(3); // Stop
+    expect(sent.slice(3)).toEqual(["keyUp", "mouseReleased 20"]);
+    await expect(mouse("mouseReleased", 20)).rejects.toThrow("unavailable");
+    expect([attached, cdp.isAttached(3)]).toEqual([1, false]);
+    cdp.pin(3); // the next call
+    await mouse("mouseMoved", 1);
+    expect(attached).toBe(2);
+  });
+
   describe("keeps Chrome's debugging bar steady while the agent works", () => {
     afterEach(() => vi.useRealTimers());
     const setup = () => {

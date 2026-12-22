@@ -5,6 +5,7 @@ import {
   type ToolOutcome,
   MAX_TIMEOUT_S,
   ToolCallError,
+  isRecord,
 } from "./bridge";
 import { BATCH_STEPS } from "../shared/batch";
 import { briefSteps } from "./steps";
@@ -888,9 +889,13 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           );
         const given = steps.map((st, i) => stepArgs(names[i]!, (st.args ?? {}) as Args));
         for (const [i, name] of names.entries()) {
-          const alone = tools.find((t) => t.name === (STEP_TOOL[name] ?? "chrome_act"))!;
-          const { required, ...takes } = alone.inputSchema; // what is required, the tool itself says best
-          const problem = checkArgs(takes, given[i]!);
+          const { inputSchema } = tools.find((t) => t.name === (STEP_TOOL[name] ?? "chrome_act"))!;
+          // The name of the step is its kind.
+          const { kind: _, ...properties } = inputSchema.properties as Args;
+          const required = ((inputSchema.required ?? []) as string[]).filter((k) => k !== "kind");
+          const problem = isRecord(steps[i]!.args ?? {})
+            ? checkArgs({ ...inputSchema, properties, required }, given[i]!)
+            : "args must be an object";
           if (problem) return Promise.resolve(text(`Step ${i + 1} (${name}): ${problem}`, true));
         }
         return call(

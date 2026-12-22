@@ -328,6 +328,14 @@ describe("what only looks right", () => {
     });
     expect(await refusal({ kind: "type", name: "Serial", text: "x" })).toContain("read-only");
     expect(await page.locator("#serial").inputValue()).toBe("immutable-42");
+    // What is added to the end may be only a space, or not fit.
+    await act({ kind: "type", name: "Name", text: "Ada" });
+    expect(await act({ kind: "type", name: "Name", text: " ", clear: false })).toEqual({
+      typed: true,
+    });
+    expect(await act({ kind: "type", name: "Short", text: "abc", clear: false })).toMatchObject({
+      value: "abca",
+    });
   });
 
   it("follows what is still moving", async () => {
@@ -341,13 +349,18 @@ describe("what only looks right", () => {
     expect(await page.locator("#parked").isChecked()).toBe(true);
   });
 
-  it("never gives away what a password field holds", async () => {
+  it("never gives away what a password or token field holds", async () => {
     const answers = await Promise.all([
       vixi.ok("chrome_snapshot"),
       vixi.ok("chrome_act", { kind: "hover", name: "Password" }),
       vixi.ok("chrome_read", { kind: "dom", selector: "#password", mode: "attributes" }),
       vixi.ok("chrome_read", { kind: "dom", selector: "#password" }),
       vixi.ok("chrome_read", { kind: "find", query: "password field" }),
+      vixi.ok("chrome_read", { kind: "find", query: "copy button" }),
+      vixi.ok("chrome_read", { kind: "dom", selector: "#tok", mode: "attributes" }),
+      vixi.ok("chrome_read", { kind: "text", selector: "#tok" }),
+      vixi.ok("chrome_read", { kind: "text" }),
+      vixi.ok("chrome_batch", { steps: [{ tool: "find", args: { query: "hunter2-token" } }] }),
     ]);
     for (const a of answers) expect(textOf(a)).not.toContain("hunter2");
   });
@@ -370,6 +383,21 @@ describe("what only looks right", () => {
     expect(await refusal({ kind: "click", name: "Pay" })).toMatch(/^covered: .*iframe/);
     await act({ kind: "click", name: "Refund" }); // scrolled to first: it is far down the page
     expect(textOf(await vixi.ok("chrome_snapshot"))).toContain("did Refund");
+  });
+
+  it("reaches both ends of an iframe that is taller than the window", async () => {
+    await page.evaluate(() => {
+      const f = document.createElement("iframe");
+      f.srcdoc = `<button onclick="this.textContent = 'did it'">Start</button>
+        <button style="position: absolute; top: 2900px" onclick="this.textContent = 'done'">Pay now</button>`;
+      f.style.height = "3000px";
+      document.body.prepend(f);
+    });
+    await act({ kind: "click", name: "Pay now" });
+    await act({ kind: "click", name: "Start" });
+    const outline = textOf(await vixi.ok("chrome_snapshot"));
+    expect(outline).toContain('"done"');
+    expect(outline).toContain('"did it"');
   });
 
   it("ends at once when the user presses Stop, with nothing more typed", async () => {

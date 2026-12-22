@@ -249,12 +249,8 @@ export async function runBatch(
       return refused("invalid", "too many pictures for one batch: take the rest in another");
     const before = lastRequest();
     const more = i < steps.length - 1;
-    const stepCtx: ToolContext = {
-      ...ctx,
-      callId: `${ctx.callId}#${i}`,
-      tool,
-      batch: { more, ...acted },
-    };
+    const batch: ToolContext["batch"] = { more, ...acted };
+    const stepCtx: ToolContext = { ...ctx, callId: `${ctx.callId}#${i}`, tool, batch };
     try {
       const result = samePage(await fn(stepArgs, stepCtx));
       if (tool === "browser.screenshot")
@@ -265,7 +261,10 @@ export async function runBatch(
       return { tool, ok: false, error: asError(e) };
     } finally {
       if (ACTS.has(tool))
-        acted = { since: acted?.since ?? before, ...(more ? { actedAt: Date.now() } : {}) };
+        acted = {
+          since: acted?.since ?? before,
+          ...(batch.settled ? {} : { actedAt: Date.now() }),
+        };
       else if (READS.has(tool)) acted = undefined;
     }
   };
@@ -408,6 +407,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
                 const moves: Promise<unknown>[] = [];
                 try {
                   for (let i = 1; i < path.length; i++) {
+                    s.signal.throwIfAborted();
                     at = path[i]!;
                     const sent = mouse(id, "mouseMoved", at, button, BUTTONS[button]!, modifiers);
                     sent.catch(() => undefined); // reported below

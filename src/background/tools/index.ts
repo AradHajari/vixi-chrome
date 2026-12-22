@@ -14,6 +14,7 @@ import { actTools } from "./act";
 import {
   type ToolDeps,
   allowDialog,
+  byScript,
   capJson,
   closeTab,
   cdpWheel,
@@ -213,6 +214,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         };
       } else throw new ToolError("invalid", "pass url, or action back / forward / reload");
       await aim(s, "navigate", args);
+      s.signal.throwIfAborted();
       const readyAt = () => (cdp.isAttached(id) ? cdp.log(id).domReadyAt : 0);
       const before = readyAt();
       const loaded = await navigateAndWait(act, {
@@ -221,7 +223,9 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       });
       await leaveBlocked(d, loaded, id, false);
       // In a batch the next step waits for what it needs.
-      const there = tabInfo(s.ctx.batch?.more ? loaded : await settled(s, s.since), id);
+      const go = s.ctx.batch?.more && args.snapshot !== true;
+      const there = tabInfo(go ? loaded : await settled(s, s.since), id);
+      if (s.ctx.batch && !go) s.ctx.batch.settled = true;
       if (args.snapshot !== true) return there;
       return { ...there, snapshot: await outline(all, { tab: id }, s.ctx) };
     }),
@@ -359,6 +363,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           id,
           async () => {
             const p = await position().catch(() => null);
+            s.signal.throwIfAborted();
             await cdpWheel(cdp, id, at.x, at.y, wheel.dx, wheel.dy);
             await sleep(WHEEL_READ_MS, s.signal);
             return { p };
@@ -395,7 +400,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           return { ...after, wheel: true };
         }
       }
-      return agentCall(id, "scroll", call, under.frameId);
+      return byScript(s, "scroll", { ref: str(fa.ref) || undefined, frameId: under.frameId }, call);
     }),
 
     "browser.evaluate": tabTool(d, "browser.evaluate", {}, async (args, s) => {
@@ -425,6 +430,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
               exceptionDetails?: { text?: string; exception?: { description?: string } };
             }
             const run = async (plan: { expression: string; repl: boolean }) => {
+              s.signal.throwIfAborted();
               const r = await cdp.send<Evaluated>(id, "Runtime.evaluate", {
                 // The guard runs in the same document as the script, so a navigation between the tab check and this call cannot get around it.
                 expression: pageGuardPrefix() + plan.expression,

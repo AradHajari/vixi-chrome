@@ -5,6 +5,7 @@ import { CdpDialogOpen } from "./cdp";
 import { afterAction, pointIn, reach } from "./act";
 import {
   type ToolDeps,
+  byScript,
   cdpClick,
   cdpMove,
   needsDebugger,
@@ -130,12 +131,11 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
       const look = async () => {
         const top = await agentCall<Finds>(s.t.id, "find", what, frameId);
         if (top.matches.length || frameId) return top;
-        const inner = (await agentCallAll<Finds>(s.t.id, "find", what).catch(() => [])).filter(
-          (f) => f.frameId && f.result.matches.length,
-        );
+        const inner = (
+          await agentCallAll<Finds>(s.t.id, "find", { ...what, inner: true }).catch(() => [])
+        ).filter((f) => f.result.matches.length);
         if (!inner.length) return top;
         return {
-          ...top,
           count: inner.reduce((n, f) => n + f.result.count, 0),
           matches: inner.flatMap((f) =>
             f.result.matches.map((m) => ({ ...m, ref: `f${f.frameId}:${m.ref}` })),
@@ -403,11 +403,12 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
             };
           },
           async () => {
-            const r = await agentCall<Record<string, unknown>>(id, "drag", {
-              from: { x: from.x, y: from.y },
-              to: { x: to.x, y: to.y },
-              steps,
-            });
+            const r = await byScript<Record<string, unknown>>(
+              s,
+              "drag",
+              { frameId: 0 },
+              { from: { x: from.x, y: from.y }, to: { x: to.x, y: to.y }, steps },
+            );
             return { ...r, mode: `${String(r.mode)} (synthetic)` };
           },
         ).catch((e) => {
@@ -453,13 +454,12 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
           if (typeof b64 !== "string") throw new ToolError("invalid", "each file needs data_b64");
           const total = Math.max(1, Math.ceil(b64.length / CHUNK));
           for (let i = 0; i < total; i++) {
-            if (s.signal.aborted) throw s.signal.reason;
             const data_b64 = b64.slice(i * CHUNK, (i + 1) * CHUNK);
-            await agentCall(id, "put_file", { ...part, index: i, total, data_b64 }, frameId);
+            await byScript(s, "put_file", { frameId }, { ...part, index: i, total, data_b64 });
           }
         }
-        const target = el ? { ref: el.ref } : { x: at.x, y: at.y };
-        res = await agentCall(id, "upload", { ...target, files: parts }, frameId);
+        const point = el ? {} : { x: at.x, y: at.y };
+        res = await byScript(s, "upload", { ref: el?.ref, frameId }, { ...point, files: parts });
       } catch (e) {
         // Or the page would keep the files in memory for as long as it lives.
         void agentCall(id, "drop_files", { files: parts }, frameId).catch(() => undefined);

@@ -293,6 +293,14 @@ describe("vixi-chrome MCP bridge", () => {
       ],
     });
     expect(typo.content[0]!.text).toMatch(/^Step 3 \(wait\): Unknown argument: for\. /);
+    for (const [step, problem] of [
+      [{ tool: "mouse", args: { action: "move" } }, "Missing required argument: x, y"],
+      [{ tool: "click", args: { kind: "type", ref: "e1" } }, "Unknown argument: kind"],
+      [{ tool: "click", args: "e1" }, "args must be an object"],
+    ] as const) {
+      const wrong = await callTool("chrome_batch", { steps: [step] });
+      expect(wrong.content[0]!.text).toContain(problem);
+    }
     expect(ext.invokes).toHaveLength(2); // found before the first step ran
     expect(ext.invokes[1]!.args.steps).toEqual([
       { tool: "browser.drag", args: { from: { ref: "e1" }, to: { ref: "e2" } } },

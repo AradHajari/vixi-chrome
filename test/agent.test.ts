@@ -234,6 +234,7 @@ describe("page agent", () => {
     expect(call("focus", { selector: "#q", clear: true })).toEqual({
       focused: true,
       tag: "input",
+      ref: "e1",
       editable: true,
       before: "",
     });

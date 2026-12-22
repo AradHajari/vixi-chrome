@@ -31,12 +31,16 @@ interface Entry {
   timer: ReturnType<typeof setTimeout> | null;
   attaching?: Promise<void>;
   log: TabLog;
+  /** The keys and mouse buttons that are down, each with the event that lets go of it. */
+  held: Map<string, [method: string, params: Record<string, unknown>]>;
 }
 
 export class CdpManager {
   private sessions = new Map<number, Entry>();
   private blocked = new Map<number, number>(); // tabId -> re-attach cooldown until (ms)
   private pinned = new Set<number>();
+  /** Tabs it was let go of. What a call that was cut short still sends must not bring it back; the next call may. */
+  private ended = new Set<number>();
   private lingering = new Set<number>();
   private lastUse = 0;
   /** Logs outlive a debugger detach so the model can still inspect console/network after idle detach. */
@@ -115,6 +119,7 @@ export class CdpManager {
 
   pin(tabId: number): void {
     this.pinned.add(tabId);
+    this.ended.delete(tabId);
     this.lingering.delete(tabId);
     const s = this.sessions.get(tabId);
     if (s?.timer) {
@@ -138,6 +143,7 @@ export class CdpManager {
   async ensure(tabId: number): Promise<boolean> {
     if (!this.usable(tabId)) return false;
     this.lastUse = this.now();
+    this.ended.delete(tabId);
     try {
       await this.attach(tabId);
       this.touch(tabId);
@@ -156,7 +162,7 @@ export class CdpManager {
       if (existing.attaching) await existing.attaching;
       return;
     }
-    const entry: Entry = { timer: null, log: this.log(tabId) };
+    const entry: Entry = { timer: null, log: this.log(tabId), held: new Map() };
     this.sessions.set(tabId, entry);
     entry.attaching = (async () => {
       try {
@@ -219,12 +225,14 @@ export class CdpManager {
     method: string,
     params: Record<string, unknown> = {},
   ): Promise<T> {
-    if (!this.usable(tabId)) throw new CdpUnavailable("debugger unavailable for this tab");
+    if (!this.usable(tabId) || this.ended.has(tabId))
+      throw new CdpUnavailable("debugger unavailable for this tab");
     this.lastUse = this.now();
     await this.attach(tabId);
     this.touch(tabId);
     const log = this.log(tabId);
     if (log.dialog && !DIALOG_SAFE.test(method)) throw new CdpDialogOpen(log.dialog);
+    this.keepHeld(tabId, method, params);
     try {
       const cmd = this.api!.sendCommand({ tabId }, method, params) as Promise<T>;
       if (DIALOG_SAFE.test(method)) return await cmd;
@@ -244,7 +252,22 @@ export class CdpManager {
     }
   }
 
+  /** Notes what an input event leaves pressed. */
+  private keepHeld(tabId: number, method: string, params: Record<string, unknown>): void {
+    const held = this.sessions.get(tabId)?.held;
+    const { type, x, y, button, code } = params;
+    if (!held) return;
+    if (type === "mousePressed")
+      held.set("mouse", [method, { type: "mouseReleased", x, y, button, clickCount: 1 }]);
+    else if (type === "mouseMoved") Object.assign(held.get("mouse")?.[1] ?? {}, { x, y });
+    else if (type === "mouseReleased") held.delete("mouse");
+    else if (type === "keyDown" || type === "rawKeyDown")
+      held.set(String(code), [method, { ...params, type: "keyUp" }]);
+    else if (type === "keyUp") held.delete(String(code));
+  }
+
   async detach(tabId: number): Promise<void> {
+    this.ended.add(tabId);
     const s = this.sessions.get(tabId);
     if (!s) return;
     if (s.timer) clearTimeout(s.timer);
@@ -254,6 +277,9 @@ export class CdpManager {
       await s.attaching.catch(() => undefined); // nothing to detach before that
       if (this.sessions.has(tabId)) return; // a new call wants it again
     }
+    // A button left down would turn the user's next move into a drag.
+    for (const [method, params] of s.held.values())
+      await this.api?.sendCommand({ tabId }, method, params).catch(() => undefined);
     try {
       await this.api?.detach({ tabId });
     } catch {
@@ -268,6 +294,7 @@ export class CdpManager {
     this.blocked.delete(tabId);
     this.pinned.delete(tabId);
     this.lingering.delete(tabId);
+    this.ended.delete(tabId);
     this.logs.delete(tabId);
   }
 

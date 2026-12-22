@@ -16,9 +16,9 @@ export interface ToolContext {
   /**
    * Set for a step of browser.batch. `more`: another step follows, which waits for what it needs. `since`: a step has acted
    * since the page was last read, and this is the newest request the page had made before that (settle.ts). `actedAt`: when,
-   * unless that step has itself waited for the page.
+   * unless that step has itself waited for the page: it says so by setting `settled`.
    */
-  batch?: { more: boolean; since?: number; actedAt?: number };
+  batch?: { more: boolean; since?: number; actedAt?: number; settled?: boolean };
 }
 
 export type ToolArgs = Record<string, unknown>;

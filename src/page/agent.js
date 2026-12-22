@@ -15,8 +15,8 @@
  * whose debugger another program holds.
  *
  *   snapshot, text, dom, find      read the page: an outline with [ref=eN] handles, readable text, one element, a search
- *   resolve, state, focus, at      where to click an element and whether it can be, what is under a point
- *   click, type, press, hover, select, scroll, drag, form_input, put_file + upload      act
+ *   resolve, reveal, state, focus, at   where to click an element and whether it can be, what is under a point
+ *   click, type, press, hover, scroll, drag, form_input, put_file + upload      act
  *   check                          is this text or selector on the page
  *   frames                         the handshake that gives iframe contents refs (background/tools/frames.ts)
  *   busy, activity                 tell the user's own input from the agent's, to report "the user changed the page"
@@ -106,6 +106,17 @@
       .replace(/\u200b/g, "") // where a long word may break, or what keeps an empty label open
       .replace(/\s+/g, " ")
       .trim();
+  }
+
+  /** Its textContent without what is in text fields: that is their value, and may be a secret. */
+  function textIn(el) {
+    if (tagOf(el) === "textarea") return "";
+    if (!el.querySelector("textarea")) return el.textContent || "";
+    var s = "";
+    var walk = document.createTreeWalker(el, 4, null);
+    for (var n = walk.nextNode(); n; n = walk.nextNode())
+      if (!n.parentElement || tagOf(n.parentElement) !== "textarea") s += n.nodeValue;
+    return s;
   }
 
   function clip(s, n) {
@@ -248,7 +259,7 @@
       .forEach(function (id) {
         if (!id) return;
         var n = rootNode.getElementById ? rootNode.getElementById(id) : document.getElementById(id);
-        if (n) parts.push(n.textContent || "");
+        if (n) parts.push(textIn(n));
       });
     return squash(parts.join(" "));
   }
@@ -326,6 +337,7 @@
       var t = textOfIds(el, v);
       if (t) return t;
     }
+    if (tagOf(el) === "textarea") return ""; // what is in it is its value
     var s = "";
     // Inline elements are part of the word around them ("So<u>r</u>t range"); anything laid out as a box starts a new one.
     var descend = function (c) {
@@ -343,7 +355,7 @@
         if (c.nodeType === 3) s += c.nodeValue;
         else if (c.nodeType === 1) {
           var tg = tagOf(c);
-          if (tg === "script" || tg === "style" || tg === "template") continue;
+          if (tg === "script" || tg === "style" || tg === "template" || FIELD.test(tg)) continue;
           if (c.getAttribute("aria-hidden") === "true") continue;
           if (tg === "slot" && c.assignedNodes) {
             var an = c.assignedNodes({ flatten: true });
@@ -473,6 +485,7 @@
     big: 1,
     tt: 1,
   };
+  var FIELD = /^(input|select|textarea)$/;
   var SKIP = {
     script: 1,
     style: 1,
@@ -1084,8 +1097,10 @@
     var off = Number(a.offset) > 0 ? Math.floor(Number(a.offset)) : 0;
     var t;
     var mainTag = null;
-    if ((a.ref != null && a.ref !== "") || a.selector) t = elementText(target(a, false));
-    else if (a.main) {
+    if ((a.ref != null && a.ref !== "") || a.selector) {
+      var of = target(a, false);
+      t = secretKind(of) ? "[hidden]" : elementText(of);
+    } else if (a.main) {
       var m = mainEl();
       if (m) {
         mainTag = tagOf(m);
@@ -1139,6 +1154,36 @@
     } catch (e) {
       el.scrollIntoView();
     }
+  }
+
+  /**
+   * Scrolls so that a point in the iframe `ref` can be seen, unless it can be already. `x`, `y`: where it is now; answers where
+   * it is then. The iframe itself may be taller than the window.
+   */
+  function reveal(a) {
+    var el = byRef(a.ref);
+    var r = el.getBoundingClientRect();
+    var at = { x: a.x - r.left, y: a.y - r.top };
+    var place = function () {
+      var now = el.getBoundingClientRect();
+      return { x: round(now.left + at.x), y: round(now.top + at.y) };
+    };
+    var v = viewport();
+    var top = place();
+    if (deepElementFromPoint(top.x, top.y) === el) return top;
+    var bring = function (pane, box) {
+      var p = place();
+      pane.scrollBy({
+        left: p.x < box.left || p.x > box.right ? p.x - (box.left + box.right) / 2 : 0,
+        top: p.y - (box.top + box.bottom) / 2,
+        behavior: "instant",
+      });
+    };
+    for (var n = around(el); n && n !== document.documentElement; n = around(n))
+      if (/auto|scroll|hidden/.test((styleOf(n) || {}).overflowY))
+        bring(n, n.getBoundingClientRect());
+    bring(root, { left: 0, top: 0, right: v.w, bottom: v.h });
+    return place();
   }
 
   function viewport() {
@@ -1420,6 +1465,11 @@
   function aim(a) {
     var res = resolve({ ref: a.ref, scroll: false });
     aimed = byRef(a.ref);
+    if (
+      aimed.matches("[role=combobox],[aria-haspopup]") &&
+      aimed.getAttribute("aria-expanded") !== "true"
+    )
+      will_open({ ref: a.ref }); // the options may be asked for in a later call
     pressedOn = "";
     return res;
   }
@@ -1696,8 +1746,9 @@
       );
     scrollIntoViewIfNeeded(el);
     focusEl(el);
-    var res = { focused: true, tag: tagOf(el), editable: isTextControl(el) || isEditable(el) };
-    if (!res.editable) return res;
+    var editable = isTextControl(el) || isEditable(el);
+    var res = { focused: true, tag: tagOf(el), ref: refOf(el), editable: editable };
+    if (!editable) return res;
     if (a.clear && !isTextControl(el) && selectAllIn(el))
       return Object.assign(res, { selected: true });
     if (a.clear) clearEl(el);
@@ -2059,8 +2110,7 @@
 
   /** innerText of one element (layout-aware), falling back to its text content. */
   function elementText(el) {
-    var t =
-      layoutAvailable() && typeof el.innerText === "string" ? el.innerText : el.textContent || "";
+    var t = layoutAvailable() && typeof el.innerText === "string" ? el.innerText : textIn(el);
     return t
       .replace(/[ \t ]+/g, " ")
       .replace(/ *\n */g, "\n")
@@ -2666,7 +2716,7 @@
     if (!row) return "";
     var text = Array.prototype.map
       .call(row.children, function (c) {
-        return squash(c.textContent);
+        return squash(textIn(c));
       })
       .filter(Boolean)
       .join(" | ");
@@ -2674,6 +2724,7 @@
   }
 
   function find(a) {
+    if (a.inner && root.top === root) return { count: 0, shown: 0, matches: [] };
     if (a.query != null && String(a.query).trim() && (a.text == null || a.text === ""))
       return findByQuery(a);
     var needle = String(a.text == null ? "" : a.text);
@@ -2694,7 +2745,7 @@
       var node;
       while ((node = tw.nextNode())) {
         var pe = node.parentElement;
-        if (!pe || SKIP[tagOf(pe)]) continue;
+        if (!pe || SKIP[tagOf(pe)] || tagOf(pe) === "textarea") continue; // what it holds is its value
         var val = node.nodeValue || "";
         if (!val || val.length < needle.length) continue;
         var h = cs ? val : val.toLowerCase();
@@ -2768,10 +2819,10 @@
       var added = 0;
       for (var k = 0; k < all.length && added < limit; k++) {
         var el = all[k];
-        if (SKIP[tagOf(el)] || flat(el.textContent).indexOf(want) < 0) continue;
+        if (SKIP[tagOf(el)] || flat(textIn(el)).indexOf(want) < 0) continue;
         var inner = false;
         for (var c = el.firstElementChild; c && !inner; c = c.nextElementSibling)
-          inner = flat(c.textContent).indexOf(want) >= 0;
+          inner = flat(textIn(c)).indexOf(want) >= 0;
         if (inner || isHidden(el, styleOf(el))) continue;
         var rb = el.getBoundingClientRect();
         if (layout && !(rb.width > 0 && rb.height > 0)) continue;
@@ -2781,7 +2832,7 @@
         total++;
         added++;
         matches.push({
-          text: clip(squash(el.textContent), 120),
+          text: clip(squash(textIn(el)), 120),
           tag: tagOf(el),
           ref: refOf(el),
           in_viewport:
@@ -2954,7 +3005,7 @@
         : squash(
             el.value && typeof el.value === "string" && el.type !== "password"
               ? el.value
-              : el.textContent,
+              : textIn(el),
           )
             .slice(0, 200)
             .toLowerCase();
@@ -3083,8 +3134,8 @@
   }
 
   /**
-   * How well a name fits: 4 the same, 3 the same as the placeholder or title, 2 has it as whole words, 0 not: "Subscribe" is
-   * not "Unsubscribe".
+   * How well a name fits: 4 the same, 3 the same but for a count ("Inbox (12)"), or as the placeholder or title, 2 has it as
+   * whole words, 0 not: "Subscribe" is not "Unsubscribe".
    */
   function nameFit(el, name, want) {
     var n = plain(name);
@@ -3093,7 +3144,8 @@
       return plain(el.getAttribute(at)) === want;
     });
     if (other) return 3;
-    return hasWord(n, want) === 2 ? 2 : 0;
+    if (hasWord(n, want) !== 2) return 0;
+    return /\p{L}/u.test(n.replace(want, "")) ? 2 : 3;
   }
 
   /** The innermost elements that show exactly these words, for what has a click handler but no role. */
@@ -3129,26 +3181,61 @@
     });
   }
 
+  /** Classes that say how a box looks (Tailwind, Bootstrap), not what it is. */
+  var LOOKS =
+    /^(?:[\w-]+:)*-?(?:(?:[mp][trblxyse]?|[wh]|gap|space|text|font|bg|border|rounded|items|justify|min|max)-.+|flex.*|grid|block|relative|border|rounded)$/;
+  /** What a box is made of: the entries of a list are made alike, the head and the body of a card are not. */
+  function shapeOf(el) {
+    return Array.prototype.map.call(el.children, tagOf).join();
+  }
+  function shareClass(a, b) {
+    return Array.prototype.some.call(a.classList, function (c) {
+      return b.classList.contains(c) && !LOOKS.test(c);
+    });
+  }
+
   /** Rows, entries and cards: `b` is one more like `a`. */
   function alike(a, b) {
     var role = b.getAttribute("role");
     if (a === b || tagOf(a) !== tagOf(b) || a.getAttribute("role") !== role) return false;
     if (tagOf(b) === "tr") return !!b.querySelector("td"); // not the header
     if (role === "row") return !b.querySelector("[role=columnheader]");
-    if (/^(li|article|section|tbody)$/.test(tagOf(b)) || role === "listitem") return true;
-    // Boxes of one class, one below the other; beside each other they are the columns of a row.
+    if (/^(li|article|tbody)$/.test(tagOf(b)) || role === "listitem") return true;
+    var section = tagOf(b) === "section";
+    var same = a.className === b.className && a.classList.length > 0;
+    if (!section && !same && !shareClass(a, b)) return false;
+    var headed = "h1,h2,h3,h4,h5,h6,[role=heading]";
+    if (a.querySelector(headed) && b.querySelector(headed)) return true;
+    var shape = shapeOf(a);
     var ra = a.getBoundingClientRect();
     var rb = b.getBoundingClientRect();
-    var apart = ra.top >= rb.bottom || rb.top >= ra.bottom;
-    return apart && a.classList.length > 0 && a.className === b.className;
+    // Beside each other they are cards when they are made of the same parts, or else the columns of a row.
+    if (ra.top < rb.bottom && rb.top < ra.bottom)
+      return a.children.length > 1 && shape === shapeOf(b);
+    return (
+      shape === shapeOf(b) ||
+      shareClass(a, b) ||
+      Array.prototype.some.call(a.parentNode.children, function (c) {
+        return c !== a && c.className === a.className && shape === shapeOf(c);
+      })
+    );
+  }
+
+  /** The text of a box with a space between its pieces. */
+  function apart(el) {
+    var pieces = [];
+    var walk = document.createTreeWalker(el, 4, null);
+    for (var node = walk.nextNode(); node; node = walk.nextNode()) pieces.push(node.nodeValue);
+    return pieces.join(" ");
   }
 
   /**
    * Those of `list` with the words `near` closest by: the smallest part of the page that holds both is the smallest. When that
-   * leaves several, those under a heading with these words. Only words that can be seen count.
+   * leaves several, those under a heading with these words. Only whole words that can be seen count.
    */
   function closestTo(list, near, asked, prefix) {
     var want = flat(near);
+    var words = plain(near);
     var memo = function (of) {
       var known = new Map();
       return function (el) {
@@ -3159,9 +3246,11 @@
     var text = memo(function (el) {
       return flat(elementText(el));
     });
-    var has = function (el) {
-      return text(el).indexOf(want) >= 0;
-    };
+    // "Item 1" is not in "Item 10". Words may be laid out as boxes with no space between them.
+    var has = memo(function (el) {
+      if (text(el).indexOf(want) < 0) return false;
+      return hasWord(plain(elementText(el)), words) === 2 || hasWord(plain(apart(el)), words) === 2;
+    });
     var holders = memo(function (parent) {
       return Array.prototype.filter.call(parent.children, has);
     });
@@ -3169,11 +3258,12 @@
     var ofAnother = function (box, el) {
       var mine = el;
       while (around(mine) !== box) mine = around(mine);
+      if (mine === el) return false;
       var parts = holders(mine.parentNode);
       var others = parts.every(function (part) {
         return alike(mine, part);
       });
-      if (mine === el || !parts.length || !others) return false;
+      if (!parts.length || !others) return false;
       // Only a cell, or a line of buttons, when it has no words of its own.
       var own = text(mine);
       var buttons = mine.querySelectorAll("button,[role=button]");
@@ -3210,7 +3300,7 @@
     if (closest.length < 2) return closest;
     var over = headingsOver(closest);
     var under = closest.filter(function (_el, i) {
-      return hasWord(plain(over[i]), plain(near));
+      return hasWord(plain(over[i]), words) === 2;
     });
     return under.length ? under : closest;
   }
@@ -3268,9 +3358,9 @@
   /** What tells each of several equal names from the others: its table row, the heading over it, or the text around it. */
   function whereabouts(list) {
     var beside = list.map(function (el) {
-      var own = squash(el.textContent).length;
+      var own = squash(textIn(el)).length;
       for (var box = around(el), i = 0; box && i < 5; box = around(box), i++) {
-        var t = squash(box.textContent);
+        var t = squash(textIn(box));
         if (t.length > own + 2) return t;
       }
       return "";
@@ -3321,7 +3411,8 @@
       best = Math.max(best, fit);
     });
     // "Delete" in a closed menu is meant, not "Delete history" beside it.
-    if (best < 3 && hidden >= 3) fits = [];
+    var instead = best < 3 && hidden >= 3 ? fits.slice(0, 3) : [];
+    if (instead.length) fits = [];
     var list = fits
       .filter(function (f) {
         return f.fit === best;
@@ -3340,7 +3431,14 @@
       throw new Fail(
         "no_element",
         hidden && a.want !== "option"
-          ? asked + " is on the page but hidden (in a closed menu or dialog?)"
+          ? asked +
+              " is on the page but hidden (in a closed menu or dialog?)" +
+              (instead.length ? ". Shown: " : "") +
+              instead
+                .map(function (f) {
+                  return (a.prefix || "") + refOf(f.el) + " " + q(clip(roleAndName(f.el).name, 60));
+                })
+                .join(", ")
           : missing(a, asked),
       );
     [].concat(a.near || []).forEach(function (near) {
@@ -3420,7 +3518,17 @@
       own = inside(box, options);
       return own.length ? own : inside(box, shownRows(ROWS));
     }
-    if (!control || opened.control !== control) return options;
+    if (!control) return options;
+    // Some pages draw the control anew when its value changes.
+    if (opened.control && !opened.control.isConnected) opened.control = control;
+    if (opened.control !== control) {
+      // Not opened by a click of Vixi's: only what surely belongs to it, not a tree elsewhere on the page.
+      var part = box && box.parentElement;
+      if (part) return part === document.body ? [] : inside(part, shownRows(ROWS));
+      return options.filter(function (el) {
+        return el.getAttribute("role") === "option";
+      });
+    }
     var cameUp = function (el) {
       return !opened.before.has(el) && el !== control;
     };
@@ -3595,7 +3703,7 @@
     var val = a.value;
     if (t === "select") {
       var wants = Array.isArray(val) ? val : [val];
-      if (!el.multiple && wants.length > 1)
+      if (!el.multiple && wants.length !== 1)
         throw new Fail("invalid", "this <select> takes one value; it is not a multi-select");
       var chosen = wants
         .map(function (w) {
@@ -3711,7 +3819,10 @@
         kind: ty === "textarea" ? "textarea" : ty,
         value: sec ? "••••" : clip(el.value, 200),
       };
-      if (String(el.value) !== str && !(ty === "number" && Number(el.value) === Number(str))) {
+      if (
+        String(el.value) !== str &&
+        !(ty === "number" && el.value && str.trim() && Number(el.value) === Number(str))
+      ) {
         res.set = false;
         res.note =
           "the browser did not accept that value for a " +
@@ -4271,6 +4382,7 @@
     snapshot: api(snapshot),
     text: api(text),
     resolve: api(resolve),
+    reveal: api(reveal),
     aim: api(aim),
     landed: api(landed),
     state: api(state),

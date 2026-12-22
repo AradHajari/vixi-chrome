@@ -6,7 +6,7 @@ import type { Workspace } from "../workspace";
 import { CdpDialogOpen, type CdpManager, CdpUnavailable } from "./cdp";
 import { showStatus } from "./cursor";
 import { charKey, heldKeys, parseKey } from "./keymap";
-import { PAGE_LOAD_FAILED_RE, agentCall, pageLoadFailed } from "./page";
+import { type AgentFn, PAGE_LOAD_FAILED_RE, agentCall, pageLoadFailed } from "./page";
 import { blockReason, blockedError } from "./policy";
 import { DRAW_MS, settled } from "./settle";
 import { assertAllowedTab, assertScriptable, tabUrl } from "./tabs";
@@ -63,6 +63,17 @@ export async function allowDialog<T>(p: Promise<T>): Promise<T | undefined> {
   }
 }
 
+/** Has the page agent do something to an element, without real input. */
+export async function byScript<T = unknown>(
+  s: Scope,
+  fn: AgentFn,
+  el: { ref?: string; frameId: number },
+  args: ToolArgs = {},
+): Promise<T> {
+  s.signal.throwIfAborted();
+  return agentCall<T>(s.t.id, fn, { ...args, ref: el.ref }, el.frameId);
+}
+
 const INPUT_SETTLE_MS = 600;
 const KEEP_BUSY_MS = 2000;
 
@@ -86,8 +97,10 @@ export async function trusted<T>(
   areas?: Area[],
 ): Promise<T> {
   const dialogOpen = () => d.cdp.hasLog(tabId) && !!d.cdp.log(tabId).dialog;
+  signal.throwIfAborted();
   await Promise.all([
-    agentCall(tabId, "busy", { ms }).catch(() => undefined),
+    // On a slow page it takes longer than it should: no less than until the first look below.
+    agentCall(tabId, "busy", { ms: Math.max(ms, KEEP_BUSY_MS * 2) }).catch(() => undefined),
     d.workspace.lock(tabId, true, areas),
   ]);
   const started = Date.now();
@@ -102,7 +115,10 @@ export async function trusted<T>(
     clearInterval(keep);
     if (!dialogOpen()) {
       await Promise.all([
-        agentCall(tabId, "busy", { ms: INPUT_SETTLE_MS }).catch(() => undefined),
+        // After Stop or Take over what comes is the user's.
+        agentCall(tabId, "busy", { ms: signal.aborted ? 0 : INPUT_SETTLE_MS }).catch(
+          () => undefined,
+        ),
         d.workspace.lock(tabId, false, areas),
       ]);
     }
@@ -236,6 +252,7 @@ export async function cdpType(
   text: string,
   signal: AbortSignal,
 ): Promise<void> {
+  signal.throwIfAborted();
   if (text.length > 64) {
     await cdp.send(tabId, "Input.insertText", { text });
     return;

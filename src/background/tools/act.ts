@@ -7,6 +7,7 @@ import {
   type Scope,
   type ToolDeps,
   allowDialog,
+  byScript,
   cdpClick,
   cdpMove,
   cdpPress,
@@ -23,7 +24,7 @@ import {
 import { type CursorKind, type Target, aim } from "./cursor";
 import { focusedFrame } from "./frames";
 import { modMask, parseKey } from "./keymap";
-import { type AgentFn, agentCall, frameOf } from "./page";
+import { agentCall, frameOf } from "./page";
 import { REACT_MS, settled } from "./settle";
 import { sleep, tabUrl } from "./tabs";
 import { type Found, type Need, type Spec, hasTarget, ready, refOf } from "./target";
@@ -56,6 +57,7 @@ export async function afterAction(s: Scope): Promise<Record<string, unknown>> {
   const t = s.ctx.batch?.more
     ? await settled(s, null, STEP_MS)
     : await settled(s, s.ctx.batch?.since ?? s.since, REACT_MS);
+  if (s.ctx.batch && !s.ctx.batch.more) s.ctx.batch.settled = true;
   return { url: t ? tabUrl(t) : "", title: t?.title ?? "" };
 }
 
@@ -132,17 +134,6 @@ interface Clicking {
   force?: boolean;
 }
 const PLAIN_CLICK: Clicking = { button: "left", double: false, clicks: 1, modifiers: undefined };
-
-/** Has the page agent do something to an element, without real input. */
-async function byScript<T = unknown>(
-  s: Scope,
-  fn: AgentFn,
-  el: { ref?: string; frameId: number },
-  args: ToolArgs = {},
-): Promise<T> {
-  s.signal.throwIfAborted();
-  return agentCall<T>(s.t.id, fn, { ...args, ref: el.ref }, el.frameId);
-}
 
 /** A real click at a point; by script when there is no debugger. */
 function clickAt(s: Scope, at: { x: number; y: number }, el: Found | null, how: Clicking) {
@@ -239,12 +230,12 @@ async function markOf(s: Scope, el: Found, should: boolean): Promise<boolean | u
 /** What typing left in a field, when that is not the text: a mask, a length limit, a field that refused it. */
 function notAsTyped(is: State, text: string, clear: boolean): string | undefined {
   if (is.value === undefined) return undefined;
-  const flat = (v = "") => v.replace(/\s+/g, "");
-  const holds = flat(is.value);
-  const fine = clear
-    ? holds === flat(text)
-    : holds.includes(flat(text)) && (!text || holds !== flat(is.before));
-  return fine ? undefined : is.value.slice(0, 200);
+  const flat = (v = "") => v.replace(/[\s\u200b\ufeff]+/g, ""); // editors keep the caret in place with the last two
+  const [holds, had, typed] = [is.value, is.before, text].map(flat) as [string, string, string];
+  const added = typed
+    ? holds.includes(typed) && holds.length === had.length + typed.length
+    : !text || is.value !== is.before;
+  return (clear ? holds === typed : added) ? undefined : is.value.slice(0, 200);
 }
 
 /** Gives an element the focus and types into it; without one, into what has the focus. Answers what it holds before Enter. */
@@ -256,7 +247,11 @@ async function typeInto(
   const { cdp } = s.d;
   const id = s.t.id;
   const { text, clear, submit } = o;
-  const at = { ref: el?.ref, frameId: el?.frameId ?? o.frameId ?? 0 };
+  const at: { ref?: string; frameId: number; by?: Spec } = {
+    ref: el?.ref,
+    frameId: el?.frameId ?? o.frameId ?? 0,
+    by: el?.by,
+  };
   const typed = trusted(
     s,
     4600,
@@ -266,7 +261,9 @@ async function typeInto(
         id,
         async () => {
           const focus = () =>
-            byScript<State & { tag: string; selected?: boolean }>(s, "focus", at, { clear });
+            byScript<State & { tag: string; ref: string; selected?: boolean }>(s, "focus", at, {
+              clear,
+            });
           let f = await focus();
           if (!f.editable && !at.frameId && /^i?frame$/.test(f.tag)) {
             const inner = await focusedFrame(id);
@@ -277,16 +274,16 @@ async function typeInto(
           }
           if (!f.editable)
             throw new ToolError("invalid", `the element (${f.tag}) does not accept text`);
+          at.ref = f.ref;
+          s.signal.throwIfAborted();
           if (f.selected) await cdpPress(cdp, id, "Backspace");
           if (text) await cdpType(cdp, id, text, s.signal);
-          const is = el ? await stateOf(s, at) : {};
+          const is = await stateOf(s, at);
+          s.signal.throwIfAborted();
           if (submit) await cdpPress(cdp, id, "Enter");
           return { ...is, before: f.before };
         },
-        async () => {
-          const is = await byScript<State>(s, "type", at, { text, clear, submit });
-          return el ? is : {};
-        },
+        () => byScript<State>(s, "type", at, { text, clear, submit }),
       ),
     [],
   );
@@ -481,7 +478,8 @@ async function fillSections(s: Scope, el: Found, value: string): Promise<string 
   }
   const { value: holds = "" } = await stateOf(s, el);
   const now = holds.split(" ");
-  const same = (a: string, b = "") => a === b || (/^\d+$/.test(a) && Number(a) === Number(b)); // "05" and "5"
+  const same = (a: string, b = "") =>
+    a.toLowerCase() === b.toLowerCase() || (/^\d+$/.test(a) && Number(a) === Number(b)); // "PM" and "pm", "05" and "5"
   return now.length === parts.length && now.every((part, i) => same(part, parts[i]))
     ? undefined
     : `holds ${JSON.stringify(holds)}`;
@@ -501,7 +499,7 @@ async function fillIn(
   // The label may be that of a group: "Size" over the radio buttons Small and Large.
   const choice = (name: string): Spec => ({
     name,
-    near: [field.name, field.near].filter(Boolean),
+    near: [field.near, field.name].filter(Boolean),
     want: "toggle",
   });
   const first = Array.isArray(value) ? value[0] : value;
@@ -522,7 +520,7 @@ async function fillIn(
   }
   switch (el.control) {
     case "file":
-      throw new ToolError("invalid", "it takes a file: use chrome_upload");
+      throw new ToolError("invalid", "it takes a file: use chrome_act kind=upload");
     case "checkbox":
     case "radio":
       if (!ofGroup && !ON.test(text) && !OFF.test(text))
@@ -662,7 +660,7 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
                   await cdpPress(cdp, id, keys[i % keys.length]!);
                 }
               },
-              async () => void (await agentCall(id, "press", { key, repeat })),
+              () => byScript(s, "press", { frameId: 0 }, { key, repeat }).then(() => undefined),
             ),
           [],
         );

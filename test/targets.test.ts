@@ -39,7 +39,11 @@ describe("a name", () => {
 
   it("of something hidden does not go to what is only called nearly the same", () => {
     install(`<div hidden><button>Delete</button></div><button id="h">Delete history</button>`);
-    expect(find({ name: "Delete" })).toContain("on the page but hidden");
+    expect(find({ name: "Delete" })).toMatch(
+      /on the page but hidden .*Shown: e\d "Delete history"/,
+    );
+    install(`<nav hidden><a href="/in">Inbox</a></nav><a id="in" href="/in">Inbox (12)</a>`);
+    expect(find({ name: "Inbox" })).toBe("in");
     install(`<div hidden><button>Search</button></div><input id="q" placeholder="Search">`);
     expect(find({ name: "Search" })).toBe("q");
   });
@@ -77,8 +81,49 @@ describe("near", () => {
     expect(find({ name: "Edit", near: "Production" })).toBe("p");
     expect(find({ name: "Edit", near: "Staging" })).toMatch(/^no_element/);
     expect(find({ name: "Edit", near: "Servers" })).toBe("p");
-    install(`<ul><li>${row("Contoso", "c").replace(/<\/?t[rd]>/g, "")}</li><li>Other</li></ul>`);
+    install(`<ul><li>${row("Contoso", "c").replace(/<\/?t[rd]>/g, " ")}</li><li>Other</li></ul>`);
     expect(find({ name: "Edit", near: "Contoso" })).toBe("c");
+  });
+
+  it("knows cards side by side, and rows of which one is marked, from the head and body of one card", () => {
+    // happy-dom lays nothing out: what is in a .grid stands side by side, everything else one below the other.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const n = [...(this.parentElement?.children ?? [])].indexOf(this);
+      const aside = this.parentElement?.classList.contains("grid");
+      const [left, top] = aside ? [n * 100, 0] : [0, n * 30];
+      return { left, top, right: left + 90, bottom: top + 20, width: 90, height: 20 } as DOMRect;
+    });
+    const plan = (name: string, id: string) =>
+      `<div class="card"><h3>${name}</h3><p>Good</p><button id="${id}">Buy</button></div>`;
+    install(
+      `<div class="grid">${plan("Pro", "pro")}${plan("Team", "team")}</div><p>Enterprise: call us</p>`,
+    );
+    expect(find({ name: "Buy", near: "Team" })).toBe("team");
+    install(
+      `<div class="grid">${plan("Pro", "pro")}<div class="card"><h3>Enterprise</h3></div></div>`,
+    );
+    expect(find({ name: "Buy", near: "Enterprise" })).toMatch(/^no_element/);
+    install(`<div><div class="row active">Production <button id="p">Delete</button></div>
+      <div class="row">Staging</div></div>`);
+    expect(find({ name: "Delete", near: "Staging" })).toMatch(/^no_element/);
+    install(`<div role="dialog"><div class="p-4">Delete "Alpha"?</div>
+      <div class="p-4"><p>This cannot be undone.</p><button id="ok">Confirm</button></div></div>`);
+    expect(find({ name: "Confirm", near: "Alpha" })).toBe("ok");
+    install(`<article><section><h2>Order #42</h2></section>
+      <section><p>Total: $20</p><button id="no">Cancel</button></section></article>`);
+    expect(find({ name: "Cancel", near: "Order #42" })).toBe("no");
+    vi.restoreAllMocks();
+  });
+
+  it("means whole words, also of boxes with no space between them", () => {
+    install(`<table>${row("Item 10", "ten")}${row("Item 1 with a long name", "one")}</table>`);
+    expect(find({ name: "Edit", near: "Item 1" })).toBe("one");
+    install(`<table>${row("Item 10", "ten")}</table>`);
+    expect(find({ name: "Edit", near: "Item 1" })).toContain("are not on the page");
+    install(`<div><b>Alpha</b><b>Beta</b><button id="b">Edit</button></div>`);
+    expect(find({ name: "Edit", near: "Beta" })).toBe("b");
   });
 });
 

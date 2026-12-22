@@ -48,11 +48,19 @@ interface Link {
   frame: FrameInfo;
 }
 
+/** The address an iframe was given, in full. */
+function addressOf(src: string, base: string): string | null {
+  try {
+    return src ? new URL(src, base).href : null;
+  } catch {
+    return null;
+  }
+}
+
 /** child frame key -> (parent frame, its <iframe> info). Frames whose handshake failed are matched by URL as a fallback. */
 function links(frames: FrameInfo[]): Map<number, Link> {
   const byKey = new Map(frames.map((f) => [f.key, f]));
   const out = new Map<number, Link>();
-  const taken = new Set<number>();
   // A page can have one of its frames repeat the key of another. Then neither is placed: a click must not go to the wrong one.
   const claims = new Map<string, number>();
   for (const { key } of frames.flatMap((p) => p.children))
@@ -60,27 +68,20 @@ function links(frames: FrameInfo[]): Map<number, Link> {
   for (const p of frames) {
     for (const c of p.children) {
       const f = c.key && claims.get(c.key) === 1 ? byKey.get(c.key) : undefined;
-      if (f) {
-        out.set(f.frameId, { parent: p, child: c, frame: f });
-        taken.add(f.frameId);
-      }
+      if (f) out.set(f.frameId, { parent: p, child: c, frame: f });
     }
   }
-  for (const p of frames) {
-    for (const c of p.children) {
-      if (c.key) continue;
-      let abs = "";
-      try {
-        abs = c.src ? new URL(c.src, p.url).toString() : "";
-      } catch {
-        /* odd src */
-      }
-      const f = frames.find((x) => !x.top && !taken.has(x.frameId) && abs && x.url === abs);
-      if (f) {
-        out.set(f.frameId, { parent: p, child: c, frame: f });
-        taken.add(f.frameId);
-      }
-    }
+  // By address only when that leaves no doubt: one iframe that did not answer, and one frame that nobody spoke for.
+  const silent = frames.flatMap((parent) =>
+    parent.children
+      .filter((child) => !child.key)
+      .map((child) => ({ parent, child, url: addressOf(child.src, parent.url) })),
+  );
+  const unplaced = frames.filter((f) => !f.top && !out.has(f.frameId) && !claims.has(f.key));
+  for (const { url, ...link } of silent) {
+    const [frame, another] = unplaced.filter((f) => f.url === url);
+    if (frame && !another && silent.filter((s) => s.url === url).length === 1)
+      out.set(frame.frameId, { ...link, frame });
   }
   return out;
 }
@@ -143,32 +144,30 @@ export async function frameUnder(
 export type Outward = Array<{ frameId: number; iframe: string; x: number; y: number }>;
 
 /**
- * Where a point of a sub-frame is in the pages around it, the page itself last: scrolls the iframe(s) into view in their
- * parents, then adds the frame offsets.
+ * Where a point of a sub-frame is in the pages around it, the page itself last. Unless `still`, each is scrolled so that the
+ * point can be seen in it.
  */
 export async function outward(
   tabId: number,
   frameId: number,
-  at: { x: number; y: number },
+  { x, y }: { x: number; y: number },
+  still = false,
 ): Promise<Outward> {
-  const place = async () => {
-    const chain = iframesAround(await listFrames(tabId), frameId);
-    if (!chain)
-      throw new ToolError(
-        "no_element",
-        `frame f${frameId} is gone, or cannot be placed on the page`,
-      );
-    return chain;
-  };
-  // Bring each iframe into its parent's viewport, outermost last, then measure again.
-  for (const { parent, child } of await place())
-    await agentCall(tabId, "scroll", { ref: child.ref }, parent.frameId).catch(() => undefined);
-  let { x, y } = at;
-  return (await place()).map(({ parent, child }) => {
-    x = Math.round((x + child.x) * 100) / 100;
-    y = Math.round((y + child.y) * 100) / 100;
-    return { frameId: parent.frameId, iframe: child.ref, x, y };
-  });
+  const chain = iframesAround(await listFrames(tabId), frameId);
+  if (!chain)
+    throw new ToolError("no_element", `frame f${frameId} is gone, or cannot be placed on the page`);
+  const points: Outward = [];
+  for (const { parent, child } of chain) {
+    const at = {
+      x: Math.round((x + child.x) * 100) / 100,
+      y: Math.round((y + child.y) * 100) / 100,
+    };
+    ({ x, y } = still
+      ? at
+      : await agentCall<typeof at>(tabId, "reveal", { ref: child.ref, ...at }, parent.frameId));
+    points.push({ frameId: parent.frameId, iframe: child.ref, x, y });
+  }
+  return points;
 }
 
 const IFRAME_LINE = /^(\s*)- iframe\b.*\[ref=(e\d+)\] \(contents not included\)\s*$/;
