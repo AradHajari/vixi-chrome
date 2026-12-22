@@ -211,6 +211,10 @@ describe("overlay cursor", () => {
     send({ op: "hide" });
     vi.advanceTimersByTime(10_000); // whoever hid it is gone: Stop comes back
     expect(host.style.visibility).toBe("visible");
+    send({ op: "hide" });
+    send({ op: "remove" }); // the tab was let go in the middle of a picture
+    send({ op: "set", state: "active" });
+    expect(host.style.visibility).toBe("visible");
   });
 
   it("makes way for a screenshot with the red edge left on, and comes back even if nobody says the picture was taken", async () => {

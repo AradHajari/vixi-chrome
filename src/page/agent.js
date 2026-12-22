@@ -3125,59 +3125,55 @@
     return apart && a.classList.length > 0 && a.className === b.className;
   }
 
-  /** Whether, in `box`, the words `want` are those of another row, entry or card than the one `el` is in. */
-  function ofAnother(box, el, want) {
-    var mine = el;
-    while (around(mine) !== box) mine = around(mine);
-    if (mine === el) return false;
-    var own = flat(elementText(mine));
-    var buttons = mine.querySelectorAll("button,[role=button]");
-    for (var i = 0; i < buttons.length; i++) own = own.replace(flat(elementText(buttons[i])), "");
-    if (!own) return false; // only a cell or a line of buttons
-    var holders = Array.prototype.filter.call(mine.parentNode.children, function (part) {
-      return flat(elementText(part)).indexOf(want) >= 0;
-    });
-    return (
-      holders.length > 0 &&
-      holders.every(function (part) {
-        return alike(mine, part);
-      })
-    );
-  }
-
   /**
    * Those of `list` with the words `near` closest by: the smallest part of the page that holds both is the smallest. When that
    * leaves several, those under a heading with these words. Only words that can be seen count.
    */
   function closestTo(list, near, asked, prefix) {
-    var sizes = new Map();
     var want = flat(near);
-    var size = function (box) {
-      if (!sizes.has(box)) {
-        var t = flat(elementText(box));
-        sizes.set(box, t.indexOf(want) >= 0 ? t.length : -1);
-      }
-      return sizes.get(box);
+    var memo = function (of) {
+      var known = new Map();
+      return function (el) {
+        if (!known.has(el)) known.set(el, of(el));
+        return known.get(el);
+      };
     };
-    var best = Infinity;
-    var elsewhere = false;
-    var at = list.map(function (el) {
-      for (var box = around(el); box; box = around(box)) {
-        var n = size(box);
-        if (n < 0) continue;
-        if (ofAnother(box, el, want)) {
-          elsewhere = true;
-          return Infinity;
-        }
-        best = Math.min(best, n);
-        return n;
-      }
-      return Infinity;
+    var text = memo(function (el) {
+      return flat(elementText(el));
     });
-    if (best === Infinity)
+    var has = function (el) {
+      return text(el).indexOf(want) >= 0;
+    };
+    var holders = memo(function (parent) {
+      return Array.prototype.filter.call(parent.children, has);
+    });
+    /** Whether, in `box`, the words are those of another row, entry or card than the one `el` is in. */
+    var ofAnother = function (box, el) {
+      var mine = el;
+      while (around(mine) !== box) mine = around(mine);
+      var parts = holders(mine.parentNode);
+      var others = parts.every(function (part) {
+        return alike(mine, part);
+      });
+      if (mine === el || !parts.length || !others) return false;
+      // Only a cell, or a line of buttons, when it has no words of its own.
+      var own = text(mine);
+      var buttons = mine.querySelectorAll("button,[role=button]");
+      for (var i = 0; i < buttons.length; i++) own = own.replace(text(buttons[i]), "");
+      return !!own;
+    };
+    var boxOf = memo(function (el) {
+      var box = around(el);
+      while (box && !has(box)) box = around(box);
+      return box;
+    });
+    var left = list.filter(function (el) {
+      return boxOf(el) && !ofAnother(boxOf(el), el);
+    });
+    if (!left.length)
       throw new Fail(
         "no_element",
-        elsewhere
+        list.some(boxOf)
           ? asked +
               " is on the page, but not with " +
               q(near) +
@@ -3186,8 +3182,12 @@
               ". Pass a ref if one of these is right"
           : asked + ": the words " + q(near) + " are not on the page",
       );
-    var closest = list.filter(function (_el, i) {
-      return at[i] === best;
+    var size = function (el) {
+      return text(boxOf(el)).length;
+    };
+    var best = Math.min.apply(null, left.map(size));
+    var closest = left.filter(function (el) {
+      return size(el) === best;
     });
     if (closest.length < 2) return closest;
     var over = headingsOver(closest);

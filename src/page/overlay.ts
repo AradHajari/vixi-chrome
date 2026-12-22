@@ -338,6 +338,8 @@ function build(): Api {
     cursor.hide();
     status.end();
     handoff.hidden = true;
+    moveOn(); // it may have been out of the way for a picture
+    show(true);
     host.remove();
     mounted = false;
   };
