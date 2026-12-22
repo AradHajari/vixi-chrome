@@ -6,6 +6,8 @@
       body {
         margin: 0;
         font: 14px sans-serif;
+        /* As editors do. Otherwise a drag selects text, and Chrome takes the next press on it for a drag of that text. */
+        user-select: none;
       }
       #box {
         position: absolute;
