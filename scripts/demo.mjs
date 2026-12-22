@@ -75,6 +75,7 @@ async function record(page) {
   mkdirSync(frames);
   const rec = { page, frames, shots: [], url: "", title: "", last: "" };
   recordings.push(rec);
+  page.on("dialog", () => undefined); // Playwright dismisses a page's prompts itself unless someone listens
   const cdp = await ctx.newCDPSession(page).catch(() => null);
   if (!cdp) return;
   cdp.on("Page.screencastFrame", (f) => {
