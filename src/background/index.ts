@@ -145,17 +145,9 @@ const tabsChanged = () => {
 // No tool runs before the paired server's own origin is loaded into policy.
 const ready = ownOriginsReady.then(() => node.init());
 
-const WATCHDOG_MIN = 0.5; // the shortest Chrome allows
-const ensureWatchdog = () =>
-  chrome.alarms
-    .get(WATCHDOG)
-    .then((a) =>
-      a?.periodInMinutes === WATCHDOG_MIN
-        ? undefined
-        : chrome.alarms.create(WATCHDOG, { periodInMinutes: WATCHDOG_MIN }),
-    )
-    .catch(() => undefined);
-void ensureWatchdog();
+// The shortest Chrome allows (before Chrome 120 it makes a minute of it).
+const startWatchdog = () => chrome.alarms.create(WATCHDOG, { periodInMinutes: 0.5 });
+void chrome.alarms.get(WATCHDOG).then((a) => (a ? undefined : startWatchdog()));
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name !== WATCHDOG) return;
   void ready
@@ -166,8 +158,8 @@ chrome.alarms.onAlarm.addListener((a) => {
 
 /**
  * An unpacked install is updated by replacing its files, and Chrome goes on running the old ones until the extension
- * restarts. Once the files have been another version for two rounds (they are not still being copied) and no tab is in use,
- * it restarts by itself.
+ * restarts. Once the files have been another version for two rounds (they are not still being copied) and nothing runs or
+ * uses a tab, it restarts by itself, once for each version: should that not bring the new one, doing it again would not either.
  */
 async function restartIfUpdated(): Promise<void> {
   const manifest = chrome.runtime.getManifest();
@@ -178,7 +170,10 @@ async function restartIfUpdated(): Promise<void> {
   if (typeof files?.version !== "string" || files.version === manifest.version) return;
   const seen = await sessionKV.get<string>(UPDATED).catch(() => undefined);
   await sessionKV.set(UPDATED, files.version);
-  if (seen === files.version && !workspace.inUse) chrome.runtime.reload();
+  if (seen !== files.version || workspace.inUse || node.isBusy) return;
+  if ((await local.get<string>(UPDATED)) === files.version) return;
+  await local.set(UPDATED, files.version);
+  chrome.runtime.reload();
 }
 
 chrome.runtime.onStartup.addListener(() => {
@@ -246,7 +241,7 @@ async function cleanupOnUpdate() {
 }
 
 chrome.runtime.onInstalled.addListener((d) => {
-  void ensureWatchdog();
+  void startWatchdog();
   if (d.reason === "update") void cleanupOnUpdate();
   if (d.reason === "install")
     void chrome.tabs.create({ url: chrome.runtime.getURL("options.html?welcome=1") });

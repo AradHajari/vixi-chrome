@@ -187,6 +187,13 @@ const asError = (e: unknown) => ({
   message: (e as Error)?.message ?? String(e),
 });
 
+/** The page as an outline, for a call that changes the page and was asked to show it. */
+export const outline = (tools: Record<string, ToolFn>, args: ToolArgs, ctx: ToolContext) =>
+  tools["browser.snapshot"]!(
+    { ...args, interactiveOnly: args.interactiveOnly !== false },
+    { ...ctx, tool: "browser.snapshot" },
+  ).catch((e: Error) => ({ error: asError(e) }));
+
 /**
  * browser.batch: steps in order, up to the first that fails unless continueOnError. Every step runs in the batch's `tab`
  * unless it names its own: a step that opens a new tab does not move the later ones there.
@@ -203,7 +210,7 @@ export async function runBatch(
   if (steps.length > 50) throw new ToolError("invalid", "at most 50 steps per batch");
   const inTab = tab != null ? { tab } : {};
   let pictures = 0;
-  let since: number | undefined; // set by a step that acts, until one has waited for the page (settle.ts)
+  let acted: { since: number; actedAt?: number } | undefined; // until a step has waited for the page (settle.ts)
   // Each step reports where the tab is; say it again only when it changed (a long batch repeated it for every click).
   let page = "";
   const samePage = (result: unknown) => {
@@ -241,11 +248,12 @@ export async function runBatch(
     if (tool === "browser.screenshot" && pictures > MAX_PICTURES)
       return refused("invalid", "too many pictures for one batch: take the rest in another");
     const before = lastRequest();
+    const more = i < steps.length - 1;
     const stepCtx: ToolContext = {
       ...ctx,
       callId: `${ctx.callId}#${i}`,
       tool,
-      batch: { more: i < steps.length - 1, ...(since != null ? { since } : {}) },
+      batch: { more, ...acted },
     };
     try {
       const result = samePage(await fn(stepArgs, stepCtx));
@@ -256,8 +264,9 @@ export async function runBatch(
       if (ctx.signal.aborted) throw ctx.signal.reason;
       return { tool, ok: false, error: asError(e) };
     } finally {
-      if (ACTS.has(tool)) since ??= before;
-      else if (READS.has(tool)) since = undefined;
+      if (ACTS.has(tool))
+        acted = { since: acted?.since ?? before, ...(more ? { actedAt: Date.now() } : {}) };
+      else if (READS.has(tool)) acted = undefined;
     }
   };
 
@@ -270,17 +279,14 @@ export async function runBatch(
     held = r.error?.code === "user_stopped" || r.error?.code === "user_took_over";
     if (held || (!r.ok && args.continueOnError !== true)) break;
   }
-  let snapshot: unknown;
-  if (args.snapshot === true && !held && tools["browser.snapshot"]) {
-    snapshot = await tools["browser.snapshot"](
-      { ...inTab, interactiveOnly: args.interactiveOnly !== false },
-      {
-        ...ctx,
-        tool: "browser.snapshot",
-        batch: { more: false, ...(since != null ? { since } : {}) },
-      },
-    ).catch((e: Error) => ({ error: asError(e) }));
-  }
+  const snapshot =
+    args.snapshot === true && !held
+      ? await outline(
+          tools,
+          { ...inTab, interactiveOnly: args.interactiveOnly },
+          { ...ctx, batch: { more: false, ...acted } },
+        )
+      : undefined;
   return {
     ok: results.length === steps.length && results.every((r) => r.ok),
     results,

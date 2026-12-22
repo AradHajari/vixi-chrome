@@ -20,7 +20,7 @@ const METADATA = [
   `169\\.254\\.\\d+\\.\\d+\\.?${PORT}`, // IPv4 link-local (AWS / GCP / Azure / DO metadata live here)
   `\\[fe[89ab][0-9a-f]:[^\\]]*\\]${PORT}`, // IPv6 link-local fe80::/10
   `\\[fd00:ec2:[^\\]]*\\]${PORT}`, // AWS IMDS / ECS over IPv6
-  `\\[(?:::(?:ffff:)?|(?:0{1,4}:){5}(?:ffff|0{1,4}):)(?:a9fe:[0-9a-f]{1,4}|169\\.254\\.\\d+\\.\\d+|0:0|0\\.0\\.0\\.0)\\]${PORT}`, // IPv4-mapped/compatible IPv6 for 169.254.0.0/16 and 0.0.0.0
+  `\\[(?:::(?:ffff:)?|(?:0{1,4}:){5}(?:ffff|0{1,4}):)(?:a9fe:[0-9a-f]{1,4}|169\\.254\\.\\d+\\.\\d+|0:0|0\\.0\\.0\\.0|6464:64c8|c000:c0)\\]${PORT}`, // the IPv4 addresses here, as IPv4-mapped or -compatible IPv6
   `100\\.100\\.100\\.200\\.?${PORT}`, // Alibaba Cloud
   `192\\.0\\.0\\.192\\.?${PORT}`, // Oracle Cloud
   `metadata(?:\\.google\\.internal|\\.goog)?\\.?${PORT}`,
@@ -46,11 +46,11 @@ export function setOwnOrigins(urls: Array<string | null | undefined>): void {
           "localhost",
           "127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}",
           "\\[::1\\]",
-          // Also reach the same server: 0.0.0.0 and [::] (macOS, Linux) and IPv4-mapped loopback, which URL parsing
-          // writes in hex ([::ffff:127.0.0.1] becomes [::ffff:7f00:1]).
+          // Also reach the same server: 0.0.0.0 and [::] (macOS, Linux) and loopback as IPv4-mapped or -compatible IPv6,
+          // which URL parsing writes in hex ([::ffff:127.0.0.1] becomes [::ffff:7f00:1]).
           "0\\.0\\.0\\.0",
           "\\[::\\]",
-          "\\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\\]",
+          "\\[::(?:ffff:)?7f[0-9a-f]{2}:[0-9a-f]{1,4}\\]",
         ])
           out.add(`${alias}${esc(port)}`);
       } else out.add(esc(u.host.toLowerCase()));
@@ -80,7 +80,7 @@ export function pageGuardPrefix(): string {
   // Regex literals, not `new RegExp`: the expression that follows runs in the same script, and a hoisted
   // `function RegExp(){}` in it would replace the global before this line runs. A literal uses the built-in.
   const literal = `/${pageGuardPattern().replace(/\//g, "\\/")}/i`;
-  return `if((location.protocol&&!/^(?:https?|about):$/i.test(location.protocol))||${literal}.test((location.host||location.origin).replace(/\\.(?=:|$)/,"")))throw new Error(${JSON.stringify(PAGE_GUARD_ERROR)});`;
+  return `if((location.protocol&&!/^(?:https?|about):$/i.test(location.protocol))||${literal}.test((location.host||location.origin).replace(/\\.+(?=:|$)/,"")))throw new Error(${JSON.stringify(PAGE_GUARD_ERROR)});`;
 }
 
 export type BlockReason = "own" | "metadata";

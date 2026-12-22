@@ -442,6 +442,12 @@ function build(): Api {
     return { edge: drawn ? { width: frame.clientWidth, height: frame.clientHeight } : null };
   };
 
+  let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
+  const show = (visible: boolean) => {
+    clearTimeout(hiddenTimer);
+    host.style.setProperty("visibility", visible ? "visible" : "hidden", "important");
+  };
+
   /** Whether `a` reaches the bar at its widest (it opens when the pointer is over it). */
   const touchesBar = (a: Area) => {
     const half = Math.min(window.innerWidth * 0.92, BAR_MAX_WIDTH) / 2;
@@ -466,11 +472,13 @@ function build(): Api {
         case "hide":
           // For pictures the red edge cannot be taken out of. visibility keeps its layers and animations as they are, so
           // showing it again repaints nothing else on the page (display: none rebuilt them, and the page flashed).
-          host.style.setProperty("visibility", "hidden", "important");
+          show(false);
+          // Whoever asked may be gone before it says so: Stop has to come back.
+          hiddenTimer = setTimeout(() => show(true), STILL_MAX_MS);
           break;
         case "show":
           moveOn();
-          host.style.setProperty("visibility", "visible", "important");
+          show(true);
           break;
         case "interactive":
           dock.classList.toggle(

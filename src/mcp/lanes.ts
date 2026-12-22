@@ -27,12 +27,14 @@ export function createLanes() {
   ): Promise<T> {
     if (ANY_TIME.has(name)) return run();
     const given = String(args.tab ?? "");
-    // A tab that opens is nobody else's yet. One named by its title may be any of them.
+    const steps = Array.isArray(args.steps) ? (args.steps as { args?: { tab?: unknown } }[]) : [];
+    // A tab that opens is nobody else's yet. One named by its title may be any of them, and the steps of a batch can name
+    // others than the batch does.
     const tab =
       name === "chrome_open"
         ? "new"
-        : /^\d+$/.test(given)
-          ? `${String(args.deviceId ?? "")}/${given}`
+        : /^\d+$/.test(given) && !steps.some((step) => step?.args?.tab != null)
+          ? given
           : null;
     const before = [...open]
       .filter((c) => tab === null || c.tab === null || (c.tab === tab && tab !== "new"))

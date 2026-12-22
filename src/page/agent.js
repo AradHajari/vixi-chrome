@@ -888,11 +888,7 @@
       } else if (c.kind === "frame") {
         pushFrame(snap, depth, n);
       } else {
-        var label =
-          n.getAttribute("aria-label") ||
-          (n.getAttribute("aria-labelledby")
-            ? textOfIds(n, n.getAttribute("aria-labelledby"))
-            : "");
+        var label = partName(n);
         var scrolls = scrollBox(n, st);
         snap.push(
           depth,
@@ -935,6 +931,12 @@
         if (list) walkActionsOnly(snap, list, depth + 1);
       } else walkActionsOnly(snap, n, depth, without);
     }
+  }
+
+  /** The name its author gave a part of the page: a region, a group, a form, a table. */
+  function partName(el) {
+    var by = el.getAttribute("aria-labelledby");
+    return el.getAttribute("aria-label") || (by ? textOfIds(el, by) : "");
   }
 
   /** An iframe's line; the extension replaces "(contents not included)" with the frame's own outline. */
@@ -2938,7 +2940,6 @@
         role: r.role,
         name: clip(info.name || r.name, 100),
         bits: info.bits.slice(0, 4),
-        score: r.score,
         in_viewport: r.inView,
         rect: {
           x: Math.round(r.rc.left),
@@ -2948,13 +2949,10 @@
         },
       };
     });
-    var res = { query: query, count: keep.length, shown: out.length, matches: out };
+    var res = { count: keep.length, shown: out.length, matches: out };
     if (!out.length)
       res.note =
-        "nothing on the page matches that description; take a snapshot (or scroll and look again), or search the page text with find text=...";
-    else if (!out[0].in_viewport)
-      res.note =
-        "the best match is off screen: scroll to it with its ref before clicking by coordinates";
+        "nothing on the page matches that description: take a snapshot, or search for up to three words that are on the page";
     return res;
   }
 
@@ -3033,6 +3031,15 @@
         hits.push(el);
     }
     return hits;
+  }
+
+  /** The parts of the page with this name, to drop something on or to scroll. */
+  function namedParts(want, roles) {
+    return deepAll("[aria-label],[aria-labelledby]").filter(function (el) {
+      var c = classify(el, styleOf(el));
+      if (!c || c.kind !== "landmark" || (roles && roles.indexOf(c.role) < 0)) return false;
+      return plain(partName(el)) === want;
+    });
   }
 
   /** The heading over each of `list`, "" when there is none. */
@@ -3170,6 +3177,7 @@
       found += list.length;
       list = list.filter(there);
     }
+    if (!list.length && !a.want) list = namedParts(want, roles).filter(there);
     // Of a menu item and the link inside it, both with the same words, the link. Of a control and the list it opens, the control.
     list = list.filter(function (el) {
       return !list.some(function (other) {
@@ -3727,18 +3735,15 @@
     return near || null;
   }
 
-  function upload(a) {
-    try {
-      return uploadFiles(a);
-    } finally {
-      // Chunks of a failed upload would otherwise stay in memory for the life of the page.
-      (Array.isArray(a.files) ? a.files : []).forEach(function (f) {
-        if (f && f.id) delete uploads[f.id];
-      });
-    }
+  /** Forgets the files of an upload that failed. */
+  function drop_files(a) {
+    a.files.forEach(function (f) {
+      delete uploads[f.id];
+    });
+    return {};
   }
 
-  function uploadFiles(a) {
+  function upload(a) {
     var el;
     if (a.ref == null && !a.selector && typeof a.x === "number" && typeof a.y === "number") {
       el = deepElementFromPoint(a.x, a.y); // a drop target by coordinates
@@ -4074,6 +4079,7 @@
     form_input: api(form_input),
     drag: api(drag),
     put_file: api(put_file),
+    drop_files: api(drop_files),
     upload: api(upload),
     frames: frames,
     busy: api(busy),

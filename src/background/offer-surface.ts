@@ -53,8 +53,8 @@ export function createOfferSurface(d: OfferSurfaceDeps) {
       if (showing) return showing;
       if (last && last.key === key && now() - last.at < REPEAT_MS) return Promise.resolve();
       last = { key, at: now() };
-      showing = d
-        .openPopup()
+      showing = Promise.resolve()
+        .then(d.openPopup) // not every Chromium has it
         .catch(fallback)
         .finally(() => {
           showing = null;

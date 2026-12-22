@@ -131,6 +131,12 @@ describe("a real browser", () => {
       paths: [join(fixtures, "report.txt")],
     });
     await ok("chrome_wait", { text: "picked report.txt" });
+    await ok("chrome_act", {
+      kind: "upload",
+      selector: "#file",
+      paths: [join(fixtures, "empty.txt")],
+    });
+    await ok("chrome_wait", { text: "picked empty.txt" });
     await ok("chrome_close", { tab });
   });
 
@@ -426,8 +432,8 @@ describe("a real browser", () => {
     const found = JSON.parse(
       textOf(await ok("chrome_read", { tab, kind: "find", query: "Number" })),
     );
-    expect(found.matches[0].text).toBe("Number");
-    expect(found.matches[0].in_viewport).toBe(true);
+    expect(found.matches[0].text).toBe("Number"); // and not said to be off screen
+    expect(found.matches[0].in_viewport).toBeUndefined();
 
     const snap = textOf(await ok("chrome_snapshot", { tab }));
     const frameRef = /- iframe "Panel"[^\n]*\[ref=(e\d+)\]/.exec(snap)?.[1];

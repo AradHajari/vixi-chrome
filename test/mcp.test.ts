@@ -267,6 +267,7 @@ describe("vixi-chrome MCP bridge", () => {
     expect(ext.invokes).toHaveLength(0);
 
     const ok = await callTool("chrome_batch", {
+      tab: "7",
       steps: [{ tool: "browser.click", args: { ref: "e1" } }],
       snapshot: true,
     });
@@ -284,6 +285,15 @@ describe("vixi-chrome MCP bridge", () => {
         { tool: "fill", args: { fields: [{ name: "Tags", values: ["A", "B"] }] } },
       ],
     });
+    const typo = await callTool("chrome_batch", {
+      steps: [
+        { tool: "click", args: { name: "Go" } },
+        { tool: "type", args: { name: "Email", value: "a@b.co" } },
+        { tool: "wait", args: { for: "Done" } },
+      ],
+    });
+    expect(typo.content[0]!.text).toMatch(/^Step 3 \(wait\): Unknown argument: for\. /);
+    expect(ext.invokes).toHaveLength(2); // found before the first step ran
     expect(ext.invokes[1]!.args.steps).toEqual([
       { tool: "browser.drag", args: { from: { ref: "e1" }, to: { ref: "e2" } } },
       { tool: "browser.snapshot", args: { interactiveOnly: true } },
@@ -351,7 +361,7 @@ describe("vixi-chrome MCP bridge", () => {
       jsonrpc: "2.0",
       id: 77,
       method: "tools/call",
-      params: { name: "chrome_handoff", arguments: { message: "Sign in" } },
+      params: { name: "chrome_handoff", arguments: { tab: "7", message: "Sign in" } },
     });
     while (!ext.invokes.length) await new Promise((r) => setTimeout(r, 5));
     await srv.handle({
@@ -574,7 +584,7 @@ describe("several vixi-chrome processes on one port", () => {
       });
       await connectExtension(token, answer, port);
 
-      const snap = await call(second, "chrome_snapshot");
+      const snap = await call(second, "chrome_snapshot", { tab: "7" });
       expect(snap.isError).toBeUndefined();
       expect(snap.content[0]!.text).toContain("[ref=e9]");
       const status = JSON.parse((await call(second, "chrome_status")).content[0]!.text);
@@ -594,7 +604,7 @@ describe("several vixi-chrome processes on one port", () => {
       expect(existsSync(join(dir, "bridge.json"))).toBe(false);
 
       // The real extension reconnects through its backoff; emulate that while the proxy's next call takes over.
-      const pending = call(second, "chrome_snapshot");
+      const pending = call(second, "chrome_snapshot", { tab: "7" });
       let reconnected = false;
       while (!reconnected) {
         reconnected = await connectExtension(token, answer, port).then(
@@ -695,6 +705,7 @@ describe("a shared daemon", () => {
       expect(await useWhenDaemonIs("1.2.0")).toBe(2);
       expect(isOlder("1.9.0", "1.10.0")).toBe(true);
       expect(isOlder("1.10.0", "1.9.0")).toBe(false);
+      expect(isOlder("1.3.0", "1.3.0-rc.1")).toBe(false);
     } finally {
       for (const d of daemons) await d.close();
       rmSync(dir, { recursive: true, force: true });
@@ -832,6 +843,9 @@ describe("fresh daemon", () => {
       );
       expect(aOpen.tab).toBe("101");
       expect(bOpen.tab).toBe("102");
+
+      // A daemon that has just started knows no session's tab: it does not guess.
+      expect((await callAs(owner, "chrome_snapshot")).content[0]!.text).toMatch(/^no_tab: /);
 
       // Calling without `tab` targets each session's own tab, never the other session's.
       const aSnap = await callAs(proxyA, "chrome_snapshot");

@@ -422,15 +422,10 @@ function shrink(frame: Json): string | null {
         ? params
         : null;
   if (!target) return null;
-  const copy = structuredClone(frame);
-  const t = (copy.result ?? copy.params) as Json;
-  t.ok = false;
-  t.truncated = false;
-  t.result = {
-    error: {
-      code: "invalid",
-      message: "the result is larger than 8 MB; ask for less (max_chars) or a smaller screenshot",
-    },
+  const error = {
+    code: "invalid",
+    message: "the result is larger than 8 MB; ask for less (max_chars) or a smaller screenshot",
   };
-  return JSON.stringify(copy);
+  const small = { ...target, ok: false, truncated: false, result: { error } };
+  return JSON.stringify({ ...frame, [target === r ? "result" : "params"]: small });
 }

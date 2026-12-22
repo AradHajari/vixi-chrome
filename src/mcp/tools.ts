@@ -8,7 +8,7 @@ import {
 } from "./bridge";
 import { BATCH_STEPS } from "../shared/batch";
 import { briefSteps } from "./steps";
-import type { CallResult, Content, ToolDef } from "./mcp";
+import { type CallResult, type Content, type ToolDef, checkArgs } from "./mcp";
 import type { DeviceStore, PairingCodes } from "./store";
 import { readUploads, uploadRoots } from "./upload";
 
@@ -134,12 +134,16 @@ function formatText(tool: string, o: ToolOutcome): CallResult {
         ],
       };
     }
-    // chrome_batch with snapshot:true nests browser.snapshot's result: print its outline raw, not JSON-escaped.
+    // With snapshot: true, browser.snapshot's result is inside this one: print its outline raw, not JSON-escaped, and what
+    // it says about the tab only once.
     const nested = rec.snapshot as Args | undefined;
     if (nested && typeof nested === "object" && typeof nested.snapshot === "string") {
-      const { snapshot: outline, ...meta } = nested;
+      const { snapshot: outline, ...about } = nested;
+      const news = Object.entries(about).filter(([k, v]) => v !== rec[k] && v !== false);
+      const { snapshot: _, ...rest } = rec;
+      const meta = news.length ? { snapshot: Object.fromEntries(news) } : {};
       return text(
-        `${JSON.stringify({ ...rec, snapshot: meta })}\n\n${outline as string}${o.truncated ? "\n\n[truncated]" : ""}`,
+        `${JSON.stringify({ ...rest, ...meta })}\n\n${outline as string}${o.truncated ? "\n\n[truncated]" : ""}`,
       );
     }
     for (const key of ["snapshot", "text"]) {
@@ -164,7 +168,6 @@ const pick = (args: Args, keys: string[]) => {
 const extArgs = (kind: string, a: Args): Args => {
   switch (kind) {
     case "drag": {
-      if (a.from !== undefined) return a;
       const { ref, selector, name, role, near, x, y, ...rest } = a;
       return { ...rest, from: { ref, selector, name, role, near, x, y } };
     }
@@ -190,6 +193,32 @@ const extArgs = (kind: string, a: Args): Args => {
       return a;
   }
 };
+
+/** The tool that does what a batch step does, and so knows its arguments, when it is not chrome_act. */
+const STEP_TOOL: Record<string, string> = {
+  navigate: "chrome_navigate",
+  snapshot: "chrome_snapshot",
+  text: "chrome_read",
+  find: "chrome_read",
+  screenshot: "chrome_screenshot",
+  wait: "chrome_wait",
+  dialog: "chrome_dialog",
+  mouse: "chrome_mouse",
+  draw: "chrome_draw",
+};
+
+/** Two ways models write a step that mean the same as what the schema says: `kind` again, and a drag's `from`. */
+function stepArgs(name: string, { kind, from, ...args }: Args): Args {
+  return {
+    ...args,
+    ...(kind !== undefined && kind !== name ? { kind } : {}),
+    ...(name === "drag" && from && typeof from === "object"
+      ? from
+      : from !== undefined
+        ? { from }
+        : {}),
+  };
+}
 
 /** A list of `values` is the value: schemas that every client accepts give a property one type. */
 const oneValue = (a: Args): Args => {
@@ -218,6 +247,7 @@ const target = {
 };
 const TEXT = { type: "string" };
 const NUMBER = { type: "number" };
+const FLAG = { type: "boolean" };
 const LIST = { type: "array", items: TEXT };
 const schema = (properties: Args, required: string[] = []) => ({
   type: "object",
@@ -265,8 +295,6 @@ const MAX_SESSIONS = 64;
 interface SessionTabState {
   current?: number;
   owned: number[];
-  /** True once this session has opened or targeted at least one tab on this device. */
-  hadTabs?: boolean;
 }
 
 export function chromeTools(env: ToolEnv): ToolDef[] {
@@ -297,21 +325,11 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
   };
 
   const rememberTab = (st: SessionTabState, tabId: number, makeCurrent: boolean, own: boolean) => {
-    st.hadTabs = true;
     if (own) {
       st.owned = st.owned.filter((id) => id !== tabId);
       st.owned.push(tabId);
     }
     if (makeCurrent) st.current = tabId;
-  };
-
-  const anotherSessionOwnsTabs = (sessionId: string, deviceId: string): boolean => {
-    for (const [sid, byDevice] of sessions) {
-      if (sid === sessionId) continue;
-      const other = byDevice.get(deviceId);
-      if (other && (other.current != null || other.owned.length > 0)) return true;
-    }
-    return false;
   };
 
   const forgetTab = (st: SessionTabState, tabId: number) => {
@@ -436,12 +454,10 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           }
           o = last!;
           recordResult({ ...payload, tab: chosen }, o);
-        } else if (
-          opts.tabArg !== "optional" &&
-          (st.hadTabs || anotherSessionOwnsTabs(opts.sessionId!, target.deviceId))
-        ) {
+        } else if (opts.tabArg !== "optional") {
+          // Not whichever tab the extension used last: it may be another agent's.
           return text(
-            "no_tab: no tab given and this session has no open tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one of the user's tabs",
+            "no_tab: no tab given and this session has no open tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one that is open",
             true,
           );
         } else {
@@ -502,7 +518,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     };
   };
 
-  return [
+  const tools: ToolDef[] = [
     {
       name: "chrome_status",
       title: "Browser status",
@@ -569,13 +585,11 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       name: "chrome_open",
       title: "Open a tab",
       description:
-        "Opens a URL in a background tab of the Vixi workspace window (in the red Vixi tab group), without switching the tab the user is looking at, and makes it your current tab. Returns its id as `tab`. foreground:true only when the user asks to see it.",
-      inputSchema: schema({ ...common, url: { type: "string" }, foreground: { type: "boolean" } }, [
-        "url",
-      ]),
+        "Opens a URL in a background tab (in the red Vixi group), without switching the tab the user is looking at, and makes it your current tab. Returns its id as `tab`. snapshot:true also reads the page. foreground:true only when the user asks to see it.",
+      inputSchema: schema({ ...common, url: TEXT, snapshot: FLAG, foreground: FLAG }, ["url"]),
       annotations: { ...ACT, destructiveHint: false },
       run: (args, signal, sessionId) =>
-        call("browser.open", args, signal, pick(args, ["url", "foreground"]), {
+        call("browser.open", args, signal, pick(args, ["url", "snapshot", "foreground"]), {
           tabArg: false,
           sessionId,
         }),
@@ -591,16 +605,20 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     {
       name: "chrome_navigate",
       title: "Navigate",
-      description: "Navigates a tab to a URL, or goes back, forward, or reloads.",
+      description:
+        "Navigates a tab to a URL, or goes back, forward, or reloads. snapshot:true also reads the page.",
       inputSchema: schema({
         ...withTab,
         url: { type: "string" },
         action: { type: "string", enum: ["back", "forward", "reload"] },
+        snapshot: FLAG,
       }),
       annotations: ACT,
       run: (args, signal, sessionId) => {
         if (!args.url && !args.action) return Promise.resolve(text("Pass url or action.", true));
-        return call("browser.navigate", args, signal, pick(args, ["url", "action"]), { sessionId });
+        return call("browser.navigate", args, signal, pick(args, ["url", "action", "snapshot"]), {
+          sessionId,
+        });
       },
     },
     {
@@ -868,14 +886,21 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
               true,
             ),
           );
+        const given = steps.map((st, i) => stepArgs(names[i]!, (st.args ?? {}) as Args));
+        for (const [i, name] of names.entries()) {
+          const alone = tools.find((t) => t.name === (STEP_TOOL[name] ?? "chrome_act"))!;
+          const { required, ...takes } = alone.inputSchema; // what is required, the tool itself says best
+          const problem = checkArgs(takes, given[i]!);
+          if (problem) return Promise.resolve(text(`Step ${i + 1} (${name}): ${problem}`, true));
+        }
         return call(
           "browser.batch",
           args,
           signal,
           {
-            steps: steps.map((st, i) => ({
+            steps: steps.map((_, i) => ({
               tool: `browser.${names[i]}`,
-              args: extArgs(names[i]!, (st.args ?? {}) as Args),
+              args: extArgs(names[i]!, given[i]!),
             })),
             ...pick(args, ["continueOnError", "snapshot"]),
             ...(args.snapshot === true ? { interactiveOnly: args.interactiveOnly !== false } : {}),
@@ -1095,6 +1120,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ),
     },
   ];
+  return tools;
 }
 
 const point = {

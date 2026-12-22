@@ -1,8 +1,15 @@
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { MAX_FILES, readUploads, uploadRoots } from "../src/mcp/upload";
+import { MAX_FILES, MAX_TOTAL_BYTES, readUploads, uploadRoots } from "../src/mcp/upload";
 
 const setup = () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "vixi-upload-")));
@@ -33,8 +40,14 @@ describe("readUploads", () => {
     expect(() => readUploads([join(root, "link.txt")], [root])).toThrow(/outside/);
   });
 
-  it("refuses relative paths, folders, missing files and too many files", () => {
+  it("refuses relative paths, folders, missing files, too many files and too much", () => {
     const { root } = setup();
+    mkdirSync(join(root, "folder"));
+    expect(() => readUploads([join(root, "folder")], [root])).toThrow(/not a file/);
+    const half = join(root, "half.bin");
+    writeFileSync(half, "");
+    truncateSync(half, MAX_TOTAL_BYTES / 2 + 1); // takes no space on the disk
+    expect(() => readUploads([half, half], [root])).toThrow(/limited to 50 MB/);
     expect(() => readUploads(["photo.png"], [root])).toThrow(/absolute/);
     expect(() => readUploads([join(root, "missing.png")], [root])).toThrow(/no such file/);
     expect(() =>

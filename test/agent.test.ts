@@ -659,13 +659,11 @@ describe("page agent", () => {
     expect(got).toEqual([]);
   });
 
-  it("frees an uploaded file's chunks when the upload fails", () => {
+  it("forgets the files of an upload that failed", () => {
     install('<input id="f" type="file">');
     const b64 = Buffer.from("abc").toString("base64");
     call("put_file", { id: "u9", name: "a.bin", index: 0, total: 1, data_b64: b64 });
-    expect(call("upload", { selector: "#missing", files: [{ id: "u9" }] }).error.code).toBe(
-      "no_element",
-    );
+    call("drop_files", { files: [{ id: "u9" }] });
     expect(call("upload", { selector: "#f", files: [{ id: "u9" }] }).error.code).toBe("invalid");
   });
 

@@ -31,6 +31,18 @@ describe("several calls at once from one agent", () => {
     expect(started).toEqual(["wait", "other", "shot"]);
   });
 
+  it("a batch whose steps name other tabs than its own has all of them", async () => {
+    const { started, end, call } = calls();
+    const steps = [{ tool: "click", args: { tab: "2", ref: "e1" } }];
+    void call("batch", "chrome_batch", { tab: "1", steps });
+    void call("click", "chrome_act", { tab: "2" });
+    await flush();
+    expect(started).toEqual(["batch"]);
+    end.batch!();
+    await flush();
+    expect(started).toEqual(["batch", "click"]);
+  });
+
   it("a call for the current tab waits for whatever may still change which one that is", async () => {
     const { started, end, call } = calls();
     void call("open a", "chrome_open", { url: "a.test" });

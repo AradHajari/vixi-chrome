@@ -10,6 +10,8 @@ import { sleep } from "./tabs";
 
 /** How long an action waits for its element, and how long while the page is still loading something. */
 export const TARGET_WAIT_MS = 2000;
+/** What covers it and stays, with the page waiting for nothing, is a banner and not a spinner. */
+const COVERED_WAIT_MS = 1000;
 export const BUSY_WAIT_MS = 5000;
 const POLL_MS = 100;
 
@@ -186,7 +188,7 @@ export async function ready(s: Scope, spec: Spec | Spec[], need: Need = {}): Pro
     }
     if (found && !why) return found;
     const waited = Date.now() - started;
-    const limit = need.waitMs ?? TARGET_WAIT_MS;
+    const limit = need.waitMs ?? (why?.code === "covered" ? COVERED_WAIT_MS : TARGET_WAIT_MS);
     if (waited >= limit && (!limit || waited >= BUSY_WAIT_MS || !(await pageBusy(s)))) {
       if (found && willDo(found)) return found;
       throw why!;

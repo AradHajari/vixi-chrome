@@ -15,9 +15,10 @@ export interface ToolContext {
   signal: AbortSignal;
   /**
    * Set for a step of browser.batch. `more`: another step follows, which waits for what it needs. `since`: a step has acted
-   * since the page was last read, and this is the newest request the page had made before that (settle.ts).
+   * since the page was last read, and this is the newest request the page had made before that (settle.ts). `actedAt`: when,
+   * unless that step has itself waited for the page.
    */
-  batch?: { more: boolean; since?: number };
+  batch?: { more: boolean; since?: number; actedAt?: number };
 }
 
 export type ToolArgs = Record<string, unknown>;

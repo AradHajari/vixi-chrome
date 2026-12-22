@@ -3,7 +3,13 @@
 // While a tab is in Vixi's session the debugger stays attached, so these fill as the page runs; Runtime.enable also
 // replays the console messages the page logged before we attached.
 
-import { clipWhole, redactTokens, redactUrl, redactUrlsInText } from "../../shared/redact";
+import {
+  clipWhole,
+  redactBody,
+  redactTokens,
+  redactUrl,
+  redactUrlsInText,
+} from "../../shared/redact";
 import { isBlockedUrl } from "./policy";
 
 export const MAX_CONSOLE = 500;
@@ -77,7 +83,7 @@ export interface DialogInfo {
 }
 
 const SECRET_HEADER =
-  /^(?:authorization|proxy-authorization|cookie|set-cookie)$|(?:^|-)(?:auth|key|token|secret|apikey|password|session|signature|credentials?|authorization)(?:-|$)/i;
+  /^(?:authorization|proxy-authorization|cookie|set-cookie)$|(?:^|-)(?:auth|key|token|secret|apikey|password|session(?:id)?|sid|signature|credentials?|authorization)(?:-|$)/i;
 export { redactUrl };
 const SECRET_BODY =
   /pass(?:word|wd|code)|token|secret|card|\b(?:cvv|cvc|otp|ssn)\b|\bcode=|api[-_]?key|jwt|bearer|saml|assertion|credential/i;
@@ -169,8 +175,9 @@ export class TabLog {
   /** Requests started and not yet finished (network-idle detection). */
   inflight = new Set<string>();
   lastNetAt = 0;
-  /** When the page last got an answer it was waiting for. */
+  /** When the page last got an answer it has yet to show. What came with the document is shown once that has loaded. */
   lastAnswerAt = 0;
+  private documentLoading = false;
   /** When the document was there and its scripts had run; 0 until then, and from the moment another one loads. */
   domReadyAt = 0;
   private mainFrame = "";
@@ -257,6 +264,7 @@ export class TabLog {
           prev.statusText = typeof redir.statusText === "string" ? redir.statusText : undefined;
           prev.finished = true;
           const rid = `${id}~r${++this.reqSeq}`;
+          this.inflight.delete(id);
           this.requests.delete(id);
           this.requests.set(rid, prev);
           this.order[this.order.indexOf(id)] = rid;
@@ -339,10 +347,11 @@ export class TabLog {
         if (!recOf(p.frame).parentId) this.onNavigated(recOf(p.frame));
         break;
       case "Page.frameStartedLoading":
-        if (!this.mainFrame || p.frameId === this.mainFrame) this.domReadyAt = 0;
+        if (!this.mainFrame || p.frameId === this.mainFrame) this.startLoading();
         break;
       case "Page.domContentEventFired":
         this.domReadyAt = this.now();
+        this.documentLoading = false;
         break;
       default:
     }
@@ -351,7 +360,7 @@ export class TabLog {
   private safeBody(s: string): string {
     return SECRET_BODY.test(s)
       ? "[redacted: body looks like it holds credentials]"
-      : s.slice(0, 2000);
+      : redactBody(clipWhole(s, 2000));
   }
 
   private onNavigated(frame: Record<string, unknown>) {
@@ -359,9 +368,14 @@ export class TabLog {
     this.order = this.order.filter((id) => id === own);
     for (const id of this.requests.keys()) if (id !== own) this.requests.delete(id);
     for (const id of this.inflight) if (id !== own) this.inflight.delete(id);
-    this.domReadyAt = 0;
+    this.startLoading();
     this.mainFrame = String(frame.id ?? "");
     this.host = parse(String(frame.url))?.host ?? "";
+  }
+
+  private startLoading() {
+    this.domReadyAt = 0;
+    this.documentLoading = true;
   }
 
   private ended(id: string): RequestRecord | undefined {
@@ -371,7 +385,7 @@ export class TabLog {
     const rec = this.requests.get(id);
     if (!rec) return undefined;
     rec.finished = true;
-    if (WORK.has(rec.type)) this.lastAnswerAt = now;
+    if (WORK.has(rec.type) && !this.documentLoading) this.lastAnswerAt = now;
     if (now - rec.at < SLOW_MS) this.endless.delete(this.address(rec));
     return rec;
   }

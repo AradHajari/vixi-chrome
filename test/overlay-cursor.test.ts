@@ -208,6 +208,9 @@ describe("overlay cursor", () => {
     expect(cur().classList.contains("on")).toBe(true);
     send({ op: "show" });
     expect(host.style.visibility).toBe("visible");
+    send({ op: "hide" });
+    vi.advanceTimersByTime(10_000); // whoever hid it is gone: Stop comes back
+    expect(host.style.visibility).toBe("visible");
   });
 
   it("makes way for a screenshot with the red edge left on, and comes back even if nobody says the picture was taken", async () => {

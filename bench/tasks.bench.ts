@@ -1,7 +1,8 @@
 // The same small tasks, done with three browser MCP servers: how many calls, how many tokens, how long, and did it work.
 //   npm run bench:tasks            (writes bench/results/tasks.json)
 // No model takes part. Each task is the shortest sequence of calls we found for that server, using what it does best (form
-// filling, search, scripts, batches), and only refs its own earlier results gave. Whether it worked is read from the page afterwards.
+// filling, search, scripts, batches), and only refs or names its own earlier results gave. Whether it worked is read from the page
+// afterwards.
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -58,9 +59,8 @@ const find = (text: string, pattern: RegExp) => {
   return m[1]!;
 };
 // How each server writes the handle of a named control.
-const vixiRef = (t: string, name: string) =>
+const pwRef = (t: string, name: string) =>
   find(t, new RegExp(`${name}"[^\\n]*?\\[ref=([\\w:]+)\\]`));
-const pwRef = vixiRef;
 const uid = (t: string, name: string) => find(t, new RegExp(`uid=(\\S+) \\w+ "${name}"`));
 
 /** What the page must show, or the agent must have read, for a task to count as done. */
@@ -135,13 +135,10 @@ const servers: Server[] = [];
 const closers: Array<() => void> = [];
 
 function vixiServer(): Server {
-  let tab = "";
-  const open = async (s: Session, url: string) => {
-    tab = JSON.parse(await s.do("chrome_open", { url })).tab;
-    return s.do("chrome_snapshot");
-  };
+  const open = (s: Session, url: string) => s.do("chrome_open", { url, snapshot: true });
   const evaluate = async (expression: string) =>
     String(JSON.parse(textOf(await vixi.ok("chrome_evaluate", { expression }))).value);
+  const click = (name: string) => ({ tool: "click", args: { name } });
   return {
     name: "vixi-chrome",
     toolList: 0,
@@ -153,40 +150,34 @@ function vixiServer(): Server {
     },
     tasks: {
       [FORM!]: async (s, url) => {
-        const page = await open(s, url);
+        await open(s, url);
         await s.do("chrome_batch", {
           steps: [
-            ...fields.map(([k, label]) => ({
-              tool: "type",
-              args: { ref: vixiRef(page, label), text: person[k] },
-            })),
-            { tool: "select", args: { ref: vixiRef(page, "Plan"), label: "Team" } },
-            { tool: "click", args: { ref: vixiRef(page, "I accept the terms") } },
-            { tool: "click", args: { ref: vixiRef(page, "Create account") } },
-            { tool: "wait", args: { text: "Your code" } },
+            {
+              tool: "fill",
+              args: {
+                fields: [
+                  ...fields.map(([k, name]) => ({ name, value: person[k] })),
+                  { name: "Plan", value: "Team" },
+                  { name: "I accept the terms", value: "true" },
+                ],
+              },
+            },
+            click("Create account"),
             { tool: "find", args: { query: "Your code" } },
           ],
         });
       },
       [MENU!]: async (s, url) => {
-        const page = await open(s, url);
-        const menu = await s.do("chrome_batch", {
-          steps: [
-            { tool: "click", args: { ref: vixiRef(page, "More actions for budget.xlsx") } },
-            { tool: "wait", args: { text: "Rename" } },
-          ],
+        await open(s, url);
+        await s.do("chrome_batch", {
+          steps: [click("More actions for budget.xlsx")],
           snapshot: true,
         });
-        const field = await s.do("chrome_batch", {
-          steps: [{ tool: "click", args: { ref: vixiRef(menu, "Rename") } }],
-          snapshot: true,
-        });
+        await s.do("chrome_batch", { steps: [click("Rename")], snapshot: true });
         await s.do("chrome_batch", {
           steps: [
-            {
-              tool: "type",
-              args: { ref: vixiRef(field, "New name"), text: "plan.xlsx", submit: true },
-            },
+            { tool: "type", args: { name: "New name", text: "plan.xlsx", submit: true } },
             { tool: "find", args: { query: "plan.xlsx" } },
           ],
         });
@@ -196,51 +187,37 @@ function vixiServer(): Server {
         await s.do("chrome_read", { kind: "find", query: "Failover timeout" });
       },
       [FRAME!]: async (s, url) => {
-        const page = await open(s, url);
+        await open(s, url);
         await s.do("chrome_batch", {
           steps: [
-            { tool: "type", args: { ref: vixiRef(page, "Discount code"), text: "SAVE20" } },
-            { tool: "click", args: { ref: vixiRef(page, "Apply") } },
+            { tool: "type", args: { name: "Discount code", text: "SAVE20" } },
+            click("Apply"),
             { tool: "find", args: { query: "New total" } },
           ],
         });
       },
       [DRAG!]: async (s, url) => {
-        await s.do("chrome_open", { url });
-        const page = await s.do("chrome_snapshot", { interactiveOnly: false });
-        await s.do("chrome_act", {
-          kind: "drag",
-          ref: vixiRef(page, "Fix login"),
-          to: { ref: vixiRef(page, "Doing") },
-        });
+        await open(s, url);
+        await s.do("chrome_act", { kind: "drag", name: "Fix login", to: { name: "Doing" } });
       },
       [POPUP!]: async (s, url) => {
-        const page = await open(s, url);
-        const click = await s.do("chrome_act", {
-          kind: "click",
-          ref: vixiRef(page, "Open invoice 1042"),
-        });
-        const opened = find(click, /"new_tabs":\[\{[^}]*?"tab(?:Id|_id)?":"?(\d+)/);
-        const invoice = await s.do("chrome_snapshot", { tab: opened, interactiveOnly: false });
-        await s.do("chrome_act", { kind: "click", ref: vixiRef(invoice, "Approve") });
+        await open(s, url);
+        const opened = find(
+          await s.do("chrome_act", { kind: "click", name: "Open invoice 1042" }),
+          /"new_tabs":\[\{[^}]*?"tab(?:Id|_id)?":"?(\d+)/,
+        );
+        await s.do("chrome_snapshot", { tab: opened, interactiveOnly: false });
+        await s.do("chrome_act", { kind: "click", name: "Approve" });
       },
       [COVERED!]: async (s, url) => {
-        const page = await open(s, url);
-        const join = { kind: "click", ref: vixiRef(page, "Subscribe") };
-        await s.do("chrome_act", join);
-        await s.do("chrome_batch", {
-          steps: [
-            { tool: "click", args: { ref: vixiRef(page, "Reject all") } },
-            { tool: "click", args: { ref: join.ref } },
-          ],
-        });
+        await open(s, url);
+        await s.do("chrome_act", { kind: "click", name: "Subscribe" });
+        await s.do("chrome_batch", { steps: [click("Reject all"), click("Subscribe")] });
       },
       [STALE!]: async (s, url) => {
-        const page = await open(s, url);
+        await open(s, url);
         await evaluate("(arrive(), true)");
-        await s.do("chrome_act", { kind: "click", ref: vixiRef(page, "Archive Ben: invoice") });
-        const again = await s.do("chrome_snapshot");
-        await s.do("chrome_act", { kind: "click", ref: vixiRef(again, "Archive Ben: invoice") });
+        await s.do("chrome_act", { kind: "click", name: "Archive Ben: invoice" });
       },
     },
   };

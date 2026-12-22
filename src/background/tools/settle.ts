@@ -6,8 +6,10 @@ import { sleep } from "./tabs";
 
 /** How long after a click or key press a page usually starts loading or asks its server something. */
 export const REACT_MS = 350;
-/** From an answer to the page showing it. */
-const DRAW_MS = 100;
+/** From a step of a batch, or an answer to a request, to the page showing it. */
+export const DRAW_MS = 100;
+/** From a page having loaded to its scripts asking for what it shows. */
+const START_MS = 50;
 const WORK_MS = 3000;
 const LOAD_MS = 10_000;
 /** Pictures and trackers may take much longer than the page: once its content is there, they get this long. */
@@ -28,7 +30,7 @@ export function isUsable(d: ToolDeps, tabId: number): boolean {
 export async function settled(
   { d, t, signal }: Pick<Scope, "d" | "t" | "signal">,
   since: number | null,
-  atLeast = DRAW_MS,
+  atLeast = START_MS,
 ): Promise<chrome.tabs.Tab | null> {
   const started = Date.now();
   await sleep(atLeast, signal);

@@ -78,17 +78,17 @@ describe("an action waits for its element", () => {
     }
   });
 
-  it("and otherwise says what is in the way, after two seconds", async () => {
-    for (const [answer, code] of [
+  it("and otherwise says what is in the way, after two seconds, or one when that is a banner", async () => {
+    for (const [answer, code, ms = 2000] of [
       [missing, "no_element"],
       [{ hidden: true }, "hidden"],
       [{ off: "disabled" }, "disabled"],
       [{ off: "no-pointer" }, "disabled"],
-      [{ covered: 'div role="dialog" "Cookies"' }, "covered"],
+      [{ covered: 'div role="dialog" "Cookies"' }, "covered", 1000],
     ] as const) {
       const r = await reached(() => answer);
       expect(r.error?.code).toBe(code);
-      expect(r.ms).toBe(2000);
+      expect(r.ms).toBe(ms);
     }
   });
 

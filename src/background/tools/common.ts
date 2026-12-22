@@ -8,7 +8,7 @@ import { showStatus } from "./cursor";
 import { charKey, heldKeys, parseKey } from "./keymap";
 import { PAGE_LOAD_FAILED_RE, agentCall, pageLoadFailed } from "./page";
 import { blockReason, blockedError } from "./policy";
-import { settled } from "./settle";
+import { DRAW_MS, settled } from "./settle";
 import { assertAllowedTab, assertScriptable, tabUrl } from "./tabs";
 
 export const MAX_SCREENSHOT_B64 = 700_000;
@@ -340,7 +340,9 @@ export function tabTool(
       if (!o.quiet && !o.noAttach) endStatus = showStatus(d, t.id, name);
       const s: Scope = { t, signal: link.signal, ctx, d, since };
       const run = async () => {
-        if (ctx.batch?.since != null && READS.has(name)) await settled(s, ctx.batch.since);
+        const { since: asked, actedAt = 0 } = ctx.batch ?? {};
+        if (asked != null && READS.has(name))
+          await settled(s, asked, Math.max(0, actedAt + DRAW_MS - Date.now()));
         return fn(args, s);
       };
       const res = await Promise.race([run(), aborted(link.signal)]);

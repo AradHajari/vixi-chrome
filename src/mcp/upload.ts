@@ -1,7 +1,7 @@
 // Files chrome_act kind=upload may hand to a web page. A page can ask the model to "upload ~/.ssh/id_ed25519", so reads
 // are confined to a few roots, never pass through a dot-directory or dotfile (.ssh, .aws, .env, .git, ...), and are
 // size-capped before anything is read.
-import { realpathSync, statSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, extname, isAbsolute, join, parse, relative, sep } from "node:path";
 
@@ -75,35 +75,57 @@ export function uploadRoots(
 export function readUploads(paths: unknown[], roots: string[]): UploadFile[] {
   if (!paths.length) throw new Error("upload needs paths: absolute paths of local files.");
   if (paths.length > MAX_FILES) throw new Error(`upload takes at most ${MAX_FILES} files.`);
-  let total = 0;
-  const checked = paths.map((p) => {
+  let left = MAX_TOTAL_BYTES;
+  return paths.map((p) => {
     const given = String(p);
-    if (!isAbsolute(given)) throw new Error(`${given}: pass an absolute path.`);
-    let real: string;
-    try {
-      real = realpathSync(given);
-    } catch {
-      throw new Error(`${given}: no such file.`);
-    }
-    const rel = roots.map((r) => within(r, real)).find((r) => r !== null);
-    if (rel == null)
-      throw new Error(
-        `${given} is outside the folders uploads may come from (${roots.join(", ")}). If the user asked for exactly this file, copy it to ${roots[0]} and upload the copy; otherwise ask them.`,
-      );
-    if (rel.split(sep).some((part) => part.startsWith(".")))
-      throw new Error(
-        `${given}: hidden files and folders (such as .ssh or .env) are never uploaded.`,
-      );
-    const st = statSync(real);
-    if (!st.isFile()) throw new Error(`${given} is not a file.`);
-    total += st.size;
-    if (total > MAX_TOTAL_BYTES)
-      throw new Error(`upload is limited to ${MAX_TOTAL_BYTES / 1024 / 1024} MB in total.`);
-    return real;
+    const path = allowed(given, roots);
+    const bytes = readFile(given, path, left);
+    left -= bytes.length;
+    return {
+      name: basename(path),
+      mime: MIME[extname(path).toLowerCase()] ?? "application/octet-stream",
+      data_b64: bytes.toString("base64"),
+    };
   });
-  return checked.map((real) => ({
-    name: basename(real),
-    mime: MIME[extname(real).toLowerCase()] ?? "application/octet-stream",
-    data_b64: readFileSync(real).toString("base64"),
-  }));
+}
+
+/** The file `given` really is, once it is known to be in one of the folders. */
+function allowed(given: string, roots: string[]): string {
+  if (!isAbsolute(given)) throw new Error(`${given}: pass an absolute path.`);
+  const path = real(given);
+  if (!path) throw new Error(`${given}: no such file.`);
+  const rel = roots.map((r) => within(r, path)).find((r) => r !== null);
+  if (rel == null)
+    throw new Error(
+      `${given} is outside the folders uploads may come from (${roots.join(", ") || "none"}). Ask the user: they can put a copy in one of these, or name its folder in VIXI_CHROME_UPLOAD_ROOTS.`,
+    );
+  if (rel.split(sep).some((part) => part.startsWith(".")))
+    throw new Error(
+      `${given}: hidden files and folders (such as .ssh or .env) are never uploaded.`,
+    );
+  return path;
+}
+
+/** Opened once, then checked and read through that handle: what is at the path may be swapped at any moment. */
+function readFile(given: string, path: string, max: number): Buffer {
+  const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = constants; // Windows has only the first
+  let file: number;
+  try {
+    file = openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  } catch (e) {
+    throw new Error(`${given} cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"}).`);
+  }
+  try {
+    const info = fstatSync(file);
+    const { size } = info;
+    if (!info.isFile()) throw new Error(`${given} is not a file.`);
+    if (size > max)
+      throw new Error(`upload is limited to ${MAX_TOTAL_BYTES / 1024 / 1024} MB in total.`);
+    const bytes = Buffer.alloc(size);
+    let at = 0;
+    for (let n = 1; n > 0 && at < size; at += n) n = readSync(file, bytes, at, size - at, at);
+    return bytes.subarray(0, at);
+  } finally {
+    closeSync(file);
+  }
 }

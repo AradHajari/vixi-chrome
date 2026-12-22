@@ -16,16 +16,32 @@ import {
 } from "./common";
 import { aim, follower } from "./cursor";
 import { modMask } from "./keymap";
-import { agentCall, frameOf } from "./page";
+import { agentCall, agentCallAll, frameOf } from "./page";
 import { clipWhole, redactBody } from "../../shared/redact";
 import { sleep } from "./tabs";
-import { type Spec, hasTarget, ready } from "./target";
+import { type Spec, TARGET_WAIT_MS, hasTarget, ready } from "./target";
 
 const TEXT_MIME =
   /^(text\/|application\/(json|xml|javascript|x-javascript|ld\+json|graphql|x-www-form-urlencoded)|image\/svg)|\+json|\+xml/i;
 
 /** Characters of a response body shown to the model. */
 const MAX_BODY = 64 * 1024;
+/** How often a step of a batch looks again for what is not on the page yet. */
+const LOOK_MS = 200;
+
+/** The page agent's `find` answer. */
+interface Finds {
+  count: number;
+  shown?: number;
+  note?: string;
+  matches: Array<{
+    ref: string;
+    in_viewport: boolean;
+    bits?: string[];
+    rect?: unknown;
+    tag?: unknown;
+  }>;
+}
 
 interface Point {
   x: number;
@@ -103,18 +119,46 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
           "invalid",
           'pass query (describe the element: "search box", "blue Sign in button") or text (words to find on the page)',
         );
-      return agentCall(
-        s.t.id,
-        "find",
-        {
-          text: args.text == null ? undefined : str(args.text),
-          query: args.query == null ? undefined : str(args.query),
-          case_sensitive: args.case_sensitive === true,
-          limit: num(args.limit),
-          select: args.select === true,
-        },
-        frameId,
-      );
+      const what = {
+        text: args.text == null ? undefined : str(args.text),
+        query: args.query == null ? undefined : str(args.query),
+        case_sensitive: args.case_sensitive === true,
+        limit: num(args.limit),
+        select: args.select === true,
+      };
+      const look = async () => {
+        const top = await agentCall<Finds>(s.t.id, "find", what, frameId);
+        if (top.matches.length || frameId) return top;
+        const inner = (await agentCallAll<Finds>(s.t.id, "find", what).catch(() => [])).filter(
+          (f) => f.frameId && f.result.matches.length,
+        );
+        if (!inner.length) return top;
+        return {
+          ...top,
+          count: inner.reduce((n, f) => n + f.result.count, 0),
+          matches: inner.flatMap((f) =>
+            f.result.matches.map((m) => ({ ...m, ref: `f${f.frameId}:${m.ref}` })),
+          ),
+        };
+      };
+      let found = await look();
+      // What a step before this one set off may show it in a moment.
+      const until = s.ctx.batch?.since == null ? 0 : Date.now() + TARGET_WAIT_MS;
+      while (!found.matches.length && Date.now() < until) {
+        await sleep(LOOK_MS, s.signal);
+        found = await look();
+      }
+      const { count, shown: _, note, matches } = found;
+      return {
+        count,
+        ...(note ? { note } : {}),
+        // A match is there for its ref: where it is matters only when that is not on the screen.
+        matches: matches.map(({ rect: _, tag: __, in_viewport, bits, ...m }) => ({
+          ...m,
+          ...(bits?.length ? { bits } : {}),
+          ...(in_viewport ? {} : { in_viewport }),
+        })),
+      };
     }),
 
     "browser.console": tabTool(
@@ -176,6 +220,9 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
           if (args.body === true) {
             if (!rec.finished || rec.failed)
               out.body_note = "no body: the request has not finished or it failed";
+            else if (rec.id.includes("~"))
+              // Chrome keeps one body for the whole chain, under this id too: that of where it ended.
+              out.body_note = "no body: this was a redirect. Read the request it led to";
             else if (rec.mime && !TEXT_MIME.test(rec.mime))
               out.body_note = `not shown: ${rec.mime} is not a text type`;
             else {
@@ -183,7 +230,7 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
                 const b = await cdp.send<{ body: string; base64Encoded: boolean }>(
                   s.t.id,
                   "Network.getResponseBody",
-                  { requestId: rec.id.split("~")[0] },
+                  { requestId: rec.id },
                 );
                 if (b.base64Encoded) out.body_note = "binary body not shown";
                 else {
@@ -391,36 +438,31 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
       const at = el ?? pointIn(args, "x and y of a drop target");
       const frameId = el?.frameId ?? 0;
       await aim(s, "upload", args, at);
-      const ids: Array<{ id: string; name: string; mime: string }> = [];
       const CHUNK = 600_000; // base64 characters per executeScript call (a multiple of 4)
-      for (const f of files.slice(0, 10)) {
-        const b64 = str(f.data_b64);
-        if (f.data_b64 == null) throw new ToolError("invalid", "each file needs data_b64");
-        const fid = `u${Date.now().toString(36)}${ids.length}`;
-        const total = Math.max(1, Math.ceil(b64.length / CHUNK));
-        for (let i = 0; i < total; i++) {
-          await agentCall(
-            id,
-            "put_file",
-            {
-              id: fid,
-              name: str(f.name) || "file",
-              mime: str(f.mime) || "application/octet-stream",
-              index: i,
-              total,
-              data_b64: b64.slice(i * CHUNK, (i + 1) * CHUNK),
-            },
-            frameId,
-          );
+      const parts = files.slice(0, 10).map((f) => ({
+        id: crypto.randomUUID(),
+        name: str(f.name) || "file",
+        mime: str(f.mime) || "application/octet-stream",
+      }));
+      let res: Record<string, unknown>;
+      try {
+        for (const [n, part] of parts.entries()) {
+          const b64 = files[n]!.data_b64;
+          if (typeof b64 !== "string") throw new ToolError("invalid", "each file needs data_b64");
+          const total = Math.max(1, Math.ceil(b64.length / CHUNK));
+          for (let i = 0; i < total; i++) {
+            if (s.signal.aborted) throw s.signal.reason;
+            const data_b64 = b64.slice(i * CHUNK, (i + 1) * CHUNK);
+            await agentCall(id, "put_file", { ...part, index: i, total, data_b64 }, frameId);
+          }
         }
-        ids.push({
-          id: fid,
-          name: str(f.name) || "file",
-          mime: str(f.mime) || "application/octet-stream",
-        });
+        const target = el ? { ref: el.ref } : { x: at.x, y: at.y };
+        res = await agentCall(id, "upload", { ...target, files: parts }, frameId);
+      } catch (e) {
+        // Or the page would keep the files in memory for as long as it lives.
+        void agentCall(id, "drop_files", { files: parts }, frameId).catch(() => undefined);
+        throw e;
       }
-      const target = el ? { ref: el.ref } : { x: at.x, y: at.y };
-      const res = await agentCall(id, "upload", { ...target, files: ids }, frameId);
       return { ...res, ...(await afterAction(s)) };
     }),
   };

@@ -16,6 +16,14 @@ function tab() {
     });
     return requestId;
   };
+  /** The request goes on to another address. */
+  const redirect = (requestId: string, url: string) =>
+    log.onEvent("Network.requestWillBeSent", {
+      requestId,
+      type: "Fetch",
+      redirectResponse: { status: 302 },
+      request: { url, method: "GET" },
+    });
   const answer = (requestId: string, status = 200, mimeType = "application/json") =>
     log.onEvent("Network.responseReceived", { requestId, response: { status, mimeType } });
   const finish = (requestId: string, encodedDataLength = 100) =>
@@ -27,7 +35,7 @@ function tab() {
   const fail = (requestId: string, errorText: string, canceled = false) =>
     log.onEvent("Network.loadingFailed", { requestId, errorText, canceled });
   log.onEvent("Page.frameNavigated", { frame: { id: "F", url: "https://shop.test/orders" } });
-  return { log, start, answer, finish, fail, pass: (ms: number) => void (now += ms) };
+  return { log, start, redirect, answer, finish, fail, pass: (ms: number) => void (now += ms) };
 }
 
 describe("what the page is waiting for", () => {
@@ -63,6 +71,24 @@ describe("what the page is waiting for", () => {
     finish(slow);
     start("https://shop.test/api/report");
     expect(log.waitingFor()).toEqual(["GET /api/report"]);
+  });
+
+  it("ends with a redirect to an address that is never shown", () => {
+    const { log, start, redirect } = tab();
+    redirect(start("https://shop.test/go"), "http://169.254.169.254/latest/meta-data/");
+    expect(log.waitingFor()).toEqual([]);
+    expect(log.inflight.size).toBe(0);
+    expect(log.networkQuery().requests).toEqual([expect.stringMatching(/shop\.test\/go 302/)]);
+  });
+
+  it("counts answers the page has yet to show, not those that came with the document", () => {
+    const { log, start, finish, pass } = tab();
+    finish(start("https://shop.test/app.js", { type: "Script" }));
+    log.onEvent("Page.domContentEventFired", {});
+    expect(log.lastAnswerAt).toBe(0);
+    pass(500);
+    finish(start("https://shop.test/api/orders"));
+    expect(log.lastAnswerAt).toBe(1500);
   });
 
   it("keeps the request for the document itself when the page changes, and drops the old page's", () => {
@@ -120,6 +146,21 @@ describe("the list of requests", () => {
     expect(r.total).toBe(3);
     expect(log.networkQuery({ method: "options" }).requests).toHaveLength(1);
     expect(log.networkQuery({ since: 3 }).requests).toHaveLength(1);
+  });
+
+  it("hides the secrets of what a request sent", () => {
+    const { log } = tab();
+    const sent = (postData: string, headers = {}) => {
+      const request = { url: "https://shop.test/a", method: "POST", postData, headers };
+      log.onEvent("Network.requestWillBeSent", { requestId: postData, type: "Fetch", request });
+      return log.request(postData)!;
+    };
+    expect(sent('{"city":"Bern","session":"S3CR3T-1"}').postData).toBe(
+      '{"city":"Bern","session":"[redacted]"}',
+    );
+    expect(sent("key=sk-1234567890abcdefghijkl&n=1").postData).toBe("key=[redacted]&n=1");
+    const headers = sent("n=2", { "X-SessionId": "S3CR3T-2", Accept: "*/*" }).requestHeaders;
+    expect(headers).toEqual({ "X-SessionId": "[redacted]", Accept: "*/*" });
   });
 
   it("gives a request's details by its number, and by Chrome's own id", () => {

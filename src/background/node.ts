@@ -105,6 +105,11 @@ export class BrowserNode {
   private activities = new Map<string, { tool: string; tabTitle: string | null }>();
   private now: () => number;
 
+  /** A call is running. */
+  get isBusy(): boolean {
+    return this.dispatcher.running.size > 0;
+  }
+
   constructor(private d: NodeDeps) {
     this.now = d.now ?? Date.now;
     this.backoffMs = d.minBackoffMs ?? 1000;

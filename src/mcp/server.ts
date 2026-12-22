@@ -34,8 +34,14 @@ export const SHUTDOWN = "vixi.shutdown";
 export const UNPAIR = "vixi.unpair";
 
 /** Whether a daemon makes way for this version. A newer one stays: sessions still open from before an update use it as it is. */
-export const isOlder = (daemon: string | undefined, mine = VERSION) =>
-  !daemon || daemon.localeCompare(mine, "en", { numeric: true }) < 0;
+export function isOlder(daemon: string | undefined, mine = VERSION): boolean {
+  if (!daemon) return true;
+  const parts = (version: string) =>
+    /^\d/.test(version) ? version.split("-")[0]!.split(".").map(Number) : [Infinity]; // run from source: "dev"
+  const [theirs, ours] = [parts(daemon), parts(mine)];
+  const at = ours.findIndex((n, i) => n !== (theirs[i] ?? 0));
+  return at >= 0 && (theirs[at] ?? 0) < ours[at]!;
+}
 
 type Forwarded =
   | { kind: "ok"; result: CallResult }
@@ -337,6 +343,7 @@ export function createServer(
     args: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<CallResult> => {
+    if (signal?.aborted) return errorResult(`${t.name} was cancelled.`);
     if (!owner) {
       let o = readOwner();
       if (o && spawnDaemon && isOlder(o.version) && !upgraded) {

@@ -120,6 +120,20 @@ describe("blocked addresses", () => {
       });
     expect(run("example.com", "1 + 1")).toBe(2);
     expect(() => run("vixi.test", "1 + 1")).toThrow(/vixi_blocked_origin/);
+    // Every way to write an address ends up as one of these in `location`.
+    setOwnOrigins(["http://127.0.0.1:19989"]);
+    for (const url of [
+      "http://localhost..:19989/",
+      "http://127.0.0.1..:19989/",
+      "http://[::ffff:127.0.0.1]:19989/",
+      "http://[::127.0.0.1]:19989/",
+      "http://[::ffff:100.100.100.200]/",
+      "http://[::192.0.0.192]/",
+      "http://169.254.169.254./",
+    ]) {
+      expect(isBlockedUrl(url), url).toBe(true);
+      expect(() => run(new URL(url).host, "1"), url).toThrow(/vixi_blocked_origin/);
+    }
   });
 });
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RELEASE_MS, STOP_MS, Workspace } from "../src/background/workspace";
+import { RELEASE_MS, STOP_MS, UNGROUP_MS, Workspace } from "../src/background/workspace";
 
 function makeWorkspace(initial?: unknown) {
   const store = new Map<string, unknown>(initial ? [["vixiWorkspace", initial]] : []);
@@ -150,6 +150,50 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
     expect(groupedCalls).toEqual([]);
     expect(ws.get(99)?.owned).toBeFalsy();
     expect(ws.stateOf(99)).toBe("active");
+  });
+
+  it("takes a tab nobody used for half an hour out of the group, and puts it back on the next call", async () => {
+    vi.useFakeTimers();
+    const groupOf = new Map<number, number>();
+    const titles = new Map([[70, "Reading"]]); // a group of the user's own
+    vi.stubGlobal("chrome", {
+      tabs: {
+        get: async (id: number) => ({ id, windowId: 1, groupId: groupOf.get(id) ?? -1 }),
+        sendMessage: async () => undefined,
+        group: async ({ tabIds, groupId = 100 }: { tabIds: number[]; groupId?: number }) => {
+          for (const id of tabIds) groupOf.set(id, groupId);
+          return groupId;
+        },
+        ungroup: async (id: number) => void groupOf.delete(id),
+      },
+      tabGroups: {
+        get: async (id: number) => ({ id, title: titles.get(id) }),
+        query: async ({ title }: { title: string }) =>
+          [...titles].filter(([, t]) => t === title).map(([id]) => ({ id })),
+        update: async (id: number, { title }: { title: string }) => void titles.set(id, title),
+      },
+    });
+    const { ws } = makeWorkspace();
+    for (const id of [5, 6, 7]) {
+      await ws.enter(id, { owned: true });
+      ws.leave(id);
+    }
+    groupOf.set(7, 70); // the user has put this one away
+    await vi.advanceTimersByTimeAsync(UNGROUP_MS - 60_000);
+    await ws.enter(6);
+    ws.leave(6);
+    await ws.sweep();
+    expect(groupOf.get(5)).toBe(100);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await ws.sweep();
+    expect([...groupOf]).toEqual([
+      [6, 100],
+      [7, 70],
+    ]);
+
+    await ws.enter(5);
+    expect(groupOf.get(5)).toBe(100);
+    expect(ws.get(5)?.owned).toBe(true);
   });
 
   it("keeps a tab active during a long-running call and retains ownership after idle release", async () => {

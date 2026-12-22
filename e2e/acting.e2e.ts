@@ -111,6 +111,23 @@ describe("finding the element", () => {
     expect(none).toMatch(/^no_element: /);
   });
 
+  it("in an iframe, and says which one when several match there", async () => {
+    await page.evaluate(() => {
+      const frame = document.createElement("iframe");
+      frame.srcdoc = `<h2>One</h2><button onclick="this.textContent='Sent'">Send</button>
+        <h2>Two</h2><button onclick="this.textContent='Sent'">Send</button>`;
+      frame.style.cssText = "width: 400px; height: 300px";
+      document.body.prepend(frame);
+    });
+    const several = await refusal({ kind: "click", name: "Send" });
+    expect(several).toMatch(/^ambiguous: .*\bf\d+:e\d+ under "One"; f\d+:e\d+ under "Two"/);
+    await act({ kind: "click", name: "Send", near: "Two" });
+    expect(await page.frameLocator("iframe").locator("button").allTextContents()).toEqual([
+      "Send",
+      "Sent",
+    ]);
+  });
+
   it("waits for what covers, disables or brings it, in one call as in a batch", async () => {
     await page.evaluate("cover(900)");
     await act({ kind: "click", name: "Edit", near: "Northwind" });
@@ -242,6 +259,50 @@ describe("what an action answers", () => {
       failed_requests: ["POST /refuse 422"],
       appeared: [expect.stringContaining("Customer is on hold")],
     });
+  });
+});
+
+describe("reading", () => {
+  it("comes with opening a page, in one call, and says what is there once", async () => {
+    const opened = textOf(
+      await vixi.ok("chrome_navigate", { url: `${site.origin}/order`, snapshot: true }),
+    );
+    const [head, outline] = opened.split("\n\n");
+    expect(JSON.parse(head!)).toMatchObject({ tab, url: `${site.origin}/order`, title: "Order" });
+    expect(head).not.toContain("snapshot");
+    expect(outline).toMatch(/- textbox "Customer" \[ref=e\d+\]/);
+  });
+
+  it("finds words in an iframe, and those that a step before brings up", async () => {
+    await page.evaluate(() => {
+      const frame = document.createElement("iframe");
+      frame.srcdoc = `<button onclick="setTimeout(() => (this.textContent = 'Paid in full'), 600)">Pay</button>`;
+      document.body.prepend(frame);
+    });
+    const batch = await vixi.ok("chrome_batch", {
+      steps: [
+        { tool: "click", args: { name: "Pay" } },
+        { tool: "find", args: { query: "Paid in full" } },
+      ],
+    });
+    expect(textOf(batch)).toMatch(
+      /"count":1,"matches":\[\{"text":"Paid in full",.*"ref":"f\d+:e\d+"/,
+    );
+  });
+
+  it("scrolls to what has a name", async () => {
+    await page.evaluate(() => {
+      const end = document.createElement("section");
+      end.setAttribute("aria-label", "Terms");
+      end.style.cssText = "display: block; height: 100px";
+      document.body.append(end);
+    });
+    await act({ kind: "scroll", name: "Terms" });
+    const top = await page.evaluate(
+      () => document.querySelector("[aria-label=Terms]")!.getBoundingClientRect().top,
+    );
+    expect(top).toBeLessThan(await page.evaluate(() => innerHeight));
+    expect(await refusal({ kind: "scroll", name: "Nowhere" })).toMatch(/^no_element: /);
   });
 });
 

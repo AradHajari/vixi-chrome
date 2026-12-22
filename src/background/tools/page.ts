@@ -56,6 +56,7 @@ export type AgentFn =
   | "form_input"
   | "drag"
   | "put_file"
+  | "drop_files"
   | "upload"
   | "frames"
   | "busy"
@@ -91,6 +92,23 @@ export function frameOf(args: Record<string, unknown>): {
   return { frameId: 0, args };
 }
 
+const hasAgent = (version: string) =>
+  (globalThis as unknown as { __vixiAgent?: { version?: string } }).__vixiAgent?.version ===
+  version;
+
+/** Runs one agent function in a frame. Chrome sends its source to the page, so it can use nothing from around it. */
+const inPage = (name: string, args: string, version: string, guard: string): unknown => {
+  // The policy, checked inside the document (policy.ts).
+  if (new RegExp(guard, "i").test((location.host || location.origin).replace(/\.+(?=:|$)/, "")))
+    return { __blocked: true };
+  const agent = (
+    globalThis as unknown as { __vixiAgent?: Record<string, unknown> & { version?: string } }
+  ).__vixiAgent;
+  if (!agent || agent.version !== version || typeof agent[name] !== "function")
+    return { __noagent: true };
+  return (agent[name] as (args: string) => unknown)(args);
+};
+
 async function exec(
   tabId: number,
   frameId: number,
@@ -100,15 +118,7 @@ async function exec(
   const [res] = await chrome.scripting.executeScript({
     target: { tabId, frameIds: [frameId] },
     world: "ISOLATED",
-    func: (name: string, a: string, want: string, guard: string) => {
-      if (new RegExp(guard, "i").test((location.host || location.origin).replace(/\.(?=:|$)/, "")))
-        return { __blocked: true }; // policy.ts, checked inside the document
-      const ag = (
-        globalThis as unknown as { __vixiAgent?: Record<string, unknown> & { version?: string } }
-      ).__vixiAgent;
-      if (!ag || ag.version !== want || typeof ag[name] !== "function") return { __noagent: true };
-      return (ag[name] as (x: string) => unknown)(a);
-    },
+    func: inPage,
     args: [fn, argsJson, AGENT_VERSION, pageGuardPattern()],
   });
   return res?.result;
@@ -169,43 +179,30 @@ export async function agentCallAll<T = Record<string, unknown>>(
   args: Record<string, unknown> = {},
   failed?: (frameId: number, error: ToolError) => void,
 ): Promise<Array<{ frameId: number; result: T }>> {
-  const argsJson = JSON.stringify(args);
-  const run = () =>
-    chrome.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      world: "ISOLATED",
-      func: (name: string, a: string, want: string, guard: string) => {
-        if (
-          new RegExp(guard, "i").test((location.host || location.origin).replace(/\.(?=:|$)/, ""))
-        )
-          return { __blocked: true }; // policy.ts, checked inside the document
-        const ag = (
-          globalThis as unknown as {
-            __vixiAgent?: Record<string, unknown> & { version?: string };
-          }
-        ).__vixiAgent;
-        if (!ag || ag.version !== want || typeof ag[name] !== "function")
-          return { __noagent: true };
-        return (ag[name] as (x: string) => unknown)(a);
-      },
-      args: [fn, argsJson, AGENT_VERSION, pageGuardPattern()],
-    });
-  let res = await run().catch((e) => {
+  const everywhere = { target: { tabId, allFrames: true }, world: "ISOLATED" } as const;
+  const failing = (e: unknown): never => {
     throw mapScriptingError(e);
-  });
-  if (
-    res.some(
-      (r) =>
-        r.result && typeof r.result === "object" && (r.result as { __noagent?: boolean }).__noagent,
-    )
-  ) {
+  };
+  // First the agent in every frame that lacks it: `frames` in one waits for the answers of the others.
+  const ready = await chrome.scripting
+    .executeScript({ ...everywhere, func: hasAgent, args: [AGENT_VERSION] })
+    .catch(failing);
+  const without = ready.filter((r) => !r.result).map((r) => r.frameId);
+  if (without.length)
     await chrome.scripting
-      .executeScript({ target: { tabId, allFrames: true }, world: "ISOLATED", files: [AGENT_FILE] })
+      .executeScript({
+        target: { tabId, frameIds: without },
+        world: "ISOLATED",
+        files: [AGENT_FILE],
+      })
       .catch(() => undefined);
-    res = await run().catch((e) => {
-      throw mapScriptingError(e);
-    });
-  }
+  const res = await chrome.scripting
+    .executeScript({
+      ...everywhere,
+      func: inPage,
+      args: [fn, JSON.stringify(args), AGENT_VERSION, pageGuardPattern()],
+    })
+    .catch(failing);
   const out: Array<{ frameId: number; result: T }> = [];
   for (const r of res) {
     if (typeof r.result !== "string") continue;

@@ -292,7 +292,8 @@ export function screenshotTools(d: ToolDeps): Record<string, ToolFn> {
             : {}),
         };
       } finally {
-        if (from?.moved) await agentCall(id, "top", { back: true }).catch(() => undefined);
+        if (from?.moved && !s.signal.aborted)
+          await agentCall(id, "top", { back: true }).catch(() => undefined);
         if (!restored) await workspace.hide(id, false);
       }
     }),

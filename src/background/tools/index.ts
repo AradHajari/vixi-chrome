@@ -30,10 +30,11 @@ import {
   withCdp,
 } from "./common";
 import { agentCall, agentCallAll, frameOf } from "./page";
+import { ready, refOf } from "./target";
 import { frameUnder, snapshotWithFrames, textWithFrames } from "./frames";
 import { type Target, aim } from "./cursor";
 import { devtoolsTools } from "./devtools";
-import { extraTools } from "./extra";
+import { extraTools, outline } from "./extra";
 import { normalizeUrl } from "./url";
 import { PAGE_GUARD_ERROR, assertAllowedUrl, blockedError, pageGuardPrefix } from "./policy";
 import { screenshotTools } from "./screenshot";
@@ -65,6 +66,13 @@ function wheelOf(args: ToolArgs): { dx: number; dy: number } | null {
       return null;
   }
 }
+
+/** No model can use more, and a batch of such reads still fits in one frame. */
+const MAX_CHARS = 200_000;
+const maxChars = (args: ToolArgs, usual: number) => {
+  const asked = num(args.max_chars) ?? 0;
+  return asked > 0 ? Math.min(asked, MAX_CHARS) : usual;
+};
 
 export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
   const { cdp, workspace } = d;
@@ -130,8 +138,11 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       }
       if (t) await settled({ d, t: { ...t, id: createdId }, signal: ctx.signal }, 0);
       const now = await chrome.tabs.get(createdId).catch(() => t);
+      await leaveBlocked(d, now, createdId, true); // a script of the page may have gone on to another address
       const res = { ...tabInfo(now, createdId), opened: true, group: GROUP_TITLE };
-      return decorate(d, createdId, res, true, requestsSince(d, createdId, 0));
+      const out = await decorate(d, createdId, res, true, requestsSince(d, createdId, 0));
+      if (args.snapshot !== true) return out;
+      return { ...(out as object), snapshot: await outline(all, { tab: createdId }, ctx) };
     },
 
     "browser.close": tabTool(
@@ -202,18 +213,21 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         };
       } else throw new ToolError("invalid", "pass url, or action back / forward / reload");
       await aim(s, "navigate", args);
+      const readyAt = () => (cdp.isAttached(id) ? cdp.log(id).domReadyAt : 0);
+      const before = readyAt();
       const loaded = await navigateAndWait(act, {
         signal: s.signal,
-        usable: () => isUsable(d, id),
+        usable: () => readyAt() !== before && isUsable(d, id),
       });
       await leaveBlocked(d, loaded, id, false);
       // In a batch the next step waits for what it needs.
-      return tabInfo(s.ctx.batch?.more ? loaded : await settled(s, s.since), id);
+      const there = tabInfo(s.ctx.batch?.more ? loaded : await settled(s, s.since), id);
+      if (args.snapshot !== true) return there;
+      return { ...there, snapshot: await outline(all, { tab: id }, s.ctx) };
     }),
 
     "browser.snapshot": tabTool(d, "browser.snapshot", {}, async (args, s) => {
-      const max =
-        num(args.max_chars) && (args.max_chars as number) > 0 ? (args.max_chars as number) : 20_000;
+      const max = maxChars(args, 20_000);
       const { frameId, args: fa } = frameOf(args);
       const r = await agentCall<{
         url: string;
@@ -251,8 +265,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
     }),
 
     "browser.text": tabTool(d, "browser.text", {}, async (args, s) => {
-      const max =
-        num(args.max_chars) && (args.max_chars as number) > 0 ? (args.max_chars as number) : 40_000;
+      const max = maxChars(args, 40_000);
       const { frameId, args: fa } = frameOf(args);
       const r = await agentCall<{
         url: string;
@@ -297,6 +310,10 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
     }),
 
     "browser.scroll": tabTool(d, "browser.scroll", {}, async (args, s) => {
+      if (args.name) {
+        const named = await ready(s, args, { exists: true, evenOff: true, still: true });
+        args = { ...args, ref: refOf(named) };
+      }
       const { frameId, args: fa } = frameOf(args);
       const id = s.t.id;
       const at =
@@ -525,7 +542,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
               url: redactUrl(tabUrl(cur)),
               title: cur.title ?? "",
             };
-          await sleep(Math.min(250, timeout - waited), s.signal);
+          await sleep(Math.min(waited < 2000 ? 100 : 250, timeout - waited), s.signal);
         }
       })(args as ToolArgs, ctx);
     },

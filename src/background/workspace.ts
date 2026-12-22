@@ -152,7 +152,7 @@ export class Workspace {
           }
           this.recs.set(r.tabId, r);
           if (r.attached) {
-            if (r.state !== "stopped") this.cdp.pin(r.tabId);
+            if (r.state !== "stopped" && r.state !== "takeover") this.cdp.pin(r.tabId);
             this.schedule(r);
           }
         }
