@@ -677,7 +677,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           modifiers: {
             type: "array",
             items: { type: "string", enum: ["shift", "ctrl", "alt", "cmd"] },
-            description: "click: keys held.",
+            description: "click, drag: keys held.",
           },
           text: { type: "string", description: "type: the text." },
           key: { type: "string", description: 'press: e.g. "Enter", "Meta+a".' },
@@ -702,7 +702,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             type: "object",
             properties: { ...target, x: { type: "number" }, y: { type: "number" } },
             additionalProperties: false,
-            description: "drag: where to drop (or use dx/dy).",
+            description: "drag: where to drop, or dx/dy.",
           },
           paths: {
             type: "array",

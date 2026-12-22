@@ -189,6 +189,9 @@ nothing. Vixi looks at the element under the starting point. If it is empty and 
 click first, and the result says `selected_first`. Many pages also ignore the first few pixels of a drag, to tell it from a
 click, and count the distance from there. So the first move is a small nudge, and the object ends where it was asked to.
 
+**Keys held during a click or a drag are really pressed.** A mouse event carries flags for Shift, Ctrl, Alt and Cmd, and most pages
+read those. Some editors watch the keyboard instead, so a Shift+drag that only set the flag selected nothing in them.
+
 ## Batches: when to wait
 
 A model takes seconds between calls. `chrome_batch` runs up to 50 steps in one call, so filling in a form takes one round

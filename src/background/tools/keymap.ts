@@ -119,6 +119,23 @@ export function modMask(list: unknown): number {
   return m;
 }
 
+/** The key events that press and release the modifiers in a bitmask, each carrying those already down. */
+export function heldKeys(mask: number): KeyPress[] {
+  let modifiers = 0;
+  return (Object.keys(MOD) as (keyof typeof MOD)[])
+    .filter((name) => mask & MOD[name])
+    .map((name) => {
+      const { up } = parseKey(name);
+      const before = modifiers;
+      modifiers |= MOD[name];
+      return {
+        modifiers,
+        down: { ...up, type: "rawKeyDown", modifiers },
+        up: { ...up, modifiers: before },
+      };
+    });
+}
+
 export function charKey(ch: string): KeyDef {
   if (/^[a-z]$/i.test(ch))
     return {

@@ -5,7 +5,7 @@ import type { Area } from "../../page/overlay";
 import type { Workspace } from "../workspace";
 import { CdpDialogOpen, type CdpManager, CdpUnavailable } from "./cdp";
 import { look, LOOK_LABEL, stillWorking } from "./cursor";
-import { charKey, parseKey } from "./keymap";
+import { charKey, heldKeys, parseKey } from "./keymap";
 import { PAGE_LOAD_FAILED_RE, agentCall, pageLoadFailed } from "./page";
 import { blockReason, blockedError } from "./policy";
 import { assertAllowedTab, assertScriptable, tabUrl } from "./tabs";
@@ -110,6 +110,26 @@ export function needsDebugger(cdp: CdpManager, tabId: number, tool: string): nev
 /** How long to wait for what an action sets off. Between batch steps only a moment: the next step waits for its own target. */
 export const settleFor = (s: Scope, ms: number) => (s.ctx.batch?.more ? STEP_SETTLE_MS : ms);
 const STEP_SETTLE_MS = 50;
+
+/**
+ * Runs `act` with the modifier keys held down. The keys are really pressed: some editors watch the Shift key itself and
+ * not the flag on the mouse events. They are let go also when `act` fails.
+ */
+export async function withKeysHeld<T>(
+  cdp: CdpManager,
+  tabId: number,
+  modifiers: number,
+  act: () => Promise<T>,
+): Promise<T> {
+  const keys = heldKeys(modifiers);
+  try {
+    for (const k of keys) await cdp.send(tabId, "Input.dispatchKeyEvent", k.down);
+    return await act();
+  } finally {
+    for (const k of keys.reverse())
+      await cdp.send(tabId, "Input.dispatchKeyEvent", k.up).catch(() => undefined);
+  }
+}
 
 /** `clicks` 1-3 (double = 2); `modifiers` is a CDP bitmask (keymap.modMask) held for the whole click. */
 export async function cdpClick(

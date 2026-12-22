@@ -269,6 +269,20 @@ describe("a real browser", () => {
     await ok("chrome_act", { tab, kind: "drag", x: 800, y: 120, dx: 0, dy: 120 });
     expect(await evaluate("[drops, cards.join('')]")).toEqual([1, "BCA"]);
 
+    // A selection dragged with Shift held, in an editor that watches the key and not the mouse event's flag.
+    await evaluate(`["keydown", "mousedown", "mouseup", "keyup"].forEach((type) =>
+      addEventListener(type, (e) => (seen ??= []).push(e.key ?? type + e.shiftKey)), (window.seen = null))`);
+    await ok("chrome_act", {
+      tab,
+      kind: "drag",
+      x: 700,
+      y: 560,
+      dx: 40,
+      dy: 20,
+      modifiers: ["shift"],
+    });
+    expect(await evaluate("seen")).toEqual(["Shift", "mousedowntrue", "mouseuptrue", "Shift"]);
+
     const found = JSON.parse(
       textOf(await ok("chrome_read", { tab, kind: "find", query: "Number" })),
     );

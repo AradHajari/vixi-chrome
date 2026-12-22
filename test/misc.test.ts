@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { defaultDeviceName, detectBrowser, normalizeOrigin, wsUrl } from "../src/background/config";
 import { ToolError } from "../src/background/dispatcher";
 import { jpegSize } from "../src/background/tools/jpeg";
-import { MOD, parseKey } from "../src/background/tools/keymap";
+import { MOD, heldKeys, parseKey } from "../src/background/tools/keymap";
 import { isRestrictedUrl } from "../src/background/tools/tabs";
 
 describe("restricted URLs", () => {
@@ -25,6 +25,19 @@ describe("restricted URLs", () => {
 });
 
 describe("key specs", () => {
+  it("holds modifier keys one after the other, each event with the ones already down", () => {
+    const keys = heldKeys(MOD.Control | MOD.Shift);
+    expect(keys.map((k) => [k.down.type, k.down.key, k.down.modifiers])).toEqual([
+      ["rawKeyDown", "Control", MOD.Control],
+      ["rawKeyDown", "Shift", MOD.Control | MOD.Shift],
+    ]);
+    expect(keys.reverse().map((k) => [k.up.type, k.up.key, k.up.modifiers])).toEqual([
+      ["keyUp", "Shift", MOD.Control],
+      ["keyUp", "Control", 0],
+    ]);
+    expect(heldKeys(0)).toEqual([]);
+  });
+
   it("parses named keys, characters and modifiers", () => {
     expect(parseKey("Enter").down).toMatchObject({
       type: "keyDown",

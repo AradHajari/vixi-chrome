@@ -34,6 +34,7 @@ import {
   tabTool,
   trusted,
   withCdp,
+  withKeysHeld,
 } from "./common";
 import { jpegSizeB64, pngSizeB64 } from "./jpeg";
 import { modMask, parseKey } from "./keymap";
@@ -583,7 +584,9 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
                   hit = await agentCall<{ hit: string }>(id, "at", { x, y })
                     .then((r) => r.hit)
                     .catch(() => "");
-                await cdpClick(cdp, id, x, y, button, double, clicks, modifiers);
+                await withKeysHeld(cdp, id, modifiers, () =>
+                  cdpClick(cdp, id, x, y, button, double, clicks, modifiers),
+                );
               },
               async () => {
                 await agentCall(

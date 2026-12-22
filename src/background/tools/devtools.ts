@@ -12,9 +12,11 @@ import {
   tabTool,
   trusted,
   withCdp,
+  withKeysHeld,
 } from "./common";
 import { aim, follower } from "./cursor";
 import { toTopCoords } from "./frames";
+import { modMask } from "./keymap";
 import { agentCall, frameOf } from "./page";
 import { clipWhole, redactBody } from "../../shared/redact";
 import { sleep } from "./tabs";
@@ -367,6 +369,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
     "browser.drag": tabTool(d, "browser.drag", {}, async (args, s) => {
       const id = s.t.id;
       const steps = Math.max(2, Math.min(num(args.steps) ?? 10, 40));
+      const modifiers = modMask(args.modifiers);
 
       const drag = async (a: Point, b: Point) => {
         const follow = await follower(d, id, "dragAny");
@@ -382,6 +385,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
             y: p.y,
             button: type === "mouseMoved" && !buttons ? "none" : "left",
             buttons,
+            modifiers,
             ...(type === "mouseMoved" ? {} : { clickCount: 1 }),
           });
         await cdp.send(id, "Input.setInterceptDrags", { enabled: true }).catch(() => undefined);
@@ -405,7 +409,12 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
             }
             await sleep(60, s.signal);
             for (const type of dragData ? ["dragEnter", "dragOver", "drop"] : [])
-              await cdp.send(id, "Input.dispatchDragEvent", { type, ...b, data: dragData });
+              await cdp.send(id, "Input.dispatchDragEvent", {
+                type,
+                ...b,
+                data: dragData,
+                modifiers,
+              });
           } finally {
             // Also when the call is cut short: a button left down would turn the user's next move into a drag.
             await button("mouseReleased", at, 0).catch(() => undefined);
@@ -444,7 +453,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
             }
             return {
               dragged: true,
-              mode: await drag(from, to),
+              mode: await withKeysHeld(cdp, id, modifiers, () => drag(from, to)),
               ...(select ? { selected_first: true } : {}),
               from: { x: Math.round(from.x), y: Math.round(from.y) },
               to: { x: Math.round(to.x), y: Math.round(to.y) },
