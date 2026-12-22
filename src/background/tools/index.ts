@@ -842,27 +842,41 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           cdp,
           id,
           async () => {
-            const run = (plan: { expression: string; repl: boolean }) =>
-              cdp.send<{
-                result: {
-                  type: string;
-                  value?: unknown;
-                  description?: string;
-                  unserializableValue?: string;
-                };
-                exceptionDetails?: { text?: string; exception?: { description?: string } };
-              }>(
+            interface Evaluated {
+              result: {
+                type: string;
+                value?: unknown;
+                description?: string;
+                unserializableValue?: string;
+                objectId?: string;
+              };
+              exceptionDetails?: { text?: string; exception?: { description?: string } };
+            }
+            const run = async (plan: { expression: string; repl: boolean }) => {
+              const r = await cdp.send<Evaluated>(id, "Runtime.evaluate", {
                 // The guard runs in the same document as the script, so a navigation between the tab check and this call cannot get around it.
-                id,
-                "Runtime.evaluate",
-                {
-                  expression: pageGuardPrefix() + plan.expression,
+                expression: pageGuardPrefix() + plan.expression,
+                returnByValue: !plan.repl,
+                awaitPromise: true,
+                userGesture: true,
+                ...(plan.repl ? { replMode: true } : {}),
+              });
+              const { objectId } = r.result;
+              if (!objectId || r.exceptionDetails) return r;
+              // REPL mode waits for the script, but not for a promise it ends with, as in "(async () => { await … })()".
+              return cdp
+                .send<Evaluated>(id, "Runtime.callFunctionOn", {
+                  objectId,
+                  functionDeclaration: "(value) => value",
+                  arguments: [{ objectId }],
                   returnByValue: true,
                   awaitPromise: true,
-                  userGesture: true,
-                  ...(plan.repl ? { replMode: true } : {}),
-                },
-              );
+                })
+                .finally(
+                  () =>
+                    void cdp.send(id, "Runtime.releaseObject", { objectId }).catch(() => undefined),
+                );
+            };
             let r = await run(scriptPlan(expression));
             if (isIllegalReturn(r.exceptionDetails?.exception?.description))
               r = await run(scriptPlan(expression, true));

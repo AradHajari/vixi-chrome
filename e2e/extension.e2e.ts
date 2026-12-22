@@ -134,6 +134,32 @@ describe("a real browser", () => {
     await ok("chrome_close", { tab });
   });
 
+  it("runs a script once and waits for what it ends with, however it is written", async () => {
+    const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/form` }))) as {
+      tab: string;
+    };
+    const evaluate = async (expression: string) =>
+      JSON.parse(textOf(await ok("chrome_evaluate", { tab, expression }))).value;
+    const later = "new Promise((r) => setTimeout(r, 20, [++window.runs]))";
+    await evaluate("window.runs = 0");
+    for (const [i, script] of [
+      later,
+      `await ${later}`,
+      `const a = await ${later}; a`,
+      `const b = await ${later}; return b`,
+      `(async () => { const c = await ${later}; return c })()`,
+    ].entries())
+      expect(await evaluate(script)).toEqual([i + 1]);
+    expect(await evaluate("await 0; 'text'")).toBe("text");
+    expect(await evaluate("await 0; null")).toBe(null);
+    const failed = await call("chrome_evaluate", {
+      tab,
+      expression: "(async () => { await 0; throw new Error('went wrong') })()",
+    });
+    expect(textOf(failed)).toContain("went wrong");
+    await ok("chrome_close", { tab });
+  });
+
   it("takes screenshots without resizing the page (a resize makes heavy pages redraw and flash)", async () => {
     const { tab } = JSON.parse(
       textOf(await ok("chrome_open", { url: `${siteOrigin}/resize` })),
