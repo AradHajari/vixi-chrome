@@ -56,7 +56,13 @@ const ctx = await chromium.launchPersistentContext(join(work, "profile"), {
   headless: true,
   viewport,
   deviceScaleFactor: 1,
-  args: [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`],
+  args: [
+    `--disable-extensions-except=${dist}`,
+    `--load-extension=${dist}`,
+    // Without this, Chrome's 56px debugger infobar shrinks the compositor below Playwright's
+    // overridden viewport and clips the bottom of every screencast frame.
+    "--silent-debugger-extension-api",
+  ],
 });
 const worker = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent("serviceworker"));
 const extOrigin = `chrome-extension://${new URL(worker.url()).host}`;
@@ -149,14 +155,6 @@ async function stop() {
   const shown = recordings.filter(
     (rec) => rec.shots.length >= 2 && !/^chrome-extension:|^about:blank/.test(rec.url),
   );
-  for (const rec of shown) {
-    // Frames come when the page changes: each one lasts until the next (the last one, a second).
-    const clip = rec.shots.map((s, k) => ({
-      file: s.file,
-      d: (rec.shots[k + 1]?.t ?? s.t + 1) - s.t,
-    }));
-    encode(clip, join(out, `${stamp}-${recordings.indexOf(rec)}-${hostOf(rec.url)}.mp4`));
-  }
   // The timelapse: every tab's frames in time order, so the picture follows whichever tab the agent is working in.
   const all = director(shown);
   if (all.length >= 2) {
@@ -184,6 +182,14 @@ async function stop() {
       );
       if (r.status === 0) console.log(`wrote ${gif}`);
     }
+  }
+  for (const rec of shown) {
+    // Frames come when the page changes: each one lasts until the next (the last one, a second).
+    const clip = rec.shots.map((s, k) => ({
+      file: s.file,
+      d: (rec.shots[k + 1]?.t ?? s.t + 1) - s.t,
+    }));
+    encode(clip, join(out, `${stamp}-${recordings.indexOf(rec)}-${hostOf(rec.url)}.mp4`));
   }
   rmSync(work, { recursive: true, force: true });
   process.exit(0);
@@ -216,12 +222,13 @@ async function titleCard(text, seconds) {
   const page = await ctx.newPage();
   const took = seconds < 90 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`;
   const esc = (t) => t.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+  const rate = speed === 1 ? "original speed" : `${speed}× speed`;
   await page.setContent(`<body style="margin:0;height:100vh;display:grid;place-items:center;background:#0f1115;
     color:#f4f4f5;font:500 20px/1.5 -apple-system,system-ui,sans-serif"><div style="max-width:880px;padding:0 48px">
     <div style="display:flex;align-items:center;gap:10px;color:#f87171;font-weight:600;letter-spacing:.02em">
     <span style="width:12px;height:12px;border-radius:50%;background:#ef4444"></span>Vixi for Chrome</div>
     <div style="margin-top:18px;font-size:34px;line-height:1.3;font-weight:600">${esc(text)}</div>
-    <div style="margin-top:22px;color:#a1a1aa">Uncut: ${took} of work at ${speed}× speed</div></div></body>`);
+    <div style="margin-top:22px;color:#a1a1aa">Uncut: ${took} of work at ${rate}</div></div></body>`);
   const file = join(work, "title.jpg");
   await page.screenshot({ path: file, type: "jpeg", quality: 95 });
   await page.close();
@@ -257,7 +264,7 @@ function encode(clip, file) {
       "-c:v",
       "libx264",
       "-preset",
-      "medium",
+      "fast",
       "-crf",
       "18",
       "-movflags",

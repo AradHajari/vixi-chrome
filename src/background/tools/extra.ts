@@ -278,15 +278,15 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
     const id = s.t.id;
     const ms = Math.min(MAX_HANDOFF_MS, Math.max(1000, num(args.timeoutMs) ?? 300_000));
     const message = str(args.message).slice(0, 300);
-    const show = () => d.session.handoff(id, true, message);
+    const show = () => d.workspace.handoff(id, true, message);
     if (handoffs.has(id))
       throw new ToolError("invalid", "a handoff is already waiting for the user on this tab");
     const waiting = waitForHandoff(id, ms, s.signal, show);
     // The user has to see the tab to do their part.
-    await d.session.focusTab(id);
+    await d.workspace.focusTab(id);
     await show();
     const outcome = await waiting;
-    if (outcome !== "tab_closed") await d.session.handoff(id, false).catch(() => undefined);
+    if (outcome !== "tab_closed") await d.workspace.handoff(id, false).catch(() => undefined);
     if (outcome === "abort") throw s.signal.reason;
     if (outcome === "timeout") return { continued: false, timedOut: true };
     if (outcome === "tab_closed") return { continued: false, reason: "tab_closed" };
@@ -328,7 +328,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
       );
       for (const hit of hits) starts[hit || "?"] = (starts[hit || "?"] ?? 0) + 1;
       // The cursor glides to the first point and the pen waits for it; from there it follows the pen (follow below).
-      const arrive = await d.session
+      const arrive = await d.workspace
         .cursor(id, { action: "drag", labelKey: "drawing", x: first.x, y: first.y })
         .catch(() => 0);
       // Nobody sees the cursor in a background tab: no waiting for it, and no messages to the page for every move.
@@ -343,7 +343,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
         if (!force && now - shownAt < FOLLOW_MS) return;
         shownAt = now;
         if (!shown) return;
-        void d.session
+        void d.workspace
           .cursor(id, { action: "drag", labelKey: "drawing", x: p.x, y: p.y, live: true })
           .catch(() => 0);
       };
@@ -420,7 +420,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
       const moveButton = Object.keys(BUTTONS).find((k) => buttons & BUTTONS[k]!) ?? "none";
       // While a button is held (a drag made of several calls) the cursor tracks the pointer instead of gliding each time.
       const dragging = after !== 0;
-      await d.session
+      await d.workspace
         .cursor(
           id,
           dragging

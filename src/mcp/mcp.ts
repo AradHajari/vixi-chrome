@@ -29,7 +29,11 @@ export interface ToolDef {
    * depends on this client (its working directory, its files) happens here. Throws an Error to refuse the call. */
   prepare?: (args: Record<string, unknown>) => Record<string, unknown>;
   /** `signal` aborts when the client cancels the request (notifications/cancelled). */
-  run: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<CallResult>;
+  run: (
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    sessionId?: string,
+  ) => Promise<CallResult>;
 }
 
 type Json = Record<string, unknown>;

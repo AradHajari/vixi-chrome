@@ -1,5 +1,5 @@
-// The "Vixi is using this tab" indicator. Bundled as a classic script (IIFE) and injected into the top frame of a tab
-// that Vixi is driving, by chrome.scripting.executeScript and (so it survives navigation) a registered content script.
+// The "Vixi is using this tab" indicator. Bundled as a classic script (IIFE) and injected strictly into the
+// top frame of tabs currently tracked by Workspace via chrome.scripting.executeScript (never globally on <all_urls>).
 //
 // - One host <div> on <html> with a CLOSED shadow root: page CSS and scripts cannot reach it, and it sits outside
 //   <body>, so the page agent's snapshot / text never see it.
@@ -73,7 +73,15 @@ const FADE_MS = 3000;
 const STILL_MS = 4000; // a status that lasts this long says "Still working…"
 const STATUS_GAP = 2800; // the same status repeated within this gap is one long step (the extension repeats it every 1.5 s)
 const ORPHAN_CHECK_MS = 2000;
-const POINTER = new Set<CursorAction>(["click", "dblclick", "rightclick", "hover", "drag"]);
+const POINTER = new Set<CursorAction>([
+  "click",
+  "dblclick",
+  "rightclick",
+  "hover",
+  "drag",
+  "type",
+  "scroll",
+]);
 const g = globalThis as unknown as { __vixiOverlay?: Api };
 
 // The pointer silhouette, 24 x 24, tip at (3, 3).
@@ -542,7 +550,8 @@ function build(): Api {
     const show = (m: OverlayMsg): number => {
       const { w: vw, h: vh } = size();
       const action: CursorAction = m.action ?? "move";
-      // Only a mouse action moves the cursor to a target; looking, scrolling, typing and keys are a status at rest.
+      // Any targeted action with coordinates (click, hover, drag, type into a field, scroll a pane) glides to the target;
+      // actions without a target (page-level scroll, unfocused typing, reading, waiting) rest in the corner.
       const pointer = (POINTER.has(action) || action === "move") && finite(m.x) && finite(m.y);
       clear();
       el.classList.remove("click");
@@ -600,8 +609,11 @@ function build(): Api {
       }
       let total = glide(x, y);
       flip(x, y);
-      if (action === "click" || action === "dblclick" || action === "rightclick")
+      if (action === "click" || action === "dblclick" || action === "rightclick") {
         wait(click, total);
+        // Repeated clicks on the same spot (e.g. clicking "Next" in a batch) still get a brief visual beat for the ripple.
+        if (total === 0 && !reduced()) total = 180;
+      }
       if (action === "dblclick") wait(click, total + (reduced() ? 0 : 170));
       if (action === "drag" && m.to && finite(m.to.x) && finite(m.to.y)) {
         const to = m.to;
@@ -639,8 +651,7 @@ function build(): Api {
 }
 
 if (!g.__vixiOverlay || g.__vixiOverlay.version !== VERSION) {
-  // The script runs at document_start in every tab while Vixi is driving any: the indicator is built only in a tab that
-  // gets something to show, not in every page the user opens meanwhile.
+  // Build the DOM lazily on the first visual op so a stray "remove" or "show" never creates host elements.
   let built: Api | null = null;
   const api: Api = {
     version: VERSION,

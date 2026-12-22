@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentTabs, getTab, useAgentTabs } from "../src/background/tools/tabs";
+import { Workspace } from "../src/background/workspace";
 
 // The user is looking at tab 10; Vixi opened 20 and 30.
 function setup() {
@@ -15,38 +15,41 @@ function setup() {
       get: async (id: number) =>
         open.has(id) ? { id, windowId: 1, active: id === 10 } : Promise.reject(new Error("no tab")),
       query: async () => [{ id: 10, windowId: 1, active: true }],
+      sendMessage: async () => undefined,
     },
   });
-  const agent = new AgentTabs(kv);
-  useAgentTabs(agent);
-  return { agent, open };
+  const cdp = {
+    pin: () => undefined,
+    unpin: () => undefined,
+    detach: async () => undefined,
+    ensure: async () => true,
+  };
+  const ws = new Workspace(kv as never, cdp as never);
+  return { ws, open };
 }
 
 describe("a tool called without a tab", () => {
-  afterEach(() => {
-    useAgentTabs(null);
-    vi.unstubAllGlobals();
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps every owned tab when two are entered concurrently", async () => {
+    const { ws } = setup();
+    await Promise.all([ws.enter(20, { owned: true }), ws.enter(30, { owned: true })]);
+    expect([...(await ws.ownedIds())].sort()).toEqual([20, 30]);
   });
 
-  it("keeps every tab when two are opened at once", async () => {
-    const { agent } = setup();
-    await Promise.all([agent.add(20), agent.add(30)]);
-    expect([...(await agent.ids())].sort()).toEqual([20, 30]);
-  });
-
-  it("uses the agent's current tab, then its newest open one, never the user's", async () => {
-    const { agent, open } = setup();
-    await agent.add(20);
-    await agent.add(30);
-    await agent.setCurrent(30);
-    expect((await getTab(undefined)).id).toBe(30);
+  it("uses the workspace's current tab, then its newest open owned tab, never the user's active tab", async () => {
+    const { ws, open } = setup();
+    await ws.enter(20, { owned: true });
+    await ws.enter(30, { owned: true });
+    await ws.setCurrent(30);
+    expect((await ws.resolveTab(undefined)).id).toBe(30);
     open.delete(30);
-    await agent.remove(30); // the agent closed its current tab
-    expect((await getTab(undefined)).id).toBe(20);
+    await ws.onTabRemoved(30);
+    expect((await ws.resolveTab(undefined)).id).toBe(20);
   });
 
   it("refuses rather than act in the tab the user is looking at", async () => {
-    setup();
-    await expect(getTab(undefined)).rejects.toMatchObject({ code: "no_tab" });
+    const { ws } = setup();
+    await expect(ws.resolveTab(undefined)).rejects.toMatchObject({ code: "no_tab" });
   });
 });

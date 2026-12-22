@@ -163,14 +163,14 @@ describe("aim (the message flow of a tool call)", () => {
   function deps(state: "active" | "takeover" = "active", ms = 0, shown = true) {
     vi.stubGlobal("chrome", { tabs: { get: async () => ({ active: shown }) } });
     const sent: Array<Omit<OverlayMsg, "type" | "op">> = [];
-    const session = {
-      get: () => ({ state }),
+    const workspace = {
+      stateOf: () => state,
       cursor: async (_tab: number, m: Omit<OverlayMsg, "type" | "op">) => {
         sent.push(m);
         return ms;
       },
     };
-    return { sent, d: { session } as never };
+    return { sent, d: { workspace } as never };
   }
 
   it("sends a cursor message with the label and the point for {x, y} and waits for the glide", async () => {
@@ -209,13 +209,15 @@ describe("aim (the message flow of a tool call)", () => {
     expect(sent[0]).toMatchObject({ action: "drag", x: 10, y: 20, to: { x: 110, y: 15 } });
   });
 
-  it("typing and scrolling are a status at rest: the message carries no point (only a mouse action moves the cursor)", async () => {
+  it("typing and scrolling carry coordinates when targeted, and rest when untargeted (never leaking typed text)", async () => {
     const { sent, d } = deps();
     await aim(d, 1, "type", { x: 50, y: 60, text: "secret" });
     await aim(d, 1, "scroll", { x: 50, y: 60, direction: "down" }, { wait: false });
-    expect(sent[0]).toEqual({ action: "type", labelKey: "typeAny" });
-    expect(sent[1]).toMatchObject({ action: "scroll", labelKey: "scrollDown" });
-    expect(sent[1]).not.toHaveProperty("x");
+    await aim(d, 1, "scroll", { direction: "up" }, { wait: false });
+    expect(sent[0]).toEqual({ action: "type", labelKey: "typeAny", x: 50, y: 60 });
+    expect(sent[1]).toMatchObject({ action: "scroll", labelKey: "scrollDown", x: 50, y: 60 });
+    expect(sent[2]).toMatchObject({ action: "scroll", labelKey: "scrollUp" });
+    expect(sent[2]).not.toHaveProperty("x");
     expect(JSON.stringify(sent)).not.toContain("secret");
   });
 
@@ -235,8 +237,8 @@ describe("aim (the message flow of a tool call)", () => {
 
   it("never fails the tool call when the page cannot show a cursor", async () => {
     const d = {
-      session: {
-        get: () => ({ state: "active" }),
+      workspace: {
+        stateOf: () => "active",
         cursor: async () => {
           throw new Error("boom");
         },

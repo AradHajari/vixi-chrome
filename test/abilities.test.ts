@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cdpClick, isIllegalReturn, keySequence, scriptPlan } from "../src/background/tools/common";
 import { modMask } from "../src/background/tools/keymap";
-import { joinGroup } from "../src/background/tools/manage";
 import { groupList } from "../src/background/tools/tabs";
 import { type ConsoleEntry, TabLog } from "../src/background/tools/logs";
 
@@ -410,21 +409,5 @@ describe("helpers behind the new tool arguments", () => {
       log.consoleQuery(q).entries.map((e) => e.id);
     expect(ids({ contains: "failed" })).toEqual([2, 3]);
     expect(ids({ contains: "failed", level: "error" })).toEqual([2]);
-  });
-});
-
-describe("joinGroup", () => {
-  it("makes a new group in the tabs' own window, never the one the user last focused", async () => {
-    const group = vi.fn(async () => 9);
-    vi.stubGlobal("chrome", {
-      tabs: { get: async (id: number) => ({ id, windowId: 4 }), group },
-      tabGroups: { query: async () => [], update: async () => ({}) },
-    });
-    try {
-      await joinGroup([20, 21], "Vixi");
-      expect(group).toHaveBeenCalledWith({ tabIds: [20, 21], createProperties: { windowId: 4 } });
-    } finally {
-      vi.unstubAllGlobals();
-    }
   });
 });

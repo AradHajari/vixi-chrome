@@ -1,76 +1,104 @@
-# Protocol
+# Wire Protocol
 
-How the MCP server and the extension talk. You need this only to build another server for the extension, or another
-client for the server. The source of truth is the code; this page names the parts and the rules they keep.
+Specification of the local HTTP, WebSocket, and JSON-RPC 2.0 protocols between MCP clients, the `vixi-chrome` daemon,
+and the Chrome extension.
 
-## Pieces
+## Components
 
-- **`cli.mjs`** (stdio): one per MCP client. Speaks MCP (protocol `2025-11-25`, older versions accepted) on stdin and
-  stdout, and forwards `chrome_*` calls to the daemon over loopback HTTP.
-- **Daemon** (`cli.mjs serve`): owns the loopback port (default `19989`), the paired devices and the server key, in
-  `VIXI_CHROME_HOME` (default `~/.vixi/chrome-extension`, mode 0700). `bridge.json` there names its port, pid,
-  version and a random secret.
-- **Extension:** an MV3 service worker that keeps one WebSocket to the daemon and runs `browser.*` tools.
+- **`cli.mjs` (stdio shim):** one process per MCP client. Speaks MCP over newline-delimited stdio (`2025-11-25`,
+  `2025-06-18`, `2025-03-26`, `2024-11-05`), executes client-local preparation (such as reading upload files within the
+  caller's allowed roots), and forwards `chrome_*` calls to the daemon over loopback HTTP with its own `sessionId`.
+- **Daemon (`cli.mjs serve`):** one detached process per machine. Owns the loopback port (default `19989`), paired
+  device hashes (`tokens.json`), server identity key (`server-key.pem`), per-session default-tab state, and live
+  extension WebSocket(s) under `VIXI_CHROME_HOME` (default `~/.vixi/chrome-extension`, mode `0700`). Writes
+  `bridge.json` (mode `0600`) containing `{ pid, port, token, version }`.
+- **Extension:** Manifest V3 service worker maintaining one authenticated WebSocket to the daemon and executing
+  `browser.*` commands through `Workspace`, `CdpManager`, and `page/agent.js`.
 
-## HTTP (loopback only)
+## Loopback HTTP (`127.0.0.1:<port>`)
 
-The daemon answers only `Host: 127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` (no DNS rebinding) and sends
-no CORS headers.
+All routes enforce:
+- `Host` must be `127.0.0.1:<port>`, `localhost:<port>`, or `[::1]:<port>` (otherwise `421`, preventing DNS rebinding).
+- No CORS headers are emitted.
+- `POST` requests require `Origin` absent or `chrome-extension://…` (otherwise `403`) and `Content-Type: application/json`
+  (otherwise `415`).
 
-| Route | Who | What |
+| Route | Caller | Contract |
 | --- | --- | --- |
-| `GET /pair?code=…` | the user | The pairing page. It offers the code to the extension (a `<meta name="vixi-browser-pair">`) only while that code is open. |
-| `POST /api/browser-extension/pair` | the extension | `{code, label, browser, extensionVersion}` → `{deviceId, token, serverKey}`. JSON only (415), never from a web origin (403). Ten wrong codes burn every open code. |
-| `GET /health` | anyone local | `{ok, online}` |
-| `POST /mcp-rpc` | `cli.mjs` | `Authorization: Bearer <secret from bridge.json>`; `{name, arguments}` → `{ok, result}` or `{ok:false, error}`. Closing the request cancels the call. |
+| `GET /pair?code=…` | User browser | HTML pairing page (`CSP`, `X-Frame-Options: DENY`). Emits `<meta name="vixi-browser-pair">` only if `code` is currently valid and unspent. |
+| `POST /api/browser-extension/pair` | Extension | `{ code, label, browser, extensionVersion }` → `{ deviceId, token, serverKey }`. Spends the one-time code; 10 wrong guesses burn all open codes. |
+| `GET /health` | Local health probe | `{ ok: true, online: boolean }`. |
+| `POST /mcp-rpc` | `cli.mjs` shim | Header `Authorization: Bearer <bridge.json token>`. Body `{ name, arguments, sessionId? }` → `{ ok: true, result }` or `{ ok: false, error }`. Closing the HTTP request aborts the forwarded call and sends `tool.cancel` to the extension. Internal admin methods: `vixi.shutdown`, `vixi.unpair`. |
 
-`serverKey` is the public half (JWK, P-256) of the daemon's identity key, `server-key.pem`. The extension pins it.
+`serverKey` is the ECDSA P-256 public JWK (`{ kty: "EC", crv: "P-256", x, y }`) of `server-key.pem`.
 
-## WebSocket `/ws/browser-extension`
+## WebSocket (`/ws/browser-extension`)
 
-Upgrades come only from an extension origin or a non-browser client.
+Upgrades enforce the same `Host` allowlist and `Origin` restriction (non-browser or `chrome-extension://…`).
 
-### Handshake
+### Challenge-Response Handshake (`vixi-browser-2`)
 
-1. The extension opens the socket with subprotocols `["vixi-browser-2", "n.<nonce>"]` (a fresh random nonce).
-2. The server sends `{"method":"auth.hello","params":{"sig":…}}`: an ECDSA P-256 / SHA-256 signature, IEEE P1363,
-   base64url, over the UTF-8 text `vixi-chrome server hello <nonce> port <port>`, where the port is
-   the one the server listens on.
-3. The extension checks it against the pinned key and the port it dialled. Only then does it send the request `auth.login {token}`; the
-   server answers `{ok:true}` or closes with 4401.
-4. The extension sends `node.register {deviceId, label, browser, extensionVersion, tools}`.
+```
+Extension                                              Daemon (port P)
+   │ ── Upgrade: Sec-WebSocket-Protocol: vixi-browser-2, n.<nonce> ─▶ │
+   │ ◀── {"jsonrpc":"2.0","method":"auth.hello","params":{"sig"}} ── │
+   │   verify ECDSA-P256-SHA256(pinnedKey,                           │
+   │     "vixi-chrome server hello <nonce> port <P>", sig)           │
+   │ ── {"jsonrpc":"2.0","id":"b1","method":"auth.login",            │
+   │     "params":{"token":"..."}} ────────────────────────────────▶ │
+   │ ◀── {"jsonrpc":"2.0","id":"b1","result":{"ok":true}} ────────── │
+   │ ── {"jsonrpc":"2.0","id":"b2","method":"node.register", ...} ─▶ │
+```
 
-No token ever travels before step 3, so a process that takes the port learns no secret, and a signature relayed
-from the real server on another port does not verify. A server without a key, or
-a token in the subprotocol header, is refused by both ends. Close codes from a server that has not signed are ignored
-(an impostor cannot revoke a pairing).
+Security invariants:
+1. The device token is **never** sent in URLs, headers, or prior to verifying `auth.hello`.
+2. `sig` is base64url-encoded IEEE P1363 (`r || s`, 64 bytes) ECDSA P-256 / SHA-256 over the UTF-8 string
+   `vixi-chrome server hello <nonce> port <port>`. Binding the listening port blocks cross-port relay attacks.
+3. Any WebSocket close code received before `auth.hello` verifies is treated as untrusted and never revokes a stored
+   pairing.
 
-### Frames
+### JSON-RPC 2.0 Frames
 
-JSON-RPC 2.0 text frames. The extension sends at most 40 a second, each at most 1 MB (UTF-8 bytes). The server accepts
-frames up to 16 MiB and has no rate limit; its own `tool.invoke` frames stay under that, an upload's files (at most 10 MB
-in all) travelling base64-encoded.
+Text frames only. Extension outbound traffic is rate-limited to `40 msg/s` and capped at `1,000,000` UTF-8 bytes per
+frame (oversized tool results are replaced with an `invalid` error; high-res screenshots auto-downscale to fit). The
+daemon accepts payloads up to `16 MiB` (accommodating base64-encoded uploads up to 10 MB).
 
-| Method | Direction | Meaning |
+| Method | Direction | Params / Result |
 | --- | --- | --- |
-| `node.register` | ext → server | The device and the tools it offers |
-| `node.ping` | ext → server, every 20 s | Heartbeat; no answer closes the socket (4900) |
-| `tabs.update` | ext → server | `{tabs: [{tabId, title, url, active, agent?}]}`, URLs already redacted |
-| `tool.invoke` | server → ext | `{call_id, tool, args, timeout_s}` → `{call_id, ok, result, truncated}` |
-| `tool.cancel` | server → ext | `{call_id}`: stop that call |
-| `node.unpair` | ext → server | The user disconnected: the server forgets the device |
+| `node.register` | Ext → Daemon | `{ deviceId, label, browser, extensionVersion, tools }` → `{ ok: true }` |
+| `node.ping` | Bidirectional | `{}` → `{ ok: true }`. Extension pings every 20 s; two missed pongs close with `4900`. |
+| `tabs.update` | Ext → Daemon | Notification `{ tabs: [{ tabId, title, url, active, agent? }] }` (debounced 300 ms, URLs redacted). |
+| `tool.invoke` | Daemon → Ext | `{ call_id, tool, args, timeout_s }` → `{ call_id, ok, result, truncated }`. Deduplicated by `call_id` (120 s TTL). |
+| `tool.cancel` | Daemon → Ext | Notification `{ call_id }`: aborts the in-flight `AbortController` for `call_id`. |
+| `node.unpair` | Ext → Daemon | `{}` → `{ ok: true }`: daemon revokes the device token immediately. |
 
-A failed tool returns `ok:false` with `result: {error: {code, message}}`. Codes: `invalid`, `unknown_tool`, `no_tab`,
-`no_element`, `covered`, `dialog_open`, `page_load_failed`, `timeout`, `not_allowed`, `restricted_url`, `blocked_url`,
-`paused`, `user_stopped`, `user_took_over`, `cancelled`, `unreachable`. The server adds `disconnected` when the
-browser drops in the middle of a call. A result larger than one frame is replaced by an `invalid` error; a
-high-resolution screenshot is scaled down to fit instead.
+### Error Codes
 
-### Close codes
+When `ok: false`, `result` is `{ error: { code, message } }`:
 
 | Code | Meaning |
 | --- | --- |
-| 4401, 4403 | Unauthorized or revoked: the extension forgets its pairing (only if the server had signed) |
-| 4409 | Replaced by a newer socket from the same device: the extension does not reconnect by itself |
-| 4900 | No heartbeat answer, or the login failed |
-| 4901 | The server could not prove the pinned key |
+| `invalid` | Bad argument, script exception, or oversized payload |
+| `unknown_tool` | Extension does not expose the requested `browser.*` tool |
+| `no_tab` | Target tab does not exist, or no tab was given and this session has no open tab |
+| `no_element` | Stale `ref` or unmatched CSS selector |
+| `covered` | Another element occludes the click/type target (override with `force: true`) |
+| `dialog_open` | An open `alert`/`confirm`/`prompt` blocks the renderer; handle via `chrome_dialog` |
+| `page_load_failed` / `unreachable` | Chrome error page (DNS failure, refused connection, offline) |
+| `restricted_url` | Browser-protected scheme or Web Store page (`chrome://`, `file://`, etc.) |
+| `blocked_url` | Extension policy refusal (paired daemon origin or cloud metadata / link-local address) |
+| `not_allowed` | Feature disabled in options (`allowEvaluate`) or CDP-only operation while debugger is detached |
+| `paused` | User paused Vixi in the extension toolbar popup |
+| `user_stopped` | User clicked **Stop** on the tab's in-page control bar |
+| `user_took_over` | User clicked **Take over** on the tab's in-page control bar |
+| `timeout` / `cancelled` | Per-call deadline elapsed or client sent `notifications/cancelled` |
+| `disconnected` / `offline` | Browser socket closed mid-call or browser is not connected |
+
+### WebSocket Close Codes
+
+| Code | Meaning |
+| --- | --- |
+| `4401`, `4403` | Unauthorized or revoked (forgets stored pairing only if the server previously passed `auth.hello`) |
+| `4409` | Replaced by a newer connection from the same `deviceId` (stops auto-reconnect) |
+| `4900` | Heartbeat timeout (half-open connection) or `auth.login` failure |
+| `4901` | Server failed `auth.hello` signature verification against the pinned P-256 key |

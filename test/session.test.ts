@@ -1,143 +1,134 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RELEASE_MS, VixiSession } from "../src/background/session";
+import { RELEASE_MS, STOP_MS, Workspace } from "../src/background/workspace";
 
-describe("VixiSession after a service worker restart", () => {
+function makeWorkspace(initial?: unknown) {
+  const store = new Map<string, unknown>(initial ? [["vixiWorkspace", initial]] : []);
+  const kv = {
+    get: async <T>(k: string) => store.get(k) as T | undefined,
+    set: async (k: string, v: unknown) => void store.set(k, v),
+    remove: async (k: string) => void store.delete(k),
+  };
+  const pinned = new Set<number>();
+  const detached: number[] = [];
+  const cleared: number[] = [];
+  const cdp = {
+    pin: (id: number) => void pinned.add(id),
+    unpin: (id: number) => void pinned.delete(id),
+    detach: async (id: number) => void detached.push(id),
+    detachAll: async () => undefined,
+    clearBlock: (id: number) => void cleared.push(id),
+    ensure: async () => true,
+    sweep: async () => undefined,
+    listen: () => () => undefined,
+  };
+  return { ws: new Workspace(kv as never, cdp as never), store, pinned, detached, cleared };
+}
+
+describe("Workspace lifecycle, isolation, and user controls", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
-  it("closing the last restored tab still forgets it and unregisters the overlay script", async () => {
+  it("prunes closed tabs on restore after a service-worker restart and clears currentTabId", async () => {
     vi.useFakeTimers();
-    const unregister = vi.fn(async () => undefined);
     vi.stubGlobal("chrome", {
-      // Chrome fires onRemoved once the tab is gone: looking it up fails.
       tabs: { get: async () => Promise.reject(new Error("No tab with id: 5")) },
-      scripting: {
-        registerContentScripts: async () => undefined,
-        unregisterContentScripts: unregister,
-      },
     });
-    const store = new Map<string, unknown>([
-      [
-        "vixiSession",
-        [
-          {
-            tabId: 5,
-            state: "active",
-            opened: true,
-            prevGroup: -1,
-            prevIndex: 0,
-            prevWindow: 1,
-            lastCall: Date.now(),
-          },
-        ],
-      ],
-    ]);
-    const kv = {
-      get: async <T>(k: string) => store.get(k) as T | undefined,
-      set: async (k: string, v: unknown) => void store.set(k, v),
-      remove: async (k: string) => void store.delete(k),
-    };
-    const session = new VixiSession(
-      kv as never,
-      { pin: () => undefined, unpin: () => undefined } as never,
-    );
-    // The first event after the restart is the tab closing: nothing has called load() yet.
-    await session.onTabRemoved(5);
-    expect(store.get("vixiSession")).toEqual([]);
-    expect(unregister).toHaveBeenCalled();
+    const { ws, store } = makeWorkspace({
+      currentTabId: 5,
+      tabs: [{ tabId: 5, owned: true, state: "active", attached: true, lastCall: Date.now() }],
+    });
+    await ws.onTabRemoved(5);
+    expect(store.get("vixiWorkspace")).toEqual({ currentTabId: null, tabs: [] });
   });
 
-  it("Stop lets go of the debugger at once, and handing back keeps it attached again", async () => {
+  it("Stop detaches debugger immediately; Hand back and Dismiss both clear CDP blocks", async () => {
     vi.useFakeTimers();
-    vi.stubGlobal("chrome", {
-      tabs: { get: async (id: number) => ({ id }), sendMessage: async () => undefined },
-      scripting: {
-        registerContentScripts: async () => undefined,
-        unregisterContentScripts: async () => undefined,
-      },
-    });
-    const rec = {
-      tabId: 5,
-      state: "active",
-      opened: true,
-      prevGroup: -1,
-      prevIndex: 0,
-      prevWindow: 1,
-      lastCall: Date.now(),
-    };
-    const store = new Map<string, unknown>([["vixiSession", [rec]]]);
-    const kv = {
-      get: async <T>(k: string) => store.get(k) as T | undefined,
-      set: async (k: string, v: unknown) => void store.set(k, v),
-      remove: async (k: string) => void store.delete(k),
-    };
-    const pinned = new Set<number>();
-    const detached: number[] = [];
-    const cdp = {
-      pin: (id: number) => void pinned.add(id),
-      unpin: (id: number) => void pinned.delete(id),
-      detach: async (id: number) => void detached.push(id),
-      clearCancelled: () => undefined,
-    };
-    const session = new VixiSession(kv as never, cdp as never);
-    await session.assertNotUsers(5);
-    await session.stop(5);
-    // Every tool asks first, closing the tab included.
-    await expect(session.assertNotUsers(5)).rejects.toMatchObject({ code: "user_stopped" });
-    expect(detached).toEqual([5]);
-    expect(pinned.has(5)).toBe(false);
-    await session.handback(5);
-    expect(pinned.has(5)).toBe(true);
-  });
-
-  const fresh = () => {
-    const store = new Map<string, unknown>();
-    const kv = {
-      get: async <T>(k: string) => store.get(k) as T | undefined,
-      set: async (k: string, v: unknown) => void store.set(k, v),
-      remove: async (k: string) => void store.delete(k),
-    };
-    const cdp = {
-      pin: () => undefined,
-      unpin: () => undefined,
-      detach: async () => undefined,
-      ensure: async () => true,
-      userCancelled: () => false,
-      sweep: async () => undefined,
-    };
-    return new VixiSession(kv as never, cdp as never);
-  };
-
-  it("parallel calls on a new tab adopt it once, into one Vixi group", async () => {
-    vi.useFakeTimers();
-    const groups: number[] = [];
     vi.stubGlobal("chrome", {
       tabs: {
-        get: async (id: number) => ({ id, windowId: 1, index: 0, groupId: -1 }),
+        get: async (id: number) => ({ id, windowId: 1 }),
         sendMessage: async () => undefined,
-        group: async () => {
-          groups.push(groups.length + 100);
-          return groups.at(-1);
+      },
+    });
+    const { ws, pinned, detached, cleared } = makeWorkspace({
+      currentTabId: 5,
+      tabs: [{ tabId: 5, owned: true, state: "active", attached: true, lastCall: Date.now() }],
+    });
+    await ws.assertAllowed(5);
+    await ws.stop(5);
+    await expect(ws.assertAllowed(5)).rejects.toMatchObject({ code: "user_stopped" });
+    expect(detached).toEqual([5]);
+    expect(pinned.has(5)).toBe(false);
+
+    await ws.handback(5);
+    expect(cleared).toEqual([5]);
+    expect(pinned.has(5)).toBe(true);
+    await expect(ws.assertAllowed(5)).resolves.toBeUndefined();
+
+    // Stop expiry cleanly unblocks without an infinite re-stop loop.
+    await ws.stop(5);
+    await vi.advanceTimersByTimeAsync(STOP_MS + 100);
+    await expect(ws.assertAllowed(5)).resolves.toBeUndefined();
+
+    // Dismiss clears block and detaches overlay while remembering Vixi still owns the tab.
+    await ws.stop(5);
+    await ws.dismiss(5);
+    expect(cleared).toEqual([5, 5]);
+    expect(ws.stateOf(5)).toBeNull();
+    expect(ws.isOwned(5)).toBe(true);
+  });
+
+  it("groups owned tabs into one Vixi group per window even under parallel calls, and never yanks user tabs", async () => {
+    vi.useFakeTimers();
+    const groups: Array<{ id: number; windowId: number }> = [];
+    const groupedCalls: Array<{ tabIds: number[]; groupId?: number; windowId?: number }> = [];
+    vi.stubGlobal("chrome", {
+      tabs: {
+        get: async (id: number) => ({ id, windowId: 4, index: 0, groupId: -1 }),
+        sendMessage: async () => undefined,
+        group: async (opts: {
+          tabIds: number[];
+          groupId?: number;
+          createProperties?: { windowId: number };
+        }) => {
+          groupedCalls.push({
+            tabIds: opts.tabIds,
+            groupId: opts.groupId,
+            windowId: opts.createProperties?.windowId,
+          });
+          if (opts.groupId != null) return opts.groupId;
+          const id = 100 + groups.length;
+          groups.push({ id, windowId: opts.createProperties!.windowId });
+          return id;
         },
       },
       tabGroups: {
-        query: async () => groups.map((id) => ({ id })),
+        query: async ({ windowId }: { windowId: number }) =>
+          groups.filter((g) => g.windowId === windowId),
         update: async () => undefined,
       },
-      scripting: {
-        registerContentScripts: async () => undefined,
-        unregisterContentScripts: async () => undefined,
-      },
     });
-    const session = fresh();
-    await Promise.all([session.enter(5), session.enter(5), session.enter(6)]);
-    expect(session.get(5)!.prevGroup).toBe(-1);
-    expect(groups).toHaveLength(2); // a new group for the first tab, the second tab joins it
+    const { ws } = makeWorkspace();
+    // Parallel owned tabs create exactly one group in window 4.
+    await Promise.all([
+      ws.enter(5, { owned: true }),
+      ws.enter(5, { owned: true }),
+      ws.enter(6, { owned: true }),
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groupedCalls[0]).toEqual({ tabIds: [5], groupId: undefined, windowId: 4 });
+    expect(groupedCalls[1]).toEqual({ tabIds: [6], groupId: 100, windowId: undefined });
+
+    // Explicitly targeting a user tab never moves it into any tab group.
+    groupedCalls.length = 0;
+    await ws.enter(99, { owned: false });
+    expect(groupedCalls).toEqual([]);
+    expect(ws.isOwned(99)).toBe(false);
+    expect(ws.stateOf(99)).toBe("active");
   });
 
-  it("a call that runs longer than the release time keeps its tab until it ends", async () => {
+  it("keeps a tab active during a long-running call and retains ownership after idle release", async () => {
     vi.useFakeTimers();
     const sent: unknown[] = [];
     vi.stubGlobal("chrome", {
@@ -145,20 +136,48 @@ describe("VixiSession after a service worker restart", () => {
         get: async (id: number) => ({ id, windowId: 1, index: 0 }),
         sendMessage: async (_id: number, m: unknown) => void sent.push(m),
       },
-      scripting: {
-        registerContentScripts: async () => undefined,
-        unregisterContentScripts: async () => undefined,
+    });
+    const { ws } = makeWorkspace();
+    await ws.enter(5, { owned: true });
+    const link = ws.link(5, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(RELEASE_MS + 1000);
+    await ws.sweep();
+    expect(ws.stateOf(5)).toBe("active");
+    link.done();
+    ws.leave(5);
+    await vi.advanceTimersByTimeAsync(RELEASE_MS + 1000);
+    expect(ws.stateOf(5)).toBeNull();
+    expect(ws.isOwned(5)).toBe(true);
+    expect(sent).toContainEqual({ type: "vixi:overlay", op: "remove" });
+  });
+
+  it("ignores unrelated user tabs on onTabUpdated without touching them", async () => {
+    const sendMessage = vi.fn(async () => undefined);
+    vi.stubGlobal("chrome", {
+      tabs: { get: async (id: number) => ({ id, windowId: 1 }), sendMessage },
+    });
+    const { ws } = makeWorkspace();
+    await ws.load();
+    await ws.onTabUpdated(77, { status: "complete" });
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("aborts in-flight linked calls immediately when their tab closes (except abortOnClose: false)", async () => {
+    vi.stubGlobal("chrome", {
+      tabs: {
+        get: async (id: number) => ({ id, windowId: 1 }),
+        sendMessage: async () => undefined,
       },
     });
-    const session = fresh();
-    await session.enter(5);
-    const link = session.link(5, new AbortController().signal);
-    await vi.advanceTimersByTimeAsync(RELEASE_MS + 1000);
-    await session.sweep();
-    expect(session.stateOf(5)).toBe("active");
-    link.done();
-    session.leave(5);
-    await vi.advanceTimersByTimeAsync(RELEASE_MS + 1000);
-    expect(session.get(5)).toBeUndefined();
+    const { ws } = makeWorkspace();
+    await ws.enter(5, { owned: true });
+    const normal = ws.link(5, new AbortController().signal);
+    const closing = ws.link(5, new AbortController().signal, { abortOnClose: false });
+    await ws.onTabRemoved(5);
+    expect(normal.signal.aborted).toBe(true);
+    expect((normal.signal.reason as { code?: string })?.code).toBe("no_tab");
+    expect(closing.signal.aborted).toBe(false);
+    normal.done();
+    closing.done();
   });
 });

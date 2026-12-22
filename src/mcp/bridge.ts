@@ -145,7 +145,12 @@ export interface BridgeOptions {
 /** Other vixi-chrome processes (one per agent session) forward chrome_* calls to the port owner over this route. */
 export interface RpcRoute {
   secret: string;
-  call: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
+  call: (
+    name: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+    sessionId?: string,
+  ) => Promise<unknown>;
 }
 
 /** The path of a request target, or "" when it is not a valid URL path. */
@@ -369,7 +374,7 @@ export class Bridge {
     const given = auth.startsWith("Bearer ") ? auth.slice(7) : "";
     if (!this.rpc || !sameSecret(given, this.rpc.secret))
       return json(401, { ok: false, error: "unauthorized" });
-    let body: { name?: unknown; arguments?: unknown };
+    let body: { name?: unknown; arguments?: unknown; sessionId?: unknown };
     try {
       body = JSON.parse(await readBody(req, 64 * 1024 * 1024)) as typeof body;
     } catch {
@@ -377,13 +382,17 @@ export class Bridge {
     }
     if (typeof body?.name !== "string") return json(400, { ok: false, error: "name is required" });
     const args = isRecord(body.arguments) ? body.arguments : {};
+    const sessionId =
+      typeof body.sessionId === "string" && body.sessionId.length <= 128
+        ? body.sessionId
+        : undefined;
     // The proxy drops the request when its client cancels: pass that on to the browser.
     const ac = new AbortController();
     res.on("close", () => {
       if (!res.writableFinished) ac.abort(new Error("cancelled"));
     });
     try {
-      json(200, { ok: true, result: await this.rpc.call(body.name, args, ac.signal) });
+      json(200, { ok: true, result: await this.rpc.call(body.name, args, ac.signal, sessionId) });
     } catch (e) {
       json(200, { ok: false, error: (e as Error)?.message ?? String(e) });
     }
@@ -571,10 +580,25 @@ export class Bridge {
       l.pending.set(rpcId, (o) => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
-        // The extension's tab list comes a moment later (debounced): a status right after a close must not show it.
+        // Eagerly keep the cached tab list accurate before the 300 ms debounced tabs.update arrives.
         const closed = (args as { tab?: unknown } | null)?.tab;
-        if (tool === "browser.close" && o.ok && closed != null)
+        if (tool === "browser.close" && o.ok && closed != null) {
           l.tabs = l.tabs.filter((t) => String(t.tabId) !== String(closed));
+        } else if (tool === "browser.open" && o.ok && isRecord(o.result)) {
+          const openedId = Number(o.result.tab);
+          if (Number.isInteger(openedId) && !l.tabs.some((t) => t.tabId === openedId)) {
+            l.tabs = [
+              ...l.tabs,
+              {
+                tabId: openedId,
+                title: typeof o.result.title === "string" ? o.result.title : "",
+                url: typeof o.result.url === "string" ? redactUrl(o.result.url) : "",
+                active: (args as { foreground?: unknown } | null)?.foreground === true,
+                agent: true,
+              },
+            ];
+          }
+        }
         resolve(o);
       });
       l.ws.send(

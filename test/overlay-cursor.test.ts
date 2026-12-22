@@ -88,16 +88,24 @@ describe("overlay cursor", () => {
     expect(cur().style.transform).toBe(REST);
   });
 
-  it("typing and scrolling are statuses at rest: a point in the message is ignored", () => {
+  it("typing and scrolling glide to the target when given coordinates, and rest in the corner without coordinates", () => {
     send({ op: "cursor", x: 200, y: 150, action: "type", labelKey: "type", labelArg: "Email" });
-    expect(cur().style.transform).toBe(REST);
+    expect(cur().style.transform).toBe("translate3d(200px, 150px, 0)");
+    expect(cur().hasAttribute("data-rest")).toBe(false);
     expect(cur().getAttribute("data-action")).toBe("type");
     expect(text()).toBe("Typing in Email");
-    send({ op: "cursor", x: 200, y: 150, action: "scroll", labelKey: "scrollUp", dir: "up" });
-    expect(cur().style.transform).toBe(REST);
+
+    send({ op: "cursor", x: 240, y: 180, action: "scroll", labelKey: "scrollUp", dir: "up" });
+    expect(cur().style.transform).toBe("translate3d(240px, 180px, 0)");
     expect(cur().getAttribute("data-action")).toBe("scroll");
     expect(cur().getAttribute("data-dir")).toBe("up");
     expect(text()).toBe("Scrolling up");
+
+    // Without a target point, typing and scrolling rest in the bottom-right corner.
+    send({ op: "cursor", action: "scroll", labelKey: "scrollDown", dir: "down" });
+    expect(cur().style.transform).toBe(REST);
+    expect(cur().hasAttribute("data-rest")).toBe(true);
+    expect(text()).toBe("Scrolling down");
   });
 
   it("a mouse action glides from rest to the target, says what it does, and answers how long the glide takes", () => {
@@ -121,6 +129,10 @@ describe("overlay cursor", () => {
     );
     expect(text()).toBe("Hovering");
     expect(cur().getAttribute("data-action")).toBe("hover");
+    // repeated clicks at the same spot still get a short beat so each batch click visibly ripples
+    expect(send({ op: "cursor", x: 300, y: 200, action: "click", labelKey: "clickAny" }).ms).toBe(
+      180,
+    );
   });
 
   it("the first appearance of a mouse action starts at rest, not at a made-up spot", () => {

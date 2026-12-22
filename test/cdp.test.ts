@@ -1,6 +1,5 @@
-// TST-ext-p2-005: Cancel on Chrome's debugging bar means stop.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CdpManager } from "../src/background/tools/cdp";
+import { CdpManager, DETACH_COOLDOWN_MS } from "../src/background/tools/cdp";
 
 function fakeApi() {
   const listeners: Array<(source: { tabId?: number }, reason: string) => void> = [];
@@ -17,23 +16,28 @@ function fakeApi() {
 }
 
 describe("CdpManager and the debugging bar", () => {
-  it("a user cancel is remembered as a stop (not just 'debugger unusable'), for a few minutes, per tab", () => {
+  it("cools down debugger re-attach on canceled_by_user without poisoning other tabs, and clearBlock restores it", () => {
     let t = 1_000;
     const f = fakeApi();
     const cdp = new CdpManager(f.api, 30_000, () => t);
-    expect(cdp.userCancelled(7)).toBe(false);
+    expect(cdp.usable(7)).toBe(true);
     f.detach(7, "canceled_by_user");
-    expect(cdp.userCancelled(7)).toBe(true);
     expect(cdp.usable(7)).toBe(false);
-    expect(cdp.userCancelled(8)).toBe(false);
-    t += 5 * 60_000 + 1;
-    expect(cdp.userCancelled(7)).toBe(false);
+    expect(cdp.usable(8)).toBe(true);
+    t += DETACH_COOLDOWN_MS + 1;
+    expect(cdp.usable(7)).toBe(true);
+
+    f.detach(7, "canceled_by_user");
+    expect(cdp.usable(7)).toBe(false);
+    cdp.clearBlock(7);
+    expect(cdp.usable(7)).toBe(true);
   });
-  it("another debugger or DevTools detaching is not a stop", () => {
+
+  it("target_closed does not cool down re-attach", () => {
     const f = fakeApi();
     const cdp = new CdpManager(f.api, 30_000, () => 1);
-    f.detach(3, "replaced_with_devtools");
-    expect(cdp.userCancelled(3)).toBe(false);
+    f.detach(3, "target_closed");
+    expect(cdp.usable(3)).toBe(true);
   });
 
   describe("keeps Chrome's debugging bar steady while the agent works", () => {
@@ -53,9 +57,9 @@ describe("CdpManager and the debugging bar", () => {
       const { cdp, detached } = setup();
       await cdp.ensure(1);
       cdp.pin(1);
-      cdp.unpin(1, true); // the session released it after the model went quiet for a while
+      cdp.unpin(1, true);
       await vi.advanceTimersByTimeAsync(300_000);
-      await cdp.ensure(2); // still working, in another tab
+      await cdp.ensure(2);
       await vi.advanceTimersByTimeAsync(500_000);
       expect(cdp.isAttached(1)).toBe(true);
       expect(detached).not.toContain(1);
@@ -69,7 +73,7 @@ describe("CdpManager and the debugging bar", () => {
       await cdp.ensure(1);
       cdp.pin(1);
       cdp.unpin(1, true);
-      await cdp.detach(1); // Pause / Disconnect
+      await cdp.detach(1);
       await cdp.ensure(1);
       await vi.advanceTimersByTimeAsync(30_001);
       expect(cdp.isAttached(1)).toBe(false);
@@ -103,7 +107,7 @@ describe("CdpManager and the debugging bar", () => {
         detach: async ({ tabId }: { tabId: number }) => void detached.push(tabId),
       } as unknown as typeof chrome.debugger;
       const cdp = new CdpManager(api, 30_000, () => 1);
-      cdp.pin(9); // VixiSession.load() restores the tab
+      cdp.pin(9);
       await cdp.sweep();
       expect(detached).toEqual([]);
       expect(await cdp.ensure(9)).toBe(true);

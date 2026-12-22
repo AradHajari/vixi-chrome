@@ -1,21 +1,20 @@
 // Helpers shared by the browser.* tool groups (index.ts, devtools.ts, extra.ts).
 import { redactUrl } from "../../shared/redact";
-import { look, LOOK_LABEL, stillWorking } from "./cursor";
 import { type ToolArgs, type ToolContext, ToolError } from "../dispatcher";
-import type { VixiSession } from "../session";
+import type { Workspace } from "../workspace";
 import { CdpDialogOpen, type CdpManager, CdpUnavailable } from "./cdp";
-import { agentCall } from "./page";
+import { look, LOOK_LABEL, stillWorking } from "./cursor";
 import { charKey, parseKey } from "./keymap";
-import { blockReason, blockedError, isBlockedUrl } from "./policy";
-import { type AgentTabs, assertAllowedTab, assertScriptable, getTab, sleep, tabUrl } from "./tabs";
+import { PAGE_LOAD_FAILED_RE, agentCall, pageLoadFailed } from "./page";
+import { blockReason, blockedError } from "./policy";
+import { assertAllowedTab, assertScriptable, tabUrl } from "./tabs";
 
 export const MAX_SCREENSHOT_B64 = 700_000;
 export const MAX_EVAL_BYTES = 64 * 1024;
 
 export interface ToolDeps {
   cdp: CdpManager;
-  agentTabs: AgentTabs;
-  session: VixiSession;
+  workspace: Workspace;
   allowEvaluate: () => Promise<boolean>;
   browserName: string;
 }
@@ -30,25 +29,13 @@ export const tabInfo = (t: chrome.tabs.Tab | null, fallbackId: number) => ({
   window: t ? String(t.windowId) : undefined,
 });
 
-export async function pageTab(args: ToolArgs): Promise<chrome.tabs.Tab & { id: number }> {
-  const t = await getTab(args.tab);
-  assertScriptable(t);
-  return t as chrome.tabs.Tab & { id: number };
-}
-
-/** Try the debugger path; on CdpUnavailable use the fallback. */
+/** Tries the CDP path; falls back cleanly to `chrome.scripting` on CdpUnavailable. */
 export async function withCdp<T>(
   cdp: CdpManager,
   tabId: number,
   viaCdp: () => Promise<T>,
   fallback: () => Promise<T>,
 ): Promise<T> {
-  // The user cancelled Chrome's debugging bar on this tab: stop, rather than carrying on through script injection.
-  if (cdp.userCancelled(tabId))
-    throw new ToolError(
-      "user_stopped",
-      "The user stopped Vixi on this tab (Chrome's debugging bar). Stop working here and tell them.",
-    );
   if (!cdp.usable(tabId)) return fallback();
   try {
     return await viaCdp();
@@ -56,11 +43,7 @@ export async function withCdp<T>(
     if (e instanceof CdpUnavailable) return fallback();
     if (e instanceof CdpDialogOpen) throw e;
     const msg = (e as Error)?.message ?? "";
-    if (/showing error page|chrome-error:\/\//i.test(msg))
-      throw new ToolError(
-        "page_load_failed",
-        "The page didn't load (the address may be mistyped or the site is unreachable). Check the address and try again.",
-      );
+    if (PAGE_LOAD_FAILED_RE.test(msg)) throw pageLoadFailed();
     if (/Cannot access|Cannot attach|chrome-extension:\/\//i.test(msg))
       throw new ToolError("restricted_url", msg);
     if (/No tab with given id/i.test(msg)) throw new ToolError("no_tab", msg);
@@ -71,7 +54,7 @@ export async function withCdp<T>(
 const INPUT_SETTLE_MS = 600;
 const KEEP_BUSY_MS = 2000;
 
-/** Tell the page agent "the next ms of input is Vixi's, not the user's" and make the pill click-through meanwhile. */
+/** Marks upcoming trusted input as Vixi's (not the user's) and makes the overlay pill click-through meanwhile. */
 export async function trusted<T>(
   d: ToolDeps,
   tabId: number,
@@ -80,8 +63,7 @@ export async function trusted<T>(
 ): Promise<T> {
   const dialogOpen = () => d.cdp.hasLog(tabId) && !!d.cdp.log(tabId).dialog;
   await agentCall(tabId, "busy", { ms }).catch(() => undefined);
-  await d.session.lock(tabId, true);
-  // Input can run past its estimate (thousands of drawing points on a busy page): keep the page agent told.
+  await d.workspace.lock(tabId, true);
   const started = Date.now();
   const keep = setInterval(() => {
     if (Date.now() - started > ms - KEEP_BUSY_MS && !dialogOpen())
@@ -91,12 +73,9 @@ export async function trusted<T>(
     return await fn();
   } finally {
     clearInterval(keep);
-    // The agent's own input is over: from here on trusted events in the page are the user's. (A page dialog blocks the
-    // renderer: scripting or messaging it would hang.)
     if (!dialogOpen()) {
-      // Chrome may acknowledge input before a busy page has run its handlers: the agent's own events can land late.
       await agentCall(tabId, "busy", { ms: INPUT_SETTLE_MS }).catch(() => undefined);
-      await d.session.lock(tabId, false);
+      await d.workspace.lock(tabId, false);
     }
   }
 }
@@ -111,7 +90,7 @@ export async function cdpClick(
   double: boolean,
   clicks = 0,
   modifiers = 0,
-) {
+): Promise<void> {
   const b = button === "right" ? "right" : button === "middle" ? "middle" : "left";
   const buttons = b === "left" ? 1 : b === "right" ? 2 : 4;
   await cdp.send(tabId, "Input.dispatchMouseEvent", {
@@ -145,7 +124,6 @@ export async function cdpClick(
   }
 }
 
-/** One wheel gesture at a viewport point: dispatches `Input.dispatchMouseEvent` mouseWheel (what a trackpad / wheel sends). */
 export async function cdpWheel(
   cdp: CdpManager,
   tabId: number,
@@ -153,7 +131,7 @@ export async function cdpWheel(
   y: number,
   dx: number,
   dy: number,
-) {
+): Promise<void> {
   await cdp.send(tabId, "Input.dispatchMouseEvent", {
     type: "mouseWheel",
     x,
@@ -163,35 +141,26 @@ export async function cdpWheel(
   });
 }
 
-/** `key` may hold several keys separated by spaces ("Meta+a Backspace"); `repeat` runs the whole sequence n times (max 100). */
 export function keySequence(key: string): string[] {
   const k = String(key ?? "");
   return k.trim() && /\s/.test(k.trim()) ? k.trim().split(/\s+/) : [k];
 }
 
-/**
- * How to run a page script: `await` at the top level works (Chrome's REPL mode). A body with a top-level `return` is a
- * syntax error as a script, which stops it before any of it runs; the caller then runs it again with `asBody`, inside an
- * async function (V8 is the parser: no guessing at braces, strings or regexes here).
- */
 export function scriptPlan(src: string, asBody = false): { expression: string; repl: boolean } {
   if (asBody) return { expression: `(async()=>{${src}\n})()`, repl: false };
   return { expression: src, repl: /\bawait\b/.test(src) };
 }
 
-/** The script failed to compile only because of a top-level `return`. */
 export const isIllegalReturn = (description: string | undefined) =>
   /^SyntaxError: Illegal return statement/.test(description ?? "");
 
-export async function cdpPress(cdp: CdpManager, tabId: number, spec: string) {
+export async function cdpPress(cdp: CdpManager, tabId: number, spec: string): Promise<void> {
   const k = parseKey(spec);
   await cdp.send(tabId, "Input.dispatchKeyEvent", k.down);
   await cdp.send(tabId, "Input.dispatchKeyEvent", k.up);
 }
 
-export async function cdpType(cdp: CdpManager, tabId: number, text: string) {
-  // Short text: real key events per character (keydown/keypress/input/keyup, like a person typing).
-  // Long text: one insertText (fast; fires beforeinput/input).
+export async function cdpType(cdp: CdpManager, tabId: number, text: string): Promise<void> {
   if (text.length > 64) {
     await cdp.send(tabId, "Input.insertText", { text });
     return;
@@ -229,7 +198,6 @@ export function capJson(value: unknown): { value: unknown; truncated?: boolean }
   return { value: json.slice(0, MAX_EVAL_BYTES), truncated: true };
 }
 
-/** A click / type target hidden under another element (agent.js resolve → `covered`); `force: true` acts anyway. */
 export function assertNotCovered(covered: unknown, force: unknown): void {
   if (typeof covered === "string" && covered && force !== true) {
     throw new ToolError(
@@ -239,7 +207,6 @@ export function assertNotCovered(covered: unknown, force: unknown): void {
   }
 }
 
-/** Rejects when `signal` aborts (the user pressed Stop / Take over, the call timed out, or it was cancelled). */
 export function aborted(signal: AbortSignal): Promise<never> {
   return new Promise((_, reject) => {
     if (signal.aborted) reject(signal.reason);
@@ -249,28 +216,27 @@ export function aborted(signal: AbortSignal): Promise<never> {
 
 export type { ToolArgs, ToolContext };
 
-// ------------------------------------------------------------------ the shared shape of a tab tool call
+// ------------------------------------------------------------------ shared wrapper for tab-scoped tools
 
 export interface Scope {
   t: chrome.tabs.Tab & { id: number };
-  /** Aborts when the call times out, is cancelled, or the user presses Stop / Take over on this tab. */
   signal: AbortSignal;
   ctx: ToolContext;
   d: ToolDeps;
 }
 
 export interface TabToolOpts {
-  /** The tab may be a restricted page (activate, close): no page scripting happens. */
+  /** Tab may be a restricted URL (e.g. close): skips scriptability check. */
   restricted?: boolean;
-  /** Do not adopt the tab into Vixi's session (tab bookkeeping that is not "using" the tab). */
-  noAdopt?: boolean;
-  /** Skip the post-call user-activity check (calls that navigate away or close the tab). */
+  /** Skip activating the overlay/session (bookkeeping actions like close). */
+  noAttach?: boolean;
+  /** Skip the post-call user-activity check (navigation / close / logs). */
   noActivity?: boolean;
-  /** The tool works while a page dialog (alert / confirm / prompt / beforeunload) is open. */
+  /** Tool may run while a JS dialog (alert / confirm / prompt) is open. */
   dialogOk?: boolean;
-  /** browser.close only: a tab Vixi itself opened may be closed even when it ended up on a blocked address. */
+  /** browser.close: a Vixi-owned tab may still be closed even if it navigated onto a blocked URL. */
   closeOwn?: boolean;
-  /** The cursor shows no status label for this call. */
+  /** Suppress cursor status labels for this call. */
   quiet?: boolean;
 }
 
@@ -281,9 +247,9 @@ export const dialogError = (dlg: { type: string; message: string }) =>
   );
 
 /**
- * Wraps a tool that targets one tab: resolves the tab, ADOPTS it into Vixi's session (group + in-page indicator, never
- * brought to the front), aborts the call when the user presses Stop / Take over, and adds to the result
- * what the user did in the tab meanwhile and any page dialog that is open.
+ * Resolves the target tab, enforces URL policy and user control (Stop / Take over), attaches the
+ * Workspace session + indicator (never stealing focus), links abort signals, and annotates results
+ * with any open dialog or user activity.
  */
 export function tabTool(
   d: ToolDeps,
@@ -292,36 +258,37 @@ export function tabTool(
   fn: (args: ToolArgs, s: Scope) => Promise<unknown>,
 ): (args: ToolArgs, ctx: ToolContext) => Promise<unknown> {
   return async (args, ctx) => {
-    const t = (o.restricted ? await getTab(args.tab) : await pageTab(args)) as chrome.tabs.Tab & {
-      id: number;
-    };
-    // The paired server's origin and metadata addresses (policy.ts): no tool at all, restricted-page tools included.
-    if (!(o.closeOwn && (await d.agentTabs.ids()).has(t.id))) assertAllowedTab(t);
+    const raw = await d.workspace.resolveTab(args.tab);
+    if (!o.restricted) assertScriptable(raw);
+    const t = raw as chrome.tabs.Tab & { id: number };
+    if (!(o.closeOwn && (await d.workspace.ownedIds()).has(t.id))) assertAllowedTab(t);
     if (!o.dialogOk && d.cdp.hasLog(t.id) && d.cdp.log(t.id).dialog)
       throw dialogError(d.cdp.log(t.id).dialog!);
-    if (!o.closeOwn) await d.agentTabs.setCurrent(t.id);
-    if (o.noAdopt) await d.session.assertNotUsers(t.id);
-    else await d.session.enter(t.id);
-    const link = d.session.link(t.id, ctx.signal);
+    if (!o.closeOwn) await d.workspace.setCurrent(t.id);
+    if (o.noAttach) await d.workspace.assertAllowed(t.id);
+    else await d.workspace.enter(t.id);
+
+    const link = d.workspace.link(t.id, ctx.signal, {
+      abortOnClose: !o.closeOwn && name !== "browser.handoff",
+    });
     if (link.signal.aborted) {
       link.done();
       throw link.signal.reason;
     }
-    // A step that only looks at the page still shows what Vixi is doing (`quiet`: the handoff, which is not a step).
+
     const lookKey = LOOK_LABEL[name];
-    // browser.draw: the cursor follows the pen, and a "still working" label would pull it back to the corner mid-stroke.
     const quiet =
       o.quiet ||
       (name === "browser.dom" && args.mode === "box") ||
       name === "browser.draw" ||
-      o.noAdopt;
+      o.noAttach;
     const endLook = quiet ? undefined : lookKey ? look(d, t.id, lookKey) : stillWorking(d, t.id);
+
     try {
       const res = await Promise.race([
         fn(args, { t, signal: link.signal, ctx, d }),
         aborted(link.signal),
       ]);
-      // Checked again at the end: a tab that moved onto a blocked address while the call ran gives nothing back.
       if (!o.closeOwn) {
         const now = await chrome.tabs.get(t.id).catch(() => null);
         if (now) assertAllowedTab(now);
@@ -333,7 +300,7 @@ export function tabTool(
     } finally {
       endLook?.();
       link.done();
-      d.session.leave(t.id);
+      d.workspace.leave(t.id);
     }
   };
 }
@@ -350,7 +317,7 @@ export async function decorate(d: ToolDeps, tabId: number, res: unknown): Promis
       default_prompt: dlg.defaultPrompt,
       next: "call chrome_dialog with action accept or dismiss",
     };
-    return out; // the page is blocked: do not script it
+    return out;
   }
   if (out.tab_closed) return out;
   try {
@@ -378,105 +345,9 @@ export async function decorate(d: ToolDeps, tabId: number, res: unknown): Promis
   return out;
 }
 
-/** Collects tabs opened while a call runs (target=_blank links, window.open, OAuth popups) and adopts them. */
-export function watchNewTabs(
-  d: ToolDeps,
-  openerId: number,
-): {
-  /** Rejects without adopting anything once `signal` aborts (the user pressed Stop). */
-  collect: (
-    settleMs?: number,
-    signal?: AbortSignal,
-  ) => Promise<Array<{ tab: string; url: string; title: string }>>;
-  stop: () => void;
-  /** Await before acting: once a popup is selected, the user's own selected tab can no longer be looked up. */
-  ready: Promise<void>;
-} {
-  const seen: chrome.tabs.Tab[] = [];
-  // Chrome selects a tab a link opens. The user's view stays: whatever tab was selected in that window before is selected again.
-  const shown = new Map<number, number>();
-  let openerWindow: number | undefined;
-  const ready = chrome.tabs
-    .get(openerId)
-    .then(async (o) => {
-      openerWindow = o.windowId;
-      const [sel] = await chrome.tabs.query({ active: true, windowId: o.windowId });
-      if (sel?.id != null) shown.set(o.windowId, sel.id);
-    })
-    .catch(() => undefined);
-  // A click in a BACKGROUND tab: Chrome names the window's selected tab (the user's) as the new tab's opener, not Vixi's.
-  // Such a tab is ours only when Vixi's tab really opened a window (CDP Page.windowOpen), one for one; otherwise it is a
-  // tab the user opened from their own tab at the same moment, and it is left alone.
-  let opens = 0;
-  const stopListening = d.cdp.listen((tabId, method) => {
-    if (tabId !== openerId || method !== "Page.windowOpen") return;
-    opens++;
-    drain(); // a tab that arrived first gives the user's selection back now, not when the call ends
-  });
-  const pending: chrome.tabs.Tab[] = [];
-  const created = new Set<number>();
-  // The user selecting another tab meanwhile moves what "their view" is: never snap them back to the one before.
-  const onActivated = (a: chrome.tabs.OnActivatedInfo) => {
-    if (!created.has(a.tabId)) shown.set(a.windowId, a.tabId);
-  };
-  const adopt = (t: chrome.tabs.Tab) => {
-    seen.push(t);
-    // After `ready`: a tab can open before the opener's window and its selected tab are known.
-    void ready.then(() => {
-      const prev = shown.get(t.windowId);
-      if (t.active && prev != null && prev !== t.id)
-        void chrome.tabs.update(prev, { active: true }).catch(() => undefined);
-    });
-  };
-  const viaUserTab = (t: chrome.tabs.Tab) =>
-    t.openerTabId != null && t.windowId === openerWindow && shown.get(t.windowId) === t.openerTabId;
-  // Every adopted tab used up one window open, including those Chrome credits to Vixi's tab directly.
-  const credit = () => opens > seen.length;
-  const on = (t: chrome.tabs.Tab) => {
-    if (t.id == null) return;
-    created.add(t.id);
-    if (t.openerTabId === openerId) return adopt(t);
-    if (viaUserTab(t) && credit()) return adopt(t);
-    pending.push(t); // the windowOpen event (or the opener's window) may be known only a moment later: see drain()
-  };
-  const drain = () => {
-    for (const t of pending.splice(0)) on(t);
-  };
-  chrome.tabs.onCreated.addListener(on);
-  chrome.tabs.onActivated?.addListener(onActivated);
-  const stop = () => {
-    chrome.tabs.onCreated.removeListener(on);
-    chrome.tabs.onActivated?.removeListener(onActivated);
-    stopListening();
-  };
-  return {
-    ready,
-    stop,
-    async collect(settleMs = 700, signal) {
-      try {
-        await sleep(settleMs, signal);
-        await ready;
-      } finally {
-        stop();
-      }
-      drain();
-      const out: Array<{ tab: string; url: string; title: string }> = [];
-      for (const s of seen) {
-        const t = await chrome.tabs.get(s.id!).catch(() => null);
-        if (!t || t.id == null) continue;
-        if (isBlockedUrl(t.url) || isBlockedUrl(t.pendingUrl)) continue; // the user's own Vixi page: not adopted, not reported
-        await d.agentTabs.add(t.id);
-        await d.session.enter(t.id, { opened: true }).catch(() => undefined);
-        out.push({ tab: String(t.id), url: redactUrl(tabUrl(t)), title: t.title ?? "" });
-      }
-      return out;
-    },
-  };
-}
-
 /**
- * A navigation (a redirect, or history) ended on the paired server's origin or a metadata address: leave it (close a tab
- * Vixi just opened, otherwise go to about:blank) and fail the call. Every later tool call on such a tab is refused anyway.
+ * Handles a navigation that landed on the paired server's origin or a metadata address:
+ * closes a tab Vixi just opened (or navigates an existing tab to about:blank) and throws `blocked_url`.
  */
 export async function leaveBlocked(
   d: ToolDeps,
@@ -488,8 +359,7 @@ export async function leaveBlocked(
   if (!reason) return;
   if (opened) {
     await chrome.tabs.remove(tabId).catch(() => undefined);
-    await d.agentTabs.remove(tabId);
-    await d.session.onTabRemoved(tabId);
+    await d.workspace.onTabRemoved(tabId);
     d.cdp.forget(tabId);
   } else {
     await chrome.tabs.update(tabId, { url: "about:blank" }).catch(() => undefined);

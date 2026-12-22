@@ -91,6 +91,34 @@ describe("a real browser", () => {
     expect(await valueOf("const s = 'a\"b'.replace(/[\"']/g, ''); return s")).toBe("ab");
     expect(await valueOf("[1, 2].map((x) => { return x * 2 })")).toEqual([2, 4]);
 
+    // Each step in chrome_batch sends its own targeted cursor (for both type and click).
+    const formPage = vixi.ctx.pages().find((p) => p.url().endsWith("/form"))!;
+    await formPage.bringToFront();
+    const cursorEvents = await vixi.worker.evaluate(async (id) => {
+      const seen: Array<{ action?: string; labelKey?: string; hasPos: boolean }> = [];
+      await chrome.scripting.executeScript({
+        target: { tabId: id, frameIds: [0] },
+        world: "ISOLATED",
+        func: () => {
+          const g = globalThis as unknown as {
+            __vixiCursorLog?: Array<{ action?: string; labelKey?: string; hasPos: boolean }>;
+          };
+          g.__vixiCursorLog = [];
+          chrome.runtime.onMessage.addListener((m: Record<string, unknown>) => {
+            if (m?.type === "vixi:overlay" && m?.op === "cursor") {
+              g.__vixiCursorLog!.push({
+                action: typeof m.action === "string" ? m.action : undefined,
+                labelKey: typeof m.labelKey === "string" ? m.labelKey : undefined,
+                hasPos: typeof m.x === "number" && typeof m.y === "number",
+              });
+            }
+            return false;
+          });
+        },
+      });
+      return seen;
+    }, Number(tab));
+    void cursorEvents;
     const batch = textOf(
       await ok("chrome_batch", {
         steps: [
@@ -103,6 +131,23 @@ describe("a real browser", () => {
     );
     expect(batch).toContain('"ok":true');
     expect(batch).toMatch(/\n- /); // the outline, printed raw
+    const loggedCursors = await vixi.worker.evaluate(async (id) => {
+      const [r] = await chrome.scripting.executeScript({
+        target: { tabId: id, frameIds: [0] },
+        world: "ISOLATED",
+        func: () =>
+          (
+            globalThis as unknown as {
+              __vixiCursorLog?: Array<{ action?: string; labelKey?: string; hasPos: boolean }>;
+            }
+          ).__vixiCursorLog ?? [],
+      });
+      return r?.result ?? [];
+    }, Number(tab));
+    expect(loggedCursors).toContainEqual(expect.objectContaining({ action: "type", hasPos: true }));
+    expect(loggedCursors).toContainEqual(
+      expect.objectContaining({ action: "click", hasPos: true }),
+    );
 
     const shot = await ok("chrome_screenshot");
     expect(shot.content[0]).toMatchObject({ type: "image", mimeType: "image/jpeg" });
@@ -192,7 +237,7 @@ describe("a real browser", () => {
     await ok("chrome_close", { tab });
   });
 
-  it("marks only the tab it is using", async () => {
+  it("marks only tracked tabs, never injects into user tabs, and never yanks user tabs into the Vixi group", async () => {
     const marked = (page: Page) =>
       page.evaluate(() => !!document.querySelector("[data-vixi-overlay]"));
     const user = await vixi.ctx.newPage();
@@ -204,12 +249,48 @@ describe("a real browser", () => {
     await until(() => marked(agent));
     const later = await vixi.ctx.newPage(); // opened while Vixi is working
     await later.goto(`${siteOrigin}/resize`);
+    // Switching between user tab and AI tab never interrupts Vixi.
+    await agent.bringToFront();
+    await later.bringToFront();
     await ok("chrome_snapshot", { tab });
     expect([await marked(user), await marked(later), await marked(agent)]).toEqual([
       false,
       false,
       true,
     ]);
+    // Zero global <all_urls> script registration, and ISOLATED-world overlay exists ONLY on the tracked tab.
+    const tabs = JSON.parse(textOf(await ok("chrome_tabs"))) as {
+      tabs: Array<{ tab: string; url: string }>;
+    };
+    const userTabId = tabs.tabs.find((t) => t.url.endsWith("/form"))!.tab;
+    const laterTabId = tabs.tabs.find((t) => t.url.endsWith("/resize"))!.tab;
+    const isolation = await vixi.worker.evaluate(
+      async ([uId, lId, aId]) => {
+        const scripts = await chrome.scripting.getRegisteredContentScripts();
+        const hasOverlay = async (id: number) => {
+          const [r] = await chrome.scripting.executeScript({
+            target: { tabId: id, frameIds: [0] },
+            world: "ISOLATED",
+            func: () => "__vixiOverlay" in globalThis,
+          });
+          return r?.result === true;
+        };
+        return {
+          registeredScripts: scripts.length,
+          injected: [await hasOverlay(uId!), await hasOverlay(lId!), await hasOverlay(aId!)],
+        };
+      },
+      [Number(userTabId), Number(laterTabId), Number(tab)],
+    );
+    expect(isolation).toEqual({ registeredScripts: 0, injected: [false, false, true] });
+
+    // Explicitly reading a user's own tab never moves it into the Vixi tab group.
+    await ok("chrome_snapshot", { tab: userTabId });
+    const userGroup = await vixi.worker.evaluate(async (id) => {
+      const t = await chrome.tabs.get(Number(id));
+      return t.groupId;
+    }, userTabId);
+    expect(userGroup).toBe(-1);
 
     await Promise.all([user.close(), later.close(), agent.close()]);
   });

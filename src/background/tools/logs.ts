@@ -167,12 +167,15 @@ export class TabLog {
   }
 
   /** Feed one CDP event. Unknown methods are ignored. */
-  onEvent(method: string, p: Record<string, any>): void {
+  onEvent(method: string, p: Record<string, unknown>): void {
+    const recOf = (v: unknown): Record<string, unknown> =>
+      v && typeof v === "object" ? (v as Record<string, unknown>) : {};
     switch (method) {
       case "Runtime.consoleAPICalled": {
         const level = CONSOLE_LEVEL[String(p.type)] ?? "log";
         const text = (p.args as RemoteObject[] | undefined)?.map(renderRemote).join(" ") ?? "";
-        const f = p.stackTrace?.callFrames?.[0] as StackFrame | undefined;
+        const st = recOf(p.stackTrace) as { callFrames?: StackFrame[] };
+        const f = st.callFrames?.[0];
         this.addConsole({
           level,
           text,
@@ -185,22 +188,23 @@ export class TabLog {
         break;
       }
       case "Runtime.exceptionThrown": {
-        const d = p.exceptionDetails ?? {};
-        const text = d.exception?.description ?? d.text ?? "Uncaught exception";
+        const d = recOf(p.exceptionDetails);
+        const exc = recOf(d.exception);
+        const text = exc.description ?? d.text ?? "Uncaught exception";
         this.addConsole({
           level: "exception",
           text: String(text),
           url: d.url ? redactUrl(String(d.url)) : undefined,
-          line: d.lineNumber != null ? d.lineNumber + 1 : undefined,
-          column: d.columnNumber != null ? d.columnNumber + 1 : undefined,
-          stack: stackText(d.stackTrace),
+          line: typeof d.lineNumber === "number" ? d.lineNumber + 1 : undefined,
+          column: typeof d.columnNumber === "number" ? d.columnNumber + 1 : undefined,
+          stack: stackText(d.stackTrace as { callFrames?: StackFrame[] } | undefined),
           source: "javascript",
           at: typeof p.timestamp === "number" ? Math.round(p.timestamp) : undefined,
         });
         break;
       }
       case "Log.entryAdded": {
-        const e = p.entry ?? {};
+        const e = recOf(p.entry);
         const level = CONSOLE_LEVEL[String(e.level)] ?? "log";
         const text = String(e.text ?? "");
         const violation =
@@ -209,21 +213,21 @@ export class TabLog {
           level: violation ? "violation" : level,
           text,
           url: e.url ? redactUrl(String(e.url)) : undefined,
-          line: e.lineNumber != null ? e.lineNumber + 1 : undefined,
+          line: typeof e.lineNumber === "number" ? e.lineNumber + 1 : undefined,
           source: String(e.source ?? "browser"),
-          stack: stackText(e.stackTrace),
+          stack: stackText(e.stackTrace as { callFrames?: StackFrame[] } | undefined),
         });
         break;
       }
       case "Network.requestWillBeSent": {
         const id = String(p.requestId);
-        const r = p.request ?? {};
+        const r = recOf(p.request);
         const prev = this.requests.get(id);
-        if (prev && p.redirectResponse) {
-          prev.status = p.redirectResponse.status;
-          prev.statusText = p.redirectResponse.statusText;
+        const redir = p.redirectResponse ? recOf(p.redirectResponse) : null;
+        if (prev && redir) {
+          prev.status = typeof redir.status === "number" ? redir.status : undefined;
+          prev.statusText = typeof redir.statusText === "string" ? redir.statusText : undefined;
           prev.finished = true;
-          // The redirect target is a new record under a derived id; the original keeps its own status.
           const rid = `${id}~r${++this.reqSeq}`;
           this.requests.delete(id);
           this.requests.set(rid, prev);
@@ -231,6 +235,7 @@ export class TabLog {
           prev.id = rid;
         }
         if (isBlockedUrl(String(r.url ?? ""))) break; // requests to the paired server are never recorded
+        const init = recOf(p.initiator);
         const rec: RequestRecord = {
           id,
           seq: ++this.reqSeq,
@@ -238,10 +243,14 @@ export class TabLog {
           method: String(r.method ?? "GET"),
           url: redactUrl(String(r.url ?? "")),
           type: String(p.type ?? "Other"),
-          requestHeaders: redactHeaders(r.headers),
+          requestHeaders: redactHeaders(r.headers as Record<string, unknown> | undefined),
           postData: typeof r.postData === "string" ? this.safeBody(r.postData) : undefined,
-          initiator: p.initiator?.url ? redactUrl(String(p.initiator.url)) : p.initiator?.type,
-          redirectedFrom: prev && p.redirectResponse ? prev.url : undefined,
+          initiator: init.url
+            ? redactUrl(String(init.url))
+            : typeof init.type === "string"
+              ? init.type
+              : undefined,
+          redirectedFrom: prev && redir ? prev.url : undefined,
           finished: false,
           startedMs: typeof p.timestamp === "number" ? p.timestamp * 1000 : this.now(),
         };
@@ -255,11 +264,11 @@ export class TabLog {
       case "Network.responseReceived": {
         const rec = this.requests.get(String(p.requestId));
         if (!rec) break;
-        const r = p.response ?? {};
-        rec.status = r.status;
-        rec.statusText = r.statusText;
-        rec.mime = r.mimeType;
-        rec.responseHeaders = redactHeaders(r.headers);
+        const r = recOf(p.response);
+        rec.status = typeof r.status === "number" ? r.status : undefined;
+        rec.statusText = typeof r.statusText === "string" ? r.statusText : undefined;
+        rec.mime = typeof r.mimeType === "string" ? r.mimeType : undefined;
+        rec.responseHeaders = redactHeaders(r.headers as Record<string, unknown> | undefined);
         rec.fromCache = !!(r.fromDiskCache || r.fromPrefetchCache || r.fromServiceWorker);
         if (p.type) rec.type = String(p.type);
         break;
@@ -282,7 +291,7 @@ export class TabLog {
         if (!rec) break;
         rec.finished = true;
         rec.failed = p.canceled
-          ? `canceled (${p.errorText ?? ""})`.trim()
+          ? `canceled (${String(p.errorText ?? "")})`.trim()
           : String(p.errorText ?? "failed");
         if (p.blockedReason) rec.blocked = String(p.blockedReason);
         if (typeof p.timestamp === "number")
@@ -293,7 +302,7 @@ export class TabLog {
         this.dialog = {
           type: String(p.type),
           message: String(p.message ?? ""),
-          defaultPrompt: p.defaultPrompt,
+          defaultPrompt: typeof p.defaultPrompt === "string" ? p.defaultPrompt : undefined,
           url: p.url ? redactUrl(String(p.url)) : undefined,
           hasBrowserHandler: !!p.hasBrowserHandler,
           at: this.now(),
@@ -305,7 +314,7 @@ export class TabLog {
         break;
       case "Page.frameNavigated":
         // A new top-level document: the request list starts over (the console keeps its history across reloads).
-        if (!p.frame?.parentId) this.onNavigated();
+        if (!recOf(p.frame).parentId) this.onNavigated();
         break;
       default:
     }

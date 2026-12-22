@@ -199,8 +199,7 @@ export async function aim(
   o: AimOpts = {},
 ): Promise<Resolved | null> {
   try {
-    const rec = d.session.get(tabId);
-    if (!rec || rec.state !== "active") return null;
+    if (d.workspace.stateOf(tabId) !== "active") return null;
     const spec = (o.spec ?? args) as Record<string, unknown>;
     const at =
       spec && typeof spec === "object"
@@ -224,12 +223,12 @@ export async function aim(
       };
     }
     const l = cursorLabel(kind, args, at?.target);
-    const ms = await d.session.cursor(tabId, {
+    const ms = await d.workspace.cursor(tabId, {
       action: mouseAction(kind, args),
       labelKey: l.labelKey,
       ...(l.labelArg ? { labelArg: l.labelArg } : {}),
       ...(l.dir ? { dir: l.dir } : {}),
-      ...(at && ACTION[kind] !== "type" && ACTION[kind] !== "scroll" ? { x: at.x, y: at.y } : {}),
+      ...(at ? { x: at.x, y: at.y } : {}),
       ...(to ? { to: { x: to.x, y: to.y } } : {}),
     });
     // The glide is for a user watching; nobody sees it in a background tab, so the action does not wait for it.
@@ -277,9 +276,8 @@ export const STILL_AFTER_MS = 4000;
  */
 export function look(d: ToolDeps, tabId: number, key: CursorKey): () => void {
   const show = () => {
-    const rec = d.session.get(tabId);
-    if (!rec || rec.state !== "active") return;
-    void d.session.cursor(tabId, { action: "move", labelKey: key }).catch(() => undefined);
+    if (d.workspace.stateOf(tabId) !== "active") return;
+    void d.workspace.cursor(tabId, { action: "move", labelKey: key }).catch(() => undefined);
   };
   try {
     show();
@@ -301,9 +299,8 @@ export function stillWorking(d: ToolDeps, tabId: number): () => void {
   let every: ReturnType<typeof setInterval> | null = null;
   const show = () => {
     try {
-      const rec = d.session.get(tabId);
-      if (rec && rec.state === "active")
-        void d.session
+      if (d.workspace.stateOf(tabId) === "active")
+        void d.workspace
           .cursor(tabId, { action: "move", labelKey: "stillWorking" })
           .catch(() => undefined);
     } catch {

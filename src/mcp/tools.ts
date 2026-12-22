@@ -47,9 +47,21 @@ export function resolveTarget(input: {
   };
   if (input.deviceId !== undefined) {
     const want = input.deviceId.toLowerCase();
-    const d =
-      input.devices.find((x) => x.deviceId === input.deviceId) ??
-      input.devices.find((x) => x.label.toLowerCase() === want);
+    const byId = input.devices.find((x) => x.deviceId === input.deviceId);
+    let d = byId;
+    if (!d) {
+      const byLabel = input.devices.filter((x) => x.label.toLowerCase() === want);
+      if (byLabel.length === 1) d = byLabel[0];
+      else if (byLabel.length > 1) {
+        const liveMatches = byLabel.filter((x) => x.online);
+        if (liveMatches.length === 1) d = liveMatches[0];
+        else if (liveMatches.length > 1) {
+          return {
+            error: `Several online browsers are named "${input.deviceId}" (${liveMatches.map((x) => x.deviceId).join(", ")}). Pass the deviceId.`,
+          };
+        } else d = byLabel[0];
+      }
+    }
     if (!d)
       return { error: `No paired browser matches "${input.deviceId}". chrome_status lists them.` };
     if (!d.online)
@@ -69,8 +81,13 @@ export function resolveTarget(input: {
     online.find((d) => d.deviceId === input.defaultDeviceId) ??
     (online.length === 1 ? online[0] : undefined);
   if (input.tab !== undefined && !isTabId(input.tab) && !(chosen && findTab(chosen, input.tab))) {
-    const elsewhere = online.find((d) => findTab(d, input.tab!));
-    if (elsewhere) return withTab(elsewhere);
+    const elsewhere = online.filter((d) => findTab(d, input.tab!));
+    if (elsewhere.length === 1) return withTab(elsewhere[0]!);
+    if (elsewhere.length > 1) {
+      return {
+        error: `Tab "${String(input.tab)}" matches tabs in several browsers (${elsewhere.map((d) => `${d.label} = ${d.deviceId}`).join(", ")}). Pass deviceId.`,
+      };
+    }
   }
   if (!chosen)
     return {
@@ -247,8 +264,71 @@ export interface ToolEnv {
   distPath: string;
 }
 
+const MAX_SESSIONS = 64;
+
+interface SessionTabState {
+  current?: number;
+  owned: number[];
+  /** True once this session has opened or targeted at least one tab on this device. */
+  hadTabs?: boolean;
+}
+
 export function chromeTools(env: ToolEnv): ToolDef[] {
   const { bridge, store, codes, distPath } = env;
+  /** Per-MCP-session tab affinity (sessionId -> deviceId -> { current, owned }), so concurrent agents stay isolated. */
+  const sessions = new Map<string, Map<string, SessionTabState>>();
+
+  const sessionState = (sessionId: string, deviceId: string): SessionTabState => {
+    let byDevice = sessions.get(sessionId);
+    if (!byDevice) {
+      byDevice = new Map();
+      sessions.set(sessionId, byDevice);
+      while (sessions.size > MAX_SESSIONS) {
+        const oldest = sessions.keys().next().value;
+        if (oldest !== undefined) sessions.delete(oldest);
+      }
+    } else {
+      // Refresh LRU position.
+      sessions.delete(sessionId);
+      sessions.set(sessionId, byDevice);
+    }
+    let st = byDevice.get(deviceId);
+    if (!st) {
+      st = { owned: [] };
+      byDevice.set(deviceId, st);
+    }
+    return st;
+  };
+
+  const rememberTab = (st: SessionTabState, tabId: number, makeCurrent: boolean, own: boolean) => {
+    st.hadTabs = true;
+    if (own) {
+      st.owned = st.owned.filter((id) => id !== tabId);
+      st.owned.push(tabId);
+    }
+    if (makeCurrent) st.current = tabId;
+  };
+
+  const anotherSessionOwnsTabs = (sessionId: string, deviceId: string): boolean => {
+    for (const [sid, byDevice] of sessions) {
+      if (sid === sessionId) continue;
+      const other = byDevice.get(deviceId);
+      if (other && (other.current != null || other.owned.length > 0)) return true;
+    }
+    return false;
+  };
+
+  const forgetTab = (st: SessionTabState, tabId: number) => {
+    st.owned = st.owned.filter((id) => id !== tabId);
+    if (st.current === tabId) st.current = undefined;
+  };
+
+  const outcomeErrorCode = (o: ToolOutcome): string | null => {
+    if (o.ok || !o.result || typeof o.result !== "object") return null;
+    const r = o.result as { error?: { code?: unknown } };
+    return typeof r.error?.code === "string" ? r.error.code : null;
+  };
+
   const bridgeDown = (): CallResult | null =>
     bridge.state.kind === "listening"
       ? null
@@ -261,13 +341,13 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           true,
         );
 
-  /** Routes and runs one browser.* tool. `tabArg` false: the tool does not take a tab (list, open). */
+  /** Routes and runs one browser.* tool with per-session default-tab isolation. */
   const call = async (
     tool: string,
     args: Args,
     signal: AbortSignal | undefined,
     extArgs: Args,
-    opts: { timeoutMs?: number; tabArg?: boolean } = {},
+    opts: { timeoutMs?: number; tabArg?: boolean; sessionId?: string } = {},
   ): Promise<CallResult> => {
     const down = bridgeDown();
     if (down) return down;
@@ -280,23 +360,102 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     });
     if ("error" in target) return text(target.error, true);
     const payload = { ...extArgs };
-    if (opts.tabArg !== false && tab !== undefined && tab !== "") {
+    const st = opts.sessionId ? sessionState(opts.sessionId, target.deviceId) : null;
+    const explicitTab = opts.tabArg !== false && tab !== undefined && tab !== "";
+    if (explicitTab) {
       if (target.tabId !== undefined) payload.tab = target.tabId;
-      else if (isTabId(tab)) payload.tab = tab;
+      else if (isTabId(tab)) payload.tab = Number(tab);
       else
         return text(
           `No single open tab matches "${String(tab)}". Pass its id from chrome_tabs.`,
           true,
         );
     }
+
+    const invoke = (p: Args) =>
+      bridge.invoke(target.deviceId, tool, p, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal);
+
+    const recordNewTabs = (list: unknown) => {
+      if (!st || !Array.isArray(list)) return;
+      for (const nt of list) {
+        const id = (nt as { tab?: unknown } | null)?.tab;
+        if (id != null && isTabId(String(id))) rememberTab(st, Number(id), false, true);
+      }
+    };
+
+    const recordResult = (p: Args, o: ToolOutcome) => {
+      if (!st || !o.ok || !o.result || typeof o.result !== "object" || Array.isArray(o.result))
+        return;
+      const r = o.result as Args;
+      if (tool === "browser.open" && r.tab != null && isTabId(String(r.tab))) {
+        rememberTab(st, Number(r.tab), true, true);
+        return;
+      }
+      if (tool === "browser.close") {
+        if (p.tab != null && isTabId(String(p.tab))) forgetTab(st, Number(p.tab));
+        return;
+      }
+      if (p.tab != null && isTabId(String(p.tab))) {
+        rememberTab(st, Number(p.tab), true, false);
+      }
+      recordNewTabs(r.new_tabs);
+      if (tool === "browser.batch" && Array.isArray(r.results)) {
+        for (const step of r.results) {
+          const sr = (step as { result?: { new_tabs?: unknown } } | null)?.result;
+          if (sr?.new_tabs) recordNewTabs(sr.new_tabs);
+        }
+      }
+    };
+
+    // Pass this session's current tab as an anchor so `browser.open` stays in the same window.
+    if (tool === "browser.open" && st?.current != null && payload.anchor_tab === undefined) {
+      payload.anchor_tab = st.current;
+    }
+
     try {
-      const o = await bridge.invoke(
-        target.deviceId,
-        tool,
-        payload,
-        opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        signal,
-      );
+      let o: ToolOutcome;
+      if (opts.tabArg !== false && !explicitTab && st) {
+        const candidates: number[] = [];
+        if (st.current != null) candidates.push(st.current);
+        for (let i = st.owned.length - 1; i >= 0; i--) {
+          const id = st.owned[i]!;
+          if (!candidates.includes(id)) candidates.push(id);
+        }
+        if (candidates.length) {
+          let chosen: number | undefined;
+          let last: ToolOutcome | undefined;
+          for (const cid of candidates) {
+            chosen = cid;
+            last = await invoke({ ...payload, tab: cid });
+            if (outcomeErrorCode(last) === "no_tab") {
+              forgetTab(st, cid);
+              continue;
+            }
+            break;
+          }
+          o = last!;
+          recordResult({ ...payload, tab: chosen }, o);
+        } else if (st.hadTabs || anotherSessionOwnsTabs(opts.sessionId!, target.deviceId)) {
+          return text(
+            "no_tab: no tab given and this session has no open tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one of the user's tabs",
+            true,
+          );
+        } else {
+          o = await invoke(payload);
+          recordResult(payload, o);
+        }
+      } else {
+        o = await invoke(payload);
+        if (
+          st &&
+          outcomeErrorCode(o) === "no_tab" &&
+          payload.tab != null &&
+          isTabId(String(payload.tab))
+        ) {
+          forgetTab(st, Number(payload.tab));
+        }
+        recordResult(payload, o);
+      }
       return formatOutcome(tool, o);
     } catch (e) {
       if (e instanceof ToolCallError) return text(`${e.code}: ${e.message}`, true);
@@ -381,9 +540,20 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       annotations: { ...LOCAL, idempotentHint: true },
       run: async (args) => {
         const want = String(args.deviceId ?? "");
-        const d =
-          bridge.devices().find((x) => x.deviceId === want) ??
-          bridge.devices().find((x) => x.label.toLowerCase() === want.toLowerCase());
+        const devices = bridge.devices();
+        let d = devices.find((x) => x.deviceId === want);
+        if (!d) {
+          const byLabel = devices.filter((x) => x.label.toLowerCase() === want.toLowerCase());
+          const liveMatches = byLabel.filter((x) => x.online);
+          if (byLabel.length === 1) d = byLabel[0];
+          else if (liveMatches.length === 1) d = liveMatches[0];
+          else if (liveMatches.length > 1) {
+            return text(
+              `Several online browsers are named "${want}" (${liveMatches.map((x) => x.deviceId).join(", ")}). Pass the deviceId.`,
+              true,
+            );
+          } else d = byLabel[0];
+        }
         if (!d) return text(`No paired browser matches "${want}".`, true);
         store.setDefault(d.deviceId);
         return text(`Default browser: ${d.label} (${d.deviceId}).`);
@@ -395,19 +565,23 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       description: "Lists the open tabs (id, title, URL, which is active, which you opened).",
       inputSchema: schema(common),
       annotations: READ,
-      run: (args, signal) => call("browser.tabs", args, signal, {}, { tabArg: false }),
+      run: (args, signal, sessionId) =>
+        call("browser.tabs", args, signal, {}, { tabArg: false, sessionId }),
     },
     {
       name: "chrome_open",
       title: "Open a tab",
       description:
-        "Opens a URL in a background tab of the user's window (in the red Vixi tab group), without switching the tab they are looking at, and makes it your current tab. Returns its id as `tab`. foreground:true only when the user asks to see it.",
+        "Opens a URL in a background tab of the Vixi workspace window (in the red Vixi tab group), without switching the tab the user is looking at, and makes it your current tab. Returns its id as `tab`. foreground:true only when the user asks to see it.",
       inputSchema: schema({ ...common, url: { type: "string" }, foreground: { type: "boolean" } }, [
         "url",
       ]),
       annotations: { ...ACT, destructiveHint: false },
-      run: (args, signal) =>
-        call("browser.open", args, signal, pick(args, ["url", "foreground"]), { tabArg: false }),
+      run: (args, signal, sessionId) =>
+        call("browser.open", args, signal, pick(args, ["url", "foreground"]), {
+          tabArg: false,
+          sessionId,
+        }),
     },
     {
       name: "chrome_close",
@@ -415,7 +589,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       description: "Closes a tab. Close the tabs you opened when you are done.",
       inputSchema: schema(withTab, ["tab"]),
       annotations: ACT,
-      run: (args, signal) => call("browser.close", args, signal, {}),
+      run: (args, signal, sessionId) => call("browser.close", args, signal, {}, { sessionId }),
     },
     {
       name: "chrome_navigate",
@@ -427,9 +601,9 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         action: { type: "string", enum: ["back", "forward", "reload"] },
       }),
       annotations: ACT,
-      run: (args, signal) => {
+      run: (args, signal, sessionId) => {
         if (!args.url && !args.action) return Promise.resolve(text("Pass url or action.", true));
-        return call("browser.navigate", args, signal, pick(args, ["url", "action"]));
+        return call("browser.navigate", args, signal, pick(args, ["url", "action"]), { sessionId });
       },
     },
     {
@@ -444,12 +618,13 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         max_chars: { type: "number", description: "Default 20000." },
       }),
       annotations: READ,
-      run: (args, signal) =>
+      run: (args, signal, sessionId) =>
         call(
           "browser.snapshot",
           args,
           signal,
           extArgs("snapshot", pick(args, ["ref", "selector", "max_chars", "interactiveOnly"])),
+          { sessionId },
         ),
     },
     {
@@ -478,7 +653,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["kind"],
       ),
       annotations: READ,
-      run: (args, signal) => {
+      run: (args, signal, sessionId) => {
         const kind = String(args.kind ?? "");
         if (kind === "text")
           return call(
@@ -486,11 +661,14 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             args,
             signal,
             pick(args, ["ref", "selector", "main", "offset", "max_chars"]),
+            { sessionId },
           );
         if (kind === "find") {
           if (typeof args.query !== "string" || !args.query.trim())
             return Promise.resolve(text("find needs query.", true));
-          return call("browser.find", args, signal, extArgs("find", { query: args.query }));
+          return call("browser.find", args, signal, extArgs("find", { query: args.query }), {
+            sessionId,
+          });
         }
         if (kind === "dom")
           return call(
@@ -498,6 +676,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             args,
             signal,
             pick(args, ["ref", "selector", "mode", "offset", "max_chars"]),
+            { sessionId },
           );
         return Promise.resolve(text("kind must be text, find or dom.", true));
       },
@@ -579,7 +758,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         const { paths, ...rest } = args;
         return { ...rest, files: readUploads(Array.isArray(paths) ? paths : [], uploadRoots()) };
       },
-      run: async (args, signal) => {
+      run: async (args, signal, sessionId) => {
         const kind = String(args.kind ?? "");
         const tool = `browser.${kind}`;
         const ext = extArgs(
@@ -612,7 +791,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             return text("upload needs paths: absolute paths of local files.", true);
           ext.files = args.files;
         }
-        return call(tool, args, signal, ext);
+        return call(tool, args, signal, ext, { sessionId });
       },
     },
     {
@@ -649,7 +828,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["steps"],
       ),
       annotations: ACT,
-      run: (args, signal) => {
+      run: (args, signal, sessionId) => {
         const steps = Array.isArray(args.steps) ? (args.steps as Args[]) : [];
         const names = steps.map((st) => String(st?.tool ?? "").replace(/^browser\./, ""));
         const bad = names.filter((n) => !BATCH_STEPS.has(n));
@@ -673,7 +852,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             ...pick(args, ["continueOnError", "snapshot"]),
             ...(args.snapshot === true ? { interactiveOnly: args.interactiveOnly !== false } : {}),
           },
-          { timeoutMs: toolTimeoutMs("chrome_batch", args) },
+          { timeoutMs: toolTimeoutMs("chrome_batch", args), sessionId },
         );
       },
     },
@@ -693,8 +872,11 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         timeout_ms: { type: "number", description: "Default 10000, max 120000." },
       }),
       annotations: { readOnlyHint: true, openWorldHint: false },
-      run: (args, signal) =>
-        call(
+      run: (args, signal, sessionId) => {
+        const hasCond = ["text", "selector", "gone", "url_contains", "network_idle"].some(
+          (k) => args[k] != null && args[k] !== false,
+        );
+        return call(
           "browser.wait",
           args,
           signal,
@@ -707,8 +889,13 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             "ms",
             "timeout_ms",
           ]),
-          { timeoutMs: toolTimeoutMs("chrome_wait", args) },
-        ),
+          {
+            timeoutMs: toolTimeoutMs("chrome_wait", args),
+            tabArg: hasCond || (args.tab !== undefined && args.tab !== ""),
+            sessionId,
+          },
+        );
+      },
     },
     {
       name: "chrome_screenshot",
@@ -721,11 +908,17 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         highRes: { type: "boolean" },
       }),
       annotations: READ,
-      run: (args, signal) =>
-        call("browser.screenshot", args, signal, {
-          ...(args.fullPage === true ? { full_page: true } : {}),
-          ...(args.highRes === true ? { highRes: true } : {}),
-        }),
+      run: (args, signal, sessionId) =>
+        call(
+          "browser.screenshot",
+          args,
+          signal,
+          {
+            ...(args.fullPage === true ? { full_page: true } : {}),
+            ...(args.highRes === true ? { highRes: true } : {}),
+          },
+          { sessionId },
+        ),
     },
     {
       name: "chrome_devtools",
@@ -752,7 +945,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["kind"],
       ),
       annotations: READ,
-      run: (args, signal) => {
+      run: (args, signal, sessionId) => {
         const kind = String(args.kind ?? "");
         if (!["console", "network", "errors"].includes(kind))
           return Promise.resolve(text("kind must be console, network or errors.", true));
@@ -770,6 +963,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             "since",
             "limit",
           ]),
+          { sessionId },
         );
       },
     },
@@ -780,7 +974,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         "Runs a JavaScript expression in the page and returns its JSON value (await allowed). The user can turn this off in the extension's options.",
       inputSchema: schema({ ...withTab, expression: { type: "string" } }, ["expression"]),
       annotations: ACT,
-      run: (args, signal) => call("browser.evaluate", args, signal, pick(args, ["expression"])),
+      run: (args, signal, sessionId) =>
+        call("browser.evaluate", args, signal, pick(args, ["expression"]), { sessionId }),
     },
     {
       name: "chrome_dialog",
@@ -795,7 +990,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["action"],
       ),
       annotations: ACT,
-      run: (args, signal) => call("browser.dialog", args, signal, pick(args, ["action", "text"])),
+      run: (args, signal, sessionId) =>
+        call("browser.dialog", args, signal, pick(args, ["action", "text"]), { sessionId }),
     },
     {
       name: "chrome_mouse",
@@ -813,8 +1009,10 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["action", "x", "y"],
       ),
       annotations: ACT,
-      run: (args, signal) =>
-        call("browser.mouse", args, signal, pick(args, ["action", "x", "y", "button"])),
+      run: (args, signal, sessionId) =>
+        call("browser.mouse", args, signal, pick(args, ["action", "x", "y", "button"]), {
+          sessionId,
+        }),
     },
     {
       name: "chrome_draw",
@@ -829,7 +1027,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         durationMs: { type: "number" },
       }),
       annotations: ACT,
-      run: (args, signal) =>
+      run: (args, signal, sessionId) =>
         call(
           "browser.draw",
           args,
@@ -837,6 +1035,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           pick(args, ["points", "strokes", "smooth", "durationMs"]),
           {
             timeoutMs: toolTimeoutMs("chrome_draw", args),
+            sessionId,
           },
         ),
     },
@@ -854,13 +1053,13 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["message"],
       ),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-      run: (args, signal) =>
+      run: (args, signal, sessionId) =>
         call(
           "browser.handoff",
           args,
           signal,
           { message: args.message, timeoutMs: handoffMs(args) },
-          { timeoutMs: toolTimeoutMs("chrome_handoff", args) },
+          { timeoutMs: toolTimeoutMs("chrome_handoff", args), sessionId },
         ),
     },
   ];

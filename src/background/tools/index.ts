@@ -4,11 +4,12 @@
 //
 // This file: the core tools (tabs, open, close, navigate, snapshot, text, click, type, press, select, scroll,
 // screenshot, evaluate, wait). devtools.ts adds hover / dom / find / console / network / dialog / drag / upload,
-// extra.ts adds batch, draw, mouse and handoff. Every tool that targets a tab goes through `tabTool` (common.ts): the
-// tab is adopted into Vixi's session (red "Vixi" tab group + in-page indicator), without being brought to the front.
+// extra.ts adds batch, draw, mouse and handoff. Every tool that targets a tab goes through `tabTool` (common.ts):
+// Workspace enforces policy and user controls (Stop / Take over) and shows the indicator without stealing focus.
 import { redactUrl, redactUrlFields } from "../../shared/redact";
 import { type ToolArgs, ToolError, type ToolFn } from "../dispatcher";
 import { MAX_FRAME_BYTES } from "../connection";
+import { GROUP_TITLE } from "../workspace";
 import { CdpDialogOpen, type CdpManager } from "./cdp";
 import {
   type Scope,
@@ -29,22 +30,18 @@ import {
   tabInfo,
   tabTool,
   trusted,
-  watchNewTabs,
   withCdp,
 } from "./common";
 import { jpegSizeB64, pngSizeB64 } from "./jpeg";
 import { MOD, modMask, parseKey } from "./keymap";
 import { agentCall, agentCallAll, frameOf } from "./page";
 import { snapshotWithFrames, textWithFrames, toTopCoords } from "./frames";
-import { aim, type Resolved } from "./cursor";
+import { aim, look, type Resolved } from "./cursor";
 import { devtoolsTools } from "./devtools";
 import { extraTools } from "./extra";
-import { joinGroup } from "./manage";
-import { GROUP_TITLE } from "../session";
 import { normalizeUrl } from "./url";
 import { PAGE_GUARD_ERROR, assertAllowedUrl, blockedError, pageGuardPrefix } from "./policy";
 import {
-  getTab,
   groupList,
   isRestrictedUrl,
   navigateAndWait,
@@ -69,22 +66,6 @@ interface LayoutMetrics {
   cssContentSize?: { width: number; height: number };
   contentSize?: { width: number; height: number };
 }
-
-/** Agent tabs open in the user's own window (last focused, never incognito); a window is created only when none is open. */
-export function selectAgentWindow(
-  windows: chrome.windows.Window[],
-  lastFocusedId: number | undefined,
-): chrome.windows.Window | undefined {
-  const normal = windows.filter((w) => w.type === "normal" && !w.incognito);
-  return normal.find((w) => w.id === lastFocusedId) ?? normal[0];
-}
-
-/** A background tab by default: the user keeps their visible tab; `foreground` selects it. */
-export const agentTabCreateOptions = (
-  url: string,
-  windowId: number,
-  foreground: boolean,
-): chrome.tabs.CreateProperties => ({ url, windowId, active: foreground });
 
 /** The viewport, or the whole document with `fullPage`. */
 export async function cdpScreenshot(
@@ -235,7 +216,8 @@ async function visibleTabScreenshot(
   let b64 = url.slice(url.indexOf(",") + 1);
   const cap = highRes ? HIGH_RES_B64 : MAX_SCREENSHOT_B64;
   let width = ((highRes ? pngSizeB64(b64) : jpegSizeB64(b64)) ?? { width: 0 }).width;
-  let s = !highRes && width > MAX_SHOT_WIDTH ? MAX_SHOT_WIDTH / width : 1;
+  const targetWidth = t.width ? Math.min(t.width, MAX_SHOT_WIDTH) : MAX_SHOT_WIDTH;
+  let s = !highRes && width > targetWidth ? targetWidth / width : 1;
   const quality = b64.length > cap ? 0.55 : 0.75;
   if (b64.length > cap) s = Math.min(s, Math.sqrt(cap / b64.length) * 0.9);
   if (s < 1 && typeof OffscreenCanvas !== "undefined") {
@@ -296,7 +278,7 @@ function wheelOf(args: ToolArgs): { dx: number; dy: number } | null {
 }
 
 export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
-  const { cdp, agentTabs, session } = d;
+  const { cdp, workspace } = d;
 
   const afterAction = async (tabId: number, s: Scope) => {
     if (cdp.hasLog(tabId) && cdp.log(tabId).dialog) return {}; // a dialog blocks the page: do not wait for it
@@ -306,10 +288,11 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
 
   const tools: Record<string, ToolFn> = {
     "browser.tabs": async () => {
+      await workspace.load();
       const [tabs, focused, mine, groups] = await Promise.all([
         chrome.tabs.query({}),
         chrome.windows.getLastFocused().catch(() => null),
-        agentTabs.ids(),
+        workspace.ownedIds(),
         chrome.tabGroups ? chrome.tabGroups.query({}).catch(() => []) : Promise.resolve([]),
       ]);
       const gt = new Map(groups.map((g) => [g.id, g.title ?? ""]));
@@ -330,7 +313,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
             ...(t.incognito ? { incognito: true } : {}),
             ...(t.groupId != null && t.groupId >= 0 ? { group: gt.get(t.groupId) ?? "" } : {}),
             ...(mine.has(t.id!) ? { agent: true } : {}),
-            ...(session.stateOf(t.id!) ? { state: session.stateOf(t.id!) } : {}),
+            ...(workspace.stateOf(t.id!) ? { state: workspace.stateOf(t.id!) } : {}),
           })),
         groups: groupList(tabs, groups),
         focused_window: focused?.id != null ? String(focused.id) : null,
@@ -340,62 +323,38 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
     "browser.open": async (args, ctx) => {
       const url = normalizeUrl(args.url);
       const foreground = args.foreground === true;
-      const [windows, focused] = await Promise.all([
-        chrome.windows.getAll().catch(() => []),
-        chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null),
-      ]);
-      const windowId = selectAgentWindow(windows, focused?.id)?.id;
-      let created: chrome.tabs.Tab | null = null;
+      const anchorTabId = num(args.anchor_tab);
+      let createdId = -1;
       const t = await navigateAndWait(
         async () => {
-          try {
-            if (windowId == null) {
-              const w = await chrome.windows.create({ url, focused: false });
-              created = w?.tabs?.[0] ?? null;
-              if (created?.id == null) throw new Error("Chrome did not return the new window tab");
-            } else
-              created = await chrome.tabs.create(agentTabCreateOptions(url, windowId, foreground));
-          } catch (e) {
-            throw new ToolError("invalid", `could not open ${url}: ${(e as Error).message}`);
-          }
-          await agentTabs.add(created.id!);
-          await agentTabs.setCurrent(created.id!);
-          // Grouped as soon as it exists, so it never sits loose in the user's tab strip while loading.
-          await joinGroup([created.id!], GROUP_TITLE, "red").catch(() => undefined);
-          await session.enter(created.id!, {
-            opened: true,
-            focus: foreground,
-          });
-          return created.id!;
+          const created = await workspace.openTab(url, { foreground, anchorTabId });
+          createdId = created.id!;
+          return createdId;
         },
         { signal: ctx.signal },
       );
-      const id = (created as chrome.tabs.Tab | null)?.id ?? -1;
-      await leaveBlocked(d, t, id, true);
+      await leaveBlocked(d, t, createdId, true);
       if (await showsErrorPage(t)) {
-        // The site did not load (Chrome's error page): that is a failed open, not an opened page. Close the empty error tab.
-        await chrome.tabs.remove(id).catch(() => undefined);
-        await agentTabs.remove(id);
-        await session.onTabRemoved(id);
-        d.cdp.forget(id);
+        await chrome.tabs.remove(createdId).catch(() => undefined);
+        await workspace.onTabRemoved(createdId);
+        d.cdp.forget(createdId);
         throw new ToolError(
           "unreachable",
           "The site didn't load (the address may be mistyped, or the site is down or offline).",
         );
       }
-      await session.pushOverlay(id);
-      return { ...tabInfo(t, id), opened: true, group: GROUP_TITLE };
+      await workspace.pushOverlay(createdId);
+      return { ...tabInfo(t, createdId), opened: true, group: GROUP_TITLE };
     },
 
     "browser.close": tabTool(
       d,
       "browser.close",
-      { restricted: true, noAdopt: true, noActivity: true, dialogOk: true, closeOwn: true },
+      { restricted: true, noAttach: true, noActivity: true, dialogOk: true, closeOwn: true },
       async (_a, s) => {
         const id = s.t.id;
         await chrome.tabs.remove(id);
-        await agentTabs.remove(id);
-        await session.onTabRemoved(id);
+        await workspace.onTabRemoved(id);
         cdp.forget(id);
         return { closed: true, tab_closed: true };
       },
@@ -440,7 +399,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
               try {
                 await (step < 0 ? chrome.tabs.goBack(id) : chrome.tabs.goForward(id));
               } catch {
-                const cur = await getTab(id).catch(() => null);
+                const cur = await workspace.resolveTab(id).catch(() => null);
                 if (cur) assertAllowedUrl(tabUrl(cur));
                 await chrome.scripting
                   .executeScript({
@@ -560,7 +519,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         throw new ToolError("invalid", "pass ref, selector, or x and y");
       const { frameId, args: fa } = frameOf(args);
       const target = { ref: fa.ref, selector: fa.selector };
-      const watch = watchNewTabs(d, id);
+      const watch = workspace.watchPopups(id);
       await watch.ready;
       let hit = "";
       try {
@@ -615,9 +574,9 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       // A tab the click opens is caught until the page settles, and for at least 300 ms after the click.
       const settled = afterAction(id, s);
       const [created, after] = await Promise.all([
-        Promise.all([settled.catch(() => undefined), sleep(300, s.signal)])
-          .then(() => watch.collect(0, s.signal))
-          .catch(() => watch.collect(0, s.signal).catch(() => [])),
+        Promise.all([settled.catch(() => undefined), sleep(300, s.signal)]).then(() =>
+          watch.collect(0, s.signal),
+        ),
         settled,
       ]);
       return {
@@ -683,7 +642,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         const p = parseKey(k);
         return (p.modifiers & ~MOD.Shift) !== 0 || p.down.key === "Enter" || p.down.key === " ";
       });
-      const watch = mayOpen ? watchNewTabs(d, id) : null;
+      const watch = mayOpen ? workspace.watchPopups(id) : null;
       await watch?.ready;
       try {
         await allowDialog(
@@ -785,7 +744,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       // The indicator must not be in the picture: hide it, let the page paint, capture, show it again.
       const viewport = { w: 0, h: 0 };
       const scaleOut = { scale: 0 };
-      await session.hide(id, true);
+      await workspace.hide(id, true);
       try {
         await sleep(80, s.signal);
         const data = await withCdp(
@@ -821,7 +780,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           ...(scaleOut.scale ? { scale: scaleOut.scale } : {}),
         };
       } finally {
-        await session.hide(id, false);
+        await workspace.hide(id, false);
       }
     }),
 
@@ -903,14 +862,19 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
             "invalid",
             "pass text, selector, gone, url_contains, network_idle or ms",
           );
-        const t = args.tab != null ? await getTab(args.tab) : null;
-        // Stop / Take over on the named tab ends the wait like any other call on it.
-        const link = session.link(t?.id ?? null, ctx.signal);
+        const t = args.tab != null ? await workspace.resolveTab(args.tab) : null;
+        if (t?.id != null) await workspace.assertAllowed(t.id);
+        const link = workspace.link(t?.id ?? null, ctx.signal);
+        const endLook =
+          t?.id != null && workspace.stateOf(t.id) === "active"
+            ? look(d, t.id, "waiting")
+            : undefined;
         try {
           await sleep(ms, link.signal);
         } finally {
+          endLook?.();
           link.done();
-          if (t?.id != null) session.leave(t.id);
+          if (t?.id != null) workspace.leave(t.id);
         }
         return { found: true, waited_ms: Date.now() - started };
       }
@@ -948,7 +912,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
               throw e;
             ok = false; // page in between documents: keep waiting
           }
-          const cur = await getTab(id);
+          const cur = await workspace.resolveTab(id);
           if (a.url_contains != null) ok = ok && tabUrl(cur).includes(str(a.url_contains));
           if (a.network_idle === true) {
             // Only an attached debugger sees requests; without one, "nothing in flight" would be a guess.

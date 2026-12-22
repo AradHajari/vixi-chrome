@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { watchNewTabs } from "../src/background/tools/common";
+import { Workspace } from "../src/background/workspace";
 
 // Window 1: the user's selected tab 10 and Vixi's background tab 20.
 function setup() {
   let created: ((t: chrome.tabs.Tab) => void) | null = null;
   let activated: ((a: { tabId: number; windowId: number }) => void) | null = null;
-  const cdp: Array<(tabId: number, method: string, p: Record<string, unknown>) => void> = [];
-  const update = vi.fn(async () => ({}));
+  const cdpListeners: Array<(tabId: number, method: string, p: Record<string, unknown>) => void> =
+    [];
+  const updateTab = vi.fn(async () => ({}));
+  const updateWindow = vi.fn(async () => ({}));
   const tabs = new Map<number, chrome.tabs.Tab>([
     [10, { id: 10, windowId: 1, active: true } as chrome.tabs.Tab],
     [20, { id: 20, windowId: 1, active: false } as chrome.tabs.Tab],
@@ -16,7 +18,8 @@ function setup() {
       get: async (id: number) => tabs.get(id) ?? Promise.reject(new Error("no tab")),
       query: async ({ windowId }: { windowId: number }) =>
         [...tabs.values()].filter((t) => t.active && t.windowId === windowId),
-      update,
+      update: updateTab,
+      sendMessage: async () => undefined,
       onCreated: {
         addListener: (f: typeof created) => (created = f),
         removeListener: () => (created = null),
@@ -26,37 +29,56 @@ function setup() {
         removeListener: () => (activated = null),
       },
     },
-  });
-  const adopted: number[] = [];
-  const d = {
-    cdp: {
-      listen: (f: (typeof cdp)[number]) => {
-        cdp.push(f);
-        return () => cdp.splice(cdp.indexOf(f), 1);
-      },
+    windows: {
+      WINDOW_ID_NONE: -1,
+      getLastFocused: async () => ({ id: 1 }),
+      update: updateWindow,
     },
-    agentTabs: { add: async (id: number) => void adopted.push(id) },
-    session: { enter: async () => undefined },
-  } as never;
-  const open = (id: number, openerTabId: number) => {
+  });
+
+  const store = new Map<string, unknown>();
+  const kv = {
+    get: async <T>(k: string) => store.get(k) as T | undefined,
+    set: async (k: string, v: unknown) => void store.set(k, v),
+    remove: async (k: string) => void store.delete(k),
+  };
+  const cdp = {
+    pin: () => undefined,
+    unpin: () => undefined,
+    detach: async () => undefined,
+    ensure: async () => true,
+    listen: (f: (typeof cdpListeners)[number]) => {
+      cdpListeners.push(f);
+      return () => cdpListeners.splice(cdpListeners.indexOf(f), 1);
+    },
+  };
+  const ws = new Workspace(kv as never, cdp as never);
+
+  const open = (
+    id: number,
+    openerTabId: number | undefined,
+    opts: { windowId?: number; url?: string } = {},
+  ) => {
+    const windowId = opts.windowId ?? 1;
     const t = {
       id,
-      windowId: 1,
+      windowId,
       active: true,
       openerTabId,
-      url: "https://example.com/",
+      url: opts.url ?? "https://example.com/",
     } as chrome.tabs.Tab;
-    for (const o of tabs.values()) o.active = false; // Chrome selects a tab a link opens
-    tabs.set(id, { ...t }); // onCreated gets a snapshot, not the live tab
+    for (const o of tabs.values()) if (o.windowId === windowId) o.active = false;
+    tabs.set(id, { ...t });
     created?.(t);
-    activated?.({ tabId: id, windowId: 1 });
+    activated?.({ tabId: id, windowId });
   };
   const select = (id: number) => {
-    for (const o of tabs.values()) o.active = o.id === id;
+    for (const o of tabs.values()) if (o.windowId === 1) o.active = o.id === id;
     activated?.({ tabId: id, windowId: 1 });
   };
-  const windowOpen = () => cdp.forEach((f) => f(20, "Page.windowOpen", {}));
-  return { d, open, windowOpen, select, adopted, update };
+  const windowOpen = (url = "https://example.com/") =>
+    cdpListeners.forEach((f) => f(20, "Page.windowOpen", { url }));
+  return { ws, open, windowOpen, select, updateTab, updateWindow };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -65,86 +87,121 @@ describe("tabs opened while Vixi clicks", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("leaves alone a tab the user opens from their own tab at the same moment", async () => {
-    const { d, open, adopted, update } = setup();
-    const watch = watchNewTabs(d, 20);
-    await tick();
+    const { ws, open, updateTab } = setup();
+    const watch = ws.watchPopups(20);
+    await watch.ready;
     open(30, 10);
     expect(await watch.collect(0)).toEqual([]);
-    expect(adopted).toEqual([]);
-    expect(update).not.toHaveBeenCalled();
+    expect(ws.isOwned(30)).toBe(false);
+    expect(updateTab).not.toHaveBeenCalled();
   });
 
-  it("adopts the popup Vixi's background tab opened, which Chrome credits to the selected tab", async () => {
-    const { d, open, windowOpen, adopted, update } = setup();
-    const watch = watchNewTabs(d, 20);
-    await tick();
-    windowOpen();
-    open(30, 10);
-    open(31, 10); // the user's own, at the same moment: one window.open, one tab
+  it("adopts the popup Vixi's background tab opened (credited by Chrome to the user's active tab) and restores the user's tab", async () => {
+    const { ws, open, windowOpen, updateTab } = setup();
+    const watch = ws.watchPopups(20);
+    await watch.ready;
+    windowOpen("https://popup.example/");
+    open(30, 10, { url: "https://popup.example/" });
+    open(31, 10, { url: "https://user.example/" }); // the user's own, at the same moment: one window.open, one tab
     expect((await watch.collect(0)).map((t) => t.tab)).toEqual(["30"]);
-    expect(adopted).toEqual([30]);
-    expect(update).toHaveBeenCalledWith(10, { active: true });
+    expect(ws.isOwned(30)).toBe(true);
+    expect(ws.isOwned(31)).toBe(false);
+    expect(updateTab).toHaveBeenCalledWith(10, { active: true });
   });
 
   it("adopts a tab whose opener is Vixi's own tab", async () => {
-    const { d, open, adopted } = setup();
-    const watch = watchNewTabs(d, 20);
+    const { ws, open } = setup();
+    const watch = ws.watchPopups(20);
     open(30, 20);
     await watch.collect(0);
-    expect(adopted).toEqual([30]);
+    expect(ws.isOwned(30)).toBe(true);
   });
 
-  it("counts a window open that Chrome credited to Vixi's tab, so it cannot adopt the user's tab too", async () => {
-    const { d, open, windowOpen, adopted } = setup();
-    const watch = watchNewTabs(d, 20);
-    await tick();
+  it("counts a window open credited to Vixi's tab in either arrival order so it cannot adopt the user's tab too", async () => {
+    const { ws, open, windowOpen } = setup();
+    const watch = ws.watchPopups(20);
+    await watch.ready;
+    open(30, 20); // arrives before Page.windowOpen
     windowOpen();
-    open(30, 20); // Vixi's popup, credited to Vixi's tab
     open(31, 10); // the user's own, at the same moment
     expect((await watch.collect(0)).map((t) => t.tab)).toEqual(["30"]);
-    expect(adopted).toEqual([30]);
+    expect(ws.isOwned(30)).toBe(true);
+    expect(ws.isOwned(31)).toBe(false);
   });
 
-  it("knows the user's selected tab once ready, so a popup that takes the selection gives it back", async () => {
-    const { d, open, update } = setup();
-    const watch = watchNewTabs(d, 20);
-    await watch.ready; // the click and press tools wait for this before they act
-    open(30, 20);
-    await watch.collect(0);
+  it("restores focus to the user's window when a popup opens in a separate popup window", async () => {
+    const { ws, open, windowOpen, updateWindow } = setup();
+    const watch = ws.watchPopups(20);
+    await watch.ready;
+    windowOpen("https://oauth.example/");
+    open(35, undefined, { windowId: 2, url: "https://oauth.example/" });
     await tick();
-    expect(update).toHaveBeenCalledWith(10, { active: true });
+    expect(updateWindow).toHaveBeenCalledWith(1, { focused: true });
+    expect((await watch.collect(0)).map((t) => t.tab)).toEqual(["35"]);
   });
 
-  it("gives the user's tab back as soon as the window open is known, when the tab came first", async () => {
-    const { d, open, windowOpen, update } = setup();
-    const watch = watchNewTabs(d, 20);
+  it("gives the user's tab back as soon as Page.windowOpen arrives when the tab came first", async () => {
+    const { ws, open, windowOpen, updateTab } = setup();
+    const watch = ws.watchPopups(20);
     await watch.ready;
     open(30, 10);
     windowOpen();
     await tick();
-    expect(update).toHaveBeenCalledWith(10, { active: true });
+    expect(updateTab).toHaveBeenCalledWith(10, { active: true });
     await watch.collect(0);
   });
 
-  it("a tab the user selected meanwhile is the one they get back", async () => {
-    const { d, open, select, update } = setup();
-    const watch = watchNewTabs(d, 20);
+  it("respects a tab the user selected meanwhile and never snaps them back to the older one", async () => {
+    const { ws, open, select, updateTab } = setup();
+    const watch = ws.watchPopups(20);
     await watch.ready;
     select(40);
     open(30, 20);
     await watch.collect(0);
     await tick();
-    expect(update).toHaveBeenCalledWith(40, { active: true });
-    expect(update).not.toHaveBeenCalledWith(10, expect.anything());
+    expect(updateTab).toHaveBeenCalledWith(40, { active: true });
+    expect(updateTab).not.toHaveBeenCalledWith(10, expect.anything());
   });
 
   it("after Stop, adopts nothing", async () => {
-    const { d, open, adopted } = setup();
-    const watch = watchNewTabs(d, 20);
+    const { ws, open } = setup();
+    const watch = ws.watchPopups(20);
     open(30, 20);
     const ac = new AbortController();
     ac.abort(new Error("stopped"));
     await expect(watch.collect(300, ac.signal)).rejects.toThrow("stopped");
-    expect(adopted).toEqual([]);
+    expect(ws.isOwned(30)).toBe(false);
+  });
+
+  it("passive onTabCreated restores user active tab only while Vixi is actively busy on the opener, never when idle or in takeover", async () => {
+    const { ws, updateTab } = setup();
+    await ws.enter(20, { owned: true });
+    ws.onTabActivated(10, 1);
+
+    // Not busy (user clicked a link in tab 20 themselves): leave it completely alone.
+    await ws.onTabCreated({
+      id: 41,
+      windowId: 1,
+      active: true,
+      openerTabId: 20,
+      url: "https://user-clicked.example/",
+    } as chrome.tabs.Tab);
+    expect(updateTab).not.toHaveBeenCalled();
+    expect(ws.isOwned(41)).toBe(false);
+
+    // Actively busy (Vixi is running a tool on tab 20): restore user's tab 10 immediately.
+    const link = ws.link(20, new AbortController().signal);
+    try {
+      await ws.onTabCreated({
+        id: 20,
+        windowId: 1,
+        active: true,
+        openerTabId: 20,
+        url: "https://example.com/",
+      } as chrome.tabs.Tab);
+      expect(updateTab).toHaveBeenCalledWith(10, { active: true });
+    } finally {
+      link.done();
+    }
   });
 });

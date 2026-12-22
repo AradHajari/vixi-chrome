@@ -683,6 +683,140 @@ describe("fresh daemon", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("isolates default current tab across concurrent MCP sessions sharing one daemon", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vixi-mcp-sessions-"));
+    const owner = createServer({ env: { VIXI_CHROME_HOME: dir }, port: 0, distPath: "/x/dist" });
+    await owner.start();
+    const port = owner.bridge.port;
+    const proxyA = createServer({ env: { VIXI_CHROME_HOME: dir }, port, distPath: "/x/dist" });
+    const proxyB = createServer({ env: { VIXI_CHROME_HOME: dir }, port, distPath: "/x/dist" });
+    try {
+      const codeRes = (await owner.handle({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "chrome_connect", arguments: {} },
+      }))!.result as { content: Json[] };
+      const code = JSON.parse(codeRes.content[0]!.text).code as string;
+      const { token } = (await (
+        await fetch(`${owner.bridge.origin}/api/browser-extension/pair`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ code, label: "Shared Chrome", browser: "chrome" }),
+        })
+      ).json()) as { token: string };
+
+      let nextTab = 100;
+      const ext = await connectExtension(
+        token,
+        (p) => {
+          if (p.tool === "browser.open") {
+            const tab = String(++nextTab);
+            return { ok: true, result: { tab, url: p.args.url, opened: true }, truncated: false };
+          }
+          if (p.tool === "browser.snapshot") {
+            return {
+              ok: true,
+              result: {
+                tab: String(p.args.tab),
+                url: "https://x/",
+                snapshot: `- tab ${p.args.tab}`,
+              },
+              truncated: false,
+            };
+          }
+          if (p.tool === "browser.close") {
+            return { ok: true, result: { closed: true, tab_closed: true }, truncated: false };
+          }
+          return { ok: true, result: {}, truncated: false };
+        },
+        port,
+      );
+
+      const callAs = async (
+        client: ReturnType<typeof createServer>,
+        name: string,
+        args: Json = {},
+      ) =>
+        (await client.handle({
+          jsonrpc: "2.0",
+          id: ++ids,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }))!.result as { content: Json[]; isError?: boolean };
+
+      // Session A opens tab 101; Session B opens tab 102.
+      const aOpen = JSON.parse(
+        (await callAs(proxyA, "chrome_open", { url: "https://a.test" })).content[0]!.text,
+      );
+      const bOpen = JSON.parse(
+        (await callAs(proxyB, "chrome_open", { url: "https://b.test" })).content[0]!.text,
+      );
+      expect(aOpen.tab).toBe("101");
+      expect(bOpen.tab).toBe("102");
+
+      // Calling without `tab` targets each session's own tab, never the other session's.
+      const aSnap = await callAs(proxyA, "chrome_snapshot");
+      const bSnap = await callAs(proxyB, "chrome_snapshot");
+      expect(aSnap.content[0]!.text).toContain("- tab 101");
+      expect(bSnap.content[0]!.text).toContain("- tab 102");
+
+      // Closing Session A's only tab yields no_tab for Session A instead of hijacking Session B's tab 102.
+      await callAs(proxyA, "chrome_close", { tab: "101" });
+      const aAfterClose = await callAs(proxyA, "chrome_snapshot");
+      expect(aAfterClose.isError).toBe(true);
+      expect(aAfterClose.content[0]!.text).toContain("no_tab");
+      expect(ext.invokes.filter((i) => i.tool === "browser.snapshot")).toHaveLength(2);
+    } finally {
+      await proxyA.close();
+      await proxyB.close();
+      await owner.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("handles duplicate browser labels and multi-device tab-name ambiguity cleanly", () => {
+    const dev = (
+      deviceId: string,
+      label: string,
+      online: boolean,
+      tabs: Array<{ tabId: number; title: string; url: string; active: boolean }> = [],
+    ) => ({ deviceId, label, browser: "chrome", pairedAt: "", online, tabs });
+
+    // Stale offline duplicate + live browser with the same label -> picks the live one.
+    expect(
+      resolveTarget({
+        devices: [dev("old-1", "Chrome on macOS", false), dev("new-2", "Chrome on macOS", true)],
+        defaultDeviceId: "old-1",
+        deviceId: "Chrome on macOS",
+      }),
+    ).toEqual({ deviceId: "new-2" });
+
+    // Two live browsers sharing the same label -> explicit ambiguity error with deviceIds.
+    const dupOnline = resolveTarget({
+      devices: [dev("d1", "Chrome", true), dev("d2", "Chrome", true)],
+      defaultDeviceId: null,
+      deviceId: "Chrome",
+    });
+    expect("error" in dupOnline && dupOnline.error).toContain("d1");
+    expect("error" in dupOnline && dupOnline.error).toContain("d2");
+
+    // Tab title matching on TWO online browsers -> explicit ambiguity error instead of silently picking the first.
+    const multiTab = resolveTarget({
+      devices: [
+        dev("d1", "Work", true, [
+          { tabId: 1, title: "GitHub", url: "https://github.com", active: true },
+        ]),
+        dev("d2", "Personal", true, [
+          { tabId: 2, title: "GitHub", url: "https://github.com", active: true },
+        ]),
+      ],
+      defaultDeviceId: null,
+      tab: "GitHub",
+    });
+    expect("error" in multiTab && multiTab.error).toContain("several browsers");
+  });
 });
 
 const cli = fileURLToPath(new URL("../dist-mcp/cli.mjs", import.meta.url));

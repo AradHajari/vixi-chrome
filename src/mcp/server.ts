@@ -2,7 +2,7 @@
 // The port owner holds the browser connection and writes bridge.json; everyone else proxies chrome_* calls to its /mcp-rpc.
 // Under cli.ts the owner is a detached `cli.mjs serve` daemon, so the port outlives every agent turn (a stdio process that
 // owned it took the extension offline whenever its session ended). Without `spawnDaemon` the first process to bind owns it.
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
@@ -88,10 +88,15 @@ export function forward(
   args: unknown,
   timeoutMs: number,
   signal?: AbortSignal,
+  sessionId?: string,
 ): Promise<Forwarded> {
   if (signal?.aborted) return Promise.resolve({ kind: "cancelled" });
   return new Promise((resolve) => {
-    const body = JSON.stringify({ name, arguments: args });
+    const body = JSON.stringify({
+      name,
+      arguments: args,
+      ...(sessionId ? { sessionId } : {}),
+    });
     let settled = false;
     const finish = (f: Forwarded) => {
       if (settled) return;
@@ -181,13 +186,14 @@ export function createServer(
   const local = chromeTools({ bridge, store, codes, distPath });
   const localByName = new Map(local.map((t) => [t.name, t]));
   const secret = randomBytes(32).toString("base64url");
+  const sessionId = randomUUID();
   const file = join(store.dir, "bridge.json");
   let owner = false;
   let ownedAt = 0;
 
   bridge.setRpc({
     secret,
-    call: async (name, args, signal) => {
+    call: async (name, args, signal, callerSessionId) => {
       if (name === SHUTDOWN && o.onShutdown) {
         setImmediate(o.onShutdown);
         return { ok: true };
@@ -198,7 +204,7 @@ export function createServer(
       }
       const t = localByName.get(name);
       if (!t) throw new Error(`Unknown tool: ${name}`);
-      return runLocal(t, args, signal);
+      return runLocal(t, args, signal, callerSessionId);
     },
   });
 
@@ -294,7 +300,12 @@ export function createServer(
     }));
 
   /** Runs a tool on the port owner; a browser call soon after taking the port first gives the extension time to reconnect. */
-  const runLocal = async (t: ToolDef, args: Record<string, unknown>, signal?: AbortSignal) => {
+  const runLocal = async (
+    t: ToolDef,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    callerSessionId?: string,
+  ) => {
     const wait = ownedAt + RECONNECT_WAIT_MS - Date.now();
     if (
       wait > 0 &&
@@ -303,7 +314,7 @@ export function createServer(
       !bridge.devices().some((d) => d.online)
     )
       await bridge.waitForOnline(wait, signal);
-    return t.run(args, signal);
+    return t.run(args, signal, callerSessionId ?? sessionId);
   };
 
   const asProxy = (name: string, r: CallResult, o: BridgeFile): CallResult => {
@@ -341,7 +352,7 @@ export function createServer(
       }
       const timeoutMs = toolTimeoutMs(t.name, args) + RECONNECT_WAIT_MS + 10_000;
       for (let attempt = 0; attempt < 2; attempt++) {
-        const r = await forward(o, t.name, args, timeoutMs, signal);
+        const r = await forward(o, t.name, args, timeoutMs, signal, sessionId);
         switch (r.kind) {
           case "ok":
             return asProxy(t.name, r.result, o);
