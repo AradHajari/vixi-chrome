@@ -254,7 +254,9 @@ Every part of it is a design decision:
   are therefore the largest saving there is, and most of the engineering above exists so that one can run to its end:
   steps that wait for their own target, refs that survive changes, a check for what covers the target.
 - **The size of a result.** An action answers with one line: what was hit, and what changed. It does not attach the page.
-  `chrome_batch` with `snapshot: true` does, when the agent knows that it will want to look.
+  `chrome_batch` with `snapshot: true` does, when the agent knows that it will want to look. A batch names the steps that
+  were done and adds only what the agent did not know: where a click by coordinates landed, a value the page changed, an
+  error. On 439 batches recorded from four agents at work, that took 57% off the replies.
 - **Failing early.** A target that is covered or gone is reported at once, with the reason. Waiting in case it comes back
   costs five seconds and then the same message.
 

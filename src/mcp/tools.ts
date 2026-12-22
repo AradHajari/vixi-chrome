@@ -7,6 +7,7 @@ import {
   ToolCallError,
 } from "./bridge";
 import { BATCH_STEPS } from "../shared/batch";
+import { briefSteps } from "./steps";
 import type { CallResult, ToolDef } from "./mcp";
 import type { DeviceStore, PairingCodes } from "./store";
 import { readUploads, uploadRoots } from "./upload";
@@ -436,6 +437,12 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         }
         recordResult(payload, o);
       }
+      const batch = o.result as { results?: unknown } | null;
+      if (tool === "browser.batch" && o.ok && Array.isArray(batch?.results))
+        o = {
+          ...o,
+          result: { ...batch, results: briefSteps(extArgs.steps as Args[], batch.results) },
+        };
       return formatOutcome(tool, o);
     } catch (e) {
       if (e instanceof ToolCallError) return text(`${e.code}: ${e.message}`, true);

@@ -11,6 +11,7 @@ import { PassThrough } from "node:stream";
 import { serveStdio } from "../src/mcp/mcp";
 import { UNPAIR, VERSION, createServer, isOlder } from "../src/mcp/server";
 import { DeviceStore } from "../src/mcp/store";
+import { briefSteps } from "../src/mcp/steps";
 import { resolveTarget } from "../src/mcp/tools";
 
 type Json = Record<string, any>;
@@ -196,6 +197,48 @@ describe("vixi-chrome MCP bridge", () => {
       default: true,
       extensionVersion: "1.2.3",
     });
+  });
+
+  it("answers a batch with what the model does not know yet", () => {
+    const step = (tool: string, args: Json, result: Json) => [
+      { tool, args },
+      { tool, ok: true, result },
+    ];
+    const pairs = [
+      step("browser.press", { key: "Tab" }, { pressed: true }),
+      step("browser.click", { x: 5, y: 9 }, { clicked: true, hit: "canvas#grid" }),
+      step(
+        "browser.mouse",
+        { action: "up", x: 5, y: 9 },
+        { ok: true, action: "up", x: 5, y: 9, buttons: 0 },
+      ),
+      step("browser.form_input", { ref: "e4", value: "12" }, { set: true, value: "12.00" }),
+      step(
+        "browser.drag",
+        { from: { x: 1, y: 1 }, dx: 9 },
+        { dragged: true, mode: "pointer", from: { x: 1, y: 1 }, to: { x: 10, y: 1 } },
+      ),
+      step("browser.wait", { ms: 300 }, { waited_ms: 301 }),
+    ];
+    const failed = {
+      tool: "browser.click",
+      ok: false,
+      error: { code: "covered", message: "covered by div" },
+    };
+    expect(
+      briefSteps(
+        pairs.map((p) => p[0]!),
+        [...pairs.map((p) => p[1]!), failed],
+      ),
+    ).toEqual([
+      "press",
+      { click: { hit: "canvas#grid" } },
+      "mouse",
+      { form_input: { value: "12.00" } }, // not what was asked for: the page changed it
+      { drag: { to: { x: 10, y: 1 } } },
+      "wait",
+      { click: { error: failed.error } },
+    ]);
   });
 
   it("keeps batches to plain steps, prints their snapshot raw, and annotates every tool", async () => {
