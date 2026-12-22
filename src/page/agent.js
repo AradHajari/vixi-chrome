@@ -22,7 +22,7 @@
  */
 (function () {
   "use strict";
-  var VERSION = "17";
+  var VERSION = "18";
   var root = typeof window !== "undefined" ? window : globalThis;
   if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
@@ -174,14 +174,23 @@
     return a;
   }
 
+  /** Whether the page draws the element at all (it may still be scrolled away or covered). */
+  function isRendered(el) {
+    var st = styleOf(el);
+    if (st && (st.display === "none" || /^(hidden|collapse)$/.test(st.visibility))) return false;
+    return !layoutAvailable() || el.getClientRects().length > 0;
+  }
+
+  /** The first match that is on the page; when none is, the first match. */
   function deepQuery(selector) {
-    var el;
+    var list;
     try {
-      el = document.querySelector(selector);
+      list = document.querySelectorAll(selector);
     } catch (e) {
       throw new Fail("invalid", "bad selector: " + selector);
     }
-    if (el) return el;
+    for (var k = 0; k < list.length; k++) if (isRendered(list[k])) return list[k];
+    if (list.length) return list[0];
     // Search open shadow roots too.
     var stack = [document];
     var guard = 0;
@@ -1352,6 +1361,9 @@
     // The focus is inside this frame: focusing the frame itself would take it away from there.
     if (el === deepActive() && /^i?frame$/.test(tagOf(el)))
       return { focused: true, tag: tagOf(el), editable: false };
+    // It would not take the focus, and the text would go to the field that has it.
+    if (isTextControl(el) && (el.disabled || !isRendered(el)))
+      throw new Fail("invalid", "the field is " + (el.disabled ? "disabled" : "hidden"));
     scrollIntoViewIfNeeded(el);
     focusEl(el);
     if (a.clear) clearEl(el);
@@ -2891,7 +2903,8 @@
             : ty === "color"
               ? " (use #rrggbb)"
               : "");
-      }
+      } else if (str && el.validity && !el.validity.valid)
+        res.note = clip("the field does not allow this value. " + el.validationMessage, 160);
       return res;
     }
     if (isEditable(el)) {

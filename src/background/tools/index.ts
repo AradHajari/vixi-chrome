@@ -576,6 +576,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const watch = workspace.watchPopups(id);
       await watch.ready;
       let hit = "";
+      let unseen = false;
       try {
         await allowDialog(
           trusted(d, id, 3600, async () => {
@@ -592,7 +593,8 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
                 if (!byPoint) {
                   const r = aimed ?? (await agentCall<Resolved>(id, "resolve", target, frameId));
                   assertNotCovered(r.covered, args.force);
-                  if (!r.in_viewport || (r.width === 0 && r.height === 0)) {
+                  unseen = r.width === 0 && r.height === 0;
+                  if (!r.in_viewport || unseen) {
                     await agentCall(
                       id,
                       "click",
@@ -635,6 +637,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       return {
         clicked: true,
         ...(hit ? { hit } : {}),
+        ...(unseen ? { note: "the element is hidden: clicked by script, not by mouse" } : {}),
         ...after,
         ...(created.length
           ? {

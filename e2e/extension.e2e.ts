@@ -342,6 +342,34 @@ describe("a real browser", () => {
     await ok("chrome_close", { tab });
   });
 
+  it("acts on the match a person can see, and says what a field refuses", async () => {
+    const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/embed` }))) as {
+      tab: string;
+    };
+    const evaluate = async (expression: string) =>
+      JSON.parse(textOf(await ok("chrome_evaluate", { tab, expression }))).value;
+    await evaluate(`document.body.insertAdjacentHTML("afterbegin", \`
+      <p style="display: none"><textarea></textarea><input id="gone" /></p>
+      <textarea></textarea><input id="bits" type="number" max="10" />\`), bits.focus()`);
+    await ok("chrome_act", { tab, kind: "type", selector: "textarea", text: "seen" });
+    expect(
+      await evaluate("[...document.querySelectorAll('textarea')].map((t) => t.value)"),
+    ).toEqual(["", "seen"]);
+    // Typing into a field that cannot take the focus would go to the one that has it.
+    const hidden = await call("chrome_act", { tab, kind: "type", selector: "#gone", text: "lost" });
+    expect(hidden.isError).toBe(true);
+    expect(textOf(hidden)).toContain("the field is hidden");
+    expect(await evaluate("document.activeElement.value")).toBe("seen");
+
+    const set = async (value: string) =>
+      JSON.parse(
+        textOf(await ok("chrome_act", { tab, kind: "form_input", selector: "#bits", value })),
+      );
+    expect((await set("9")).note).toBeUndefined();
+    expect((await set("11")).note).toMatch(/does not allow this value.*10/);
+    await ok("chrome_close", { tab });
+  });
+
   it("says when a drag moved nothing, finds split menu items, and reads one iframe", async () => {
     const { tab } = JSON.parse(
       textOf(await ok("chrome_open", { url: `${siteOrigin}/objects` })),
