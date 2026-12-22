@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture menu</title>
+  </head>
+  <body>
+    <button id="open" type="button">Menu</button>
+    <p id="out"></p>
+    <script>
+      // The menu takes a moment, as menus that load or animate do.
+      document.getElementById("open").addEventListener("click", () => {
+        setTimeout(() => {
+          const item = document.createElement("button");
+          item.id = "item";
+          item.textContent = "Rename";
+          item.onclick = () => (document.getElementById("out").textContent = "renamed");
+          document.body.append(item);
+        }, 400);
+      });
+    </script>
+  </body>
+</html>

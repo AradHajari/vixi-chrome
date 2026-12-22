@@ -1,5 +1,5 @@
-// The "Vixi is using this tab" indicator. Bundled as a classic script (IIFE) and injected strictly into the
-// top frame of tabs currently tracked by Workspace via chrome.scripting.executeScript (never globally on <all_urls>).
+// The "Vixi is using this tab" indicator. Bundled as a classic script (IIFE) and injected by background/workspace.ts into
+// the top frame of the tabs Vixi is using, and no others.
 //
 // - One host <div> on <html> with a CLOSED shadow root: page CSS and scripts cannot reach it, and it sits outside
 //   <body>, so the page agent's snapshot / text never see it.
@@ -27,6 +27,13 @@ import {
 export type OverlayState = "active" | "idle" | "takeover" | "stopped";
 export type CursorAction =
   "move" | "click" | "dblclick" | "rightclick" | "type" | "scroll" | "hover" | "drag";
+/** A rectangle in viewport CSS px. */
+export interface Area {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
 export interface OverlayMsg {
   type: "vixi:overlay";
   op: "set" | "hide" | "show" | "interactive" | "remove" | "cursor" | "handoff";
@@ -47,6 +54,8 @@ export interface OverlayMsg {
   live?: boolean;
   state?: OverlayState;
   interactive?: boolean;
+  /** interactive: false, only if the bar is in one of these. */
+  areas?: Area[];
   /** handoff: show (true) or clear (false) the "Your turn" banner; `message` is the agent's ask, shown as text. */
   open?: boolean;
   message?: string;
@@ -67,12 +76,15 @@ const ARROW_REACH = 18; // the arrow's body reaches this far right of / below it
 const NARROW = 640; // below this width the bar spans the bottom: rest sits above it
 const BAR_CLEAR = 60;
 const BACK_MS = 600;
+const SAME_SPOT_MS = 80;
 const LIVE_STEP_MS = 40; // a live update eases over about the time until the next one
 const LIVE_HOLD_MS = 900; // a live cursor stays on the stroke this long after the last update
 const FADE_MS = 3000;
 const STILL_MS = 4000; // a status that lasts this long says "Still working…"
 const STATUS_GAP = 2800; // the same status repeated within this gap is one long step (the extension repeats it every 1.5 s)
 const ORPHAN_CHECK_MS = 2000;
+const BAR_MAX_WIDTH = 560;
+const BAR_REACH = 72; // the bar's height and distance from the bottom edge, with a margin
 const POINTER = new Set<CursorAction>([
   "click",
   "dblclick",
@@ -114,7 +126,7 @@ const CSS = `
 @keyframes vx-fade { from { opacity: 0; } }
 .dock { position: fixed; inset-inline: 0; bottom: 16px; display: flex; justify-content: center; z-index: 2147483647; pointer-events: none;
   font: 500 13px/18px "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif; }
-.bar { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 8px 8px 16px; max-width: min(92vw, 560px); white-space: nowrap;
+.bar { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 8px 8px 16px; max-width: min(92vw, ${BAR_MAX_WIDTH}px); white-space: nowrap;
   background: var(--stage-bg);
   color: var(--stage-fg); border-radius: var(--r-full); box-shadow: var(--e-2); }
 [dir=rtl] .bar { padding: 8px 16px 8px 8px; }
@@ -130,13 +142,13 @@ button:active { transform: scale(0.96); transition-duration: 80ms; }
 button:focus-visible { outline: 2px solid var(--stage-fg); outline-offset: 1px; }
 button.danger { background: var(--danger-soft); color: var(--danger); }
 button.danger:hover, button.danger:focus-visible { background: color-mix(in oklab, var(--danger) 28%, transparent); }
-.locked button { pointer-events: none; }
 /* After a few quiet seconds the bar shrinks to the logo; hover or focus brings the words and buttons back. */
 .dock.compact .bar { padding: 12px; gap: 0; pointer-events: auto; }
 .dock.compact .text, .dock.compact .btns { display: none; }
 .dock.compact:hover .bar, .dock.compact:focus-within .bar { padding: 8px 8px 8px 16px; gap: 12px; }
 [dir=rtl].dock.compact:hover .bar, [dir=rtl].dock.compact:focus-within .bar { padding: 8px 16px 8px 8px; }
 .dock.compact:hover .text, .dock.compact:hover .btns, .dock.compact:focus-within .text, .dock.compact:focus-within .btns { display: flex; }
+.dock.locked .bar, .dock.locked button { pointer-events: none; }
 @media (prefers-reduced-motion: no-preference) {
   .bar { animation: vx-rise var(--t-3) var(--ease-out) both; }
   .dock.compact:hover .text, .dock.compact:hover .btns, .dock.compact:focus-within .text, .dock.compact:focus-within .btns { animation: vx-fade var(--t-2) var(--ease-out) both; }
@@ -354,6 +366,17 @@ function build(): Api {
       compactTimer = setTimeout(() => dock.classList.add("compact"), 9000);
   };
 
+  /** Whether `a` reaches the bar at its widest (it opens when the pointer is over it). */
+  const touchesBar = (a: Area) => {
+    const half = Math.min(window.innerWidth * 0.92, BAR_MAX_WIDTH) / 2;
+    const middle = window.innerWidth / 2;
+    return (
+      a.bottom >= window.innerHeight - BAR_REACH &&
+      a.right >= middle - half &&
+      a.left <= middle + half
+    );
+  };
+
   return {
     version: VERSION,
     apply(m) {
@@ -371,7 +394,10 @@ function build(): Api {
           host.style.setProperty("visibility", "visible", "important");
           break;
         case "interactive":
-          dock.classList.toggle("locked", m.interactive === false);
+          dock.classList.toggle(
+            "locked",
+            m.interactive === false && (!m.areas || m.areas.some(touchesBar)),
+          );
           break;
         case "cursor":
           // Not while the user has the tab or Vixi was stopped.
@@ -550,8 +576,7 @@ function build(): Api {
     const show = (m: OverlayMsg): number => {
       const { w: vw, h: vh } = size();
       const action: CursorAction = m.action ?? "move";
-      // Any targeted action with coordinates (click, hover, drag, type into a field, scroll a pane) glides to the target;
-      // actions without a target (page-level scroll, unfocused typing, reading, waiting) rest in the corner.
+      // An action on something glides to it. One on the page as a whole (reading, waiting, a key press) rests in the corner.
       const pointer = (POINTER.has(action) || action === "move") && finite(m.x) && finite(m.y);
       clear();
       el.classList.remove("click");
@@ -611,8 +636,8 @@ function build(): Api {
       flip(x, y);
       if (action === "click" || action === "dblclick" || action === "rightclick") {
         wait(click, total);
-        // Repeated clicks on the same spot (e.g. clicking "Next" in a batch) still get a brief visual beat for the ripple.
-        if (total === 0 && !reduced()) total = 80;
+        // Already there (the same button clicked again): a moment between clicks, or the ripples run into one.
+        if (total === 0 && !reduced()) total = SAME_SPOT_MS;
       }
       if (action === "dblclick") wait(click, total + (reduced() ? 0 : 170));
       if (action === "drag" && m.to && finite(m.to.x) && finite(m.to.y)) {
@@ -651,7 +676,7 @@ function build(): Api {
 }
 
 if (!g.__vixiOverlay || g.__vixiOverlay.version !== VERSION) {
-  // Build the DOM lazily on the first visual op so a stray "remove" or "show" never creates host elements.
+  // Built by the first message that shows something.
   let built: Api | null = null;
   const api: Api = {
     version: VERSION,

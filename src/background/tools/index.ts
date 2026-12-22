@@ -9,7 +9,7 @@
 import { redactUrl, redactUrlFields } from "../../shared/redact";
 import { type ToolArgs, ToolError, type ToolFn } from "../dispatcher";
 import { MAX_FRAME_BYTES } from "../connection";
-import { GROUP_TITLE } from "../workspace";
+import { GROUP_TITLE, type PopupWatcher } from "../workspace";
 import { CdpDialogOpen, type CdpManager } from "./cdp";
 import {
   type Scope,
@@ -17,15 +17,18 @@ import {
   MAX_SCREENSHOT_B64,
   assertNotCovered,
   capJson,
+  closeTab,
   cdpClick,
   cdpPress,
   cdpType,
   cdpWheel,
   keySequence,
   leaveBlocked,
+  needsDebugger,
   num,
   isIllegalReturn,
   scriptPlan,
+  settleFor,
   str,
   tabInfo,
   tabTool,
@@ -36,7 +39,7 @@ import { jpegSizeB64, pngSizeB64 } from "./jpeg";
 import { modMask, parseKey } from "./keymap";
 import { agentCall, agentCallAll, frameOf } from "./page";
 import { snapshotWithFrames, textWithFrames, toTopCoords } from "./frames";
-import { BATCH_GLIDE_CAP_MS, aim, look, type Resolved } from "./cursor";
+import { aim, type Resolved } from "./cursor";
 import { devtoolsTools } from "./devtools";
 import { extraTools } from "./extra";
 import { normalizeUrl } from "./url";
@@ -277,22 +280,40 @@ function wheelOf(args: ToolArgs): { dx: number; dy: number } | null {
   }
 }
 
-/** Keys that can trigger a link/button popup tab; editing shortcuts (Meta+a/c/v/z/…) never open tabs. */
+/** Only the keys that press a link or button can open a tab; for the others (Tab, arrows, Meta+c) there is nothing to wait for. */
 export function keyMayOpenPopup(spec: string): boolean {
   const p = parseKey(spec);
   return p.down.key === "Enter" || p.down.key === " ";
 }
 
-/** Brief settle window between intermediate steps inside chrome_batch; full navigations still wait for load completion. */
-const BATCH_STEP_SETTLE_MS = 50;
+/** How long after a click or key press a page usually starts loading, and a tab it opens appears. */
+const SETTLE_MS = 350;
+const POPUP_MS = 300;
 
 export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
   const { cdp, workspace } = d;
 
-  const afterAction = async (tabId: number, s: Scope, quietMs?: number) => {
+  const afterAction = async (tabId: number, s: Scope) => {
     if (cdp.hasLog(tabId) && cdp.log(tabId).dialog) return {}; // a dialog blocks the page: do not wait for it
-    const t = await settle(tabId, { quietMs, signal: s.signal });
+    const t = await settle(tabId, { quietMs: settleFor(s, SETTLE_MS), signal: s.signal });
     return { url: t ? tabUrl(t) : "", title: t?.title ?? "" };
+  };
+
+  /**
+   * The tabs an action opened, watched for until the page has settled and for at least POPUP_MS. Between batch steps this does
+   * not wait unless one has already appeared, but the watcher runs its full time either way: a late popup still gives the
+   * user their tab back.
+   */
+  const openedTabs = async (watch: PopupWatcher, s: Scope, settled?: Promise<unknown>) => {
+    const all = Promise.all([sleep(POPUP_MS, s.signal), settled?.catch(() => undefined)])
+      .then(() => watch.collect(0, s.signal))
+      .finally(watch.stop);
+    if (s.ctx.batch?.more) {
+      all.catch(() => undefined);
+      await sleep(settleFor(s, POPUP_MS), s.signal);
+      if (!watch.caught()) return [];
+    }
+    return all;
   };
 
   const tools: Record<string, ToolFn> = {
@@ -333,6 +354,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const url = normalizeUrl(args.url);
       const foreground = args.foreground === true;
       const anchorTabId = num(args.anchor_tab);
+      const discard = (id: number) => closeTab(d, id).catch(() => undefined);
       let createdId = -1;
       const t = await navigateAndWait(
         async () => {
@@ -341,18 +363,18 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           return createdId;
         },
         { signal: ctx.signal },
-      );
+      ).catch(async (e: unknown) => {
+        if (createdId >= 0) await discard(createdId); // cancelled: the agent never learns the tab's id
+        throw e;
+      });
       await leaveBlocked(d, t, createdId, true);
       if (await showsErrorPage(t)) {
-        await chrome.tabs.remove(createdId).catch(() => undefined);
-        await workspace.onTabRemoved(createdId);
-        d.cdp.forget(createdId);
+        await discard(createdId);
         throw new ToolError(
           "unreachable",
           "The site didn't load (the address may be mistyped, or the site is down or offline).",
         );
       }
-      await workspace.pushOverlay(createdId);
       return { ...tabInfo(t, createdId), opened: true, group: GROUP_TITLE };
     },
 
@@ -361,10 +383,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       "browser.close",
       { restricted: true, noAttach: true, noActivity: true, dialogOk: true, closeOwn: true },
       async (_a, s) => {
-        const id = s.t.id;
-        await chrome.tabs.remove(id);
-        await workspace.onTabRemoved(id);
-        cdp.forget(id);
+        await closeTab(d, s.t.id);
         return { closed: true, tab_closed: true };
       },
     ),
@@ -528,78 +547,63 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         throw new ToolError("invalid", "pass ref, selector, or x and y");
       const { frameId, args: fa } = frameOf(args);
       const target = { ref: fa.ref, selector: fa.selector };
-      const midBatch = !!s.ctx.batch && !s.ctx.batch.last;
-      const settleMs = midBatch ? BATCH_STEP_SETTLE_MS : undefined;
-      const popupMs = midBatch ? BATCH_STEP_SETTLE_MS : 300;
       const watch = workspace.watchPopups(id);
       await watch.ready;
       let hit = "";
       try {
         await allowDialog(
-          trusted(
-            d,
-            id,
-            3600,
-            async () => {
-              const aimed = await aim(d, id, "click", args, {
-                maxWaitMs: s.ctx.batch ? BATCH_GLIDE_CAP_MS : undefined,
-                signal: s.signal,
-              });
-              return withCdp(
-                cdp,
-                id,
-                async () => {
-                  let x = args.x as number;
-                  let y = args.y as number;
-                  if (!byPoint) {
-                    const r = aimed ?? (await agentCall<Resolved>(id, "resolve", target, frameId));
-                    assertNotCovered(r.covered, args.force);
-                    if (!r.in_viewport || (r.width === 0 && r.height === 0)) {
-                      await agentCall(
-                        id,
-                        "click",
-                        { ...target, button, double, clicks, modifiers: args.modifiers },
-                        frameId,
-                      ); // not on screen: synthetic click
-                      return;
-                    }
-                    x = r.x;
-                    y = r.y;
-                    if (frameId && !aimed) ({ x, y } = await toTopCoords(id, frameId, x, y));
+          trusted(d, id, 3600, async () => {
+            const aimed = await aim(d, id, "click", args, {
+              brief: !!s.ctx.batch,
+              signal: s.signal,
+            });
+            return withCdp(
+              cdp,
+              id,
+              async () => {
+                let x = args.x as number;
+                let y = args.y as number;
+                if (!byPoint) {
+                  const r = aimed ?? (await agentCall<Resolved>(id, "resolve", target, frameId));
+                  assertNotCovered(r.covered, args.force);
+                  if (!r.in_viewport || (r.width === 0 && r.height === 0)) {
+                    await agentCall(
+                      id,
+                      "click",
+                      { ...target, button, double, clicks, modifiers: args.modifiers },
+                      frameId,
+                    ); // not on screen: synthetic click
+                    return;
                   }
-                  if (byPoint)
-                    hit = await agentCall<{ hit: string }>(id, "at", { x, y })
-                      .then((r) => r.hit)
-                      .catch(() => "");
-                  await cdpClick(cdp, id, x, y, button, double, clicks, modifiers);
-                },
-                async () => {
-                  await agentCall(
-                    id,
-                    "click",
-                    byPoint
-                      ? { x: args.x, y: args.y, button, double, clicks, modifiers: args.modifiers }
-                      : { ...target, button, double, clicks, modifiers: args.modifiers },
-                    frameId,
-                  );
-                },
-              );
-            },
-            s.ctx,
-          ),
+                  x = r.x;
+                  y = r.y;
+                  if (frameId && !aimed) ({ x, y } = await toTopCoords(id, frameId, x, y));
+                }
+                if (byPoint)
+                  hit = await agentCall<{ hit: string }>(id, "at", { x, y })
+                    .then((r) => r.hit)
+                    .catch(() => "");
+                await cdpClick(cdp, id, x, y, button, double, clicks, modifiers);
+              },
+              async () => {
+                await agentCall(
+                  id,
+                  "click",
+                  byPoint
+                    ? { x: args.x, y: args.y, button, double, clicks, modifiers: args.modifiers }
+                    : { ...target, button, double, clicks, modifiers: args.modifiers },
+                  frameId,
+                );
+              },
+            );
+          }),
         );
       } catch (e) {
-        await watch.collect(popupMs, s.signal).catch(() => []);
+        await watch.collect(POPUP_MS, s.signal).catch(() => []);
         throw e;
       }
-      // A tab the click opens is caught until the page settles, and for at least popupMs after the click.
-      const settled = afterAction(id, s, settleMs);
-      const [created, after] = await Promise.all([
-        Promise.all([settled.catch(() => undefined), sleep(popupMs, s.signal)]).then(() =>
-          watch.collect(0, s.signal),
-        ),
-        settled,
-      ]);
+      const settled = afterAction(id, s);
+      const [created, after] = await Promise.all([openedTabs(watch, s, settled), settled]);
       return {
         clicked: true,
         ...(hit ? { hit } : {}),
@@ -621,44 +625,37 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const submit = args.submit === true;
       const { frameId, args: fa } = frameOf(args);
       const target = fa.ref != null || fa.selector ? { ref: fa.ref, selector: fa.selector } : {};
-      const midBatch = !!s.ctx.batch && !s.ctx.batch.last;
       await allowDialog(
-        trusted(
-          d,
-          id,
-          4600,
-          async () => {
-            const aimed = await aim(d, id, "type", args, { wait: false, signal: s.signal });
-            return withCdp(
-              cdp,
-              id,
-              async () => {
-                if (target.ref != null || target.selector) {
-                  const r = aimed ?? (await agentCall<Resolved>(id, "resolve", target, frameId));
-                  assertNotCovered(r.covered, args.force);
-                }
-                const f = await agentCall<{ editable: boolean; tag: string }>(
-                  id,
-                  "focus",
-                  { ...target, clear },
-                  frameId,
-                );
-                if (!f.editable)
-                  throw new ToolError("invalid", `the element (${f.tag}) does not accept text`);
-                if (text) await cdpType(cdp, id, text);
-                if (submit) await cdpPress(cdp, id, "Enter");
-              },
-              async () => {
-                await agentCall(id, "type", { ...target, text, clear, submit }, frameId);
-              },
-            );
-          },
-          s.ctx,
-        ),
+        trusted(d, id, 4600, async () => {
+          const aimed = await aim(d, id, "type", args, { wait: false, signal: s.signal });
+          return withCdp(
+            cdp,
+            id,
+            async () => {
+              if (target.ref != null || target.selector) {
+                const r = aimed ?? (await agentCall<Resolved>(id, "resolve", target, frameId));
+                assertNotCovered(r.covered, args.force);
+              }
+              const f = await agentCall<{ editable: boolean; tag: string }>(
+                id,
+                "focus",
+                { ...target, clear },
+                frameId,
+              );
+              if (!f.editable)
+                throw new ToolError("invalid", `the element (${f.tag}) does not accept text`);
+              if (text) await cdpType(cdp, id, text);
+              if (submit) await cdpPress(cdp, id, "Enter");
+            },
+            async () => {
+              await agentCall(id, "type", { ...target, text, clear, submit }, frameId);
+            },
+          );
+        }),
       );
       return {
         typed: true,
-        ...(submit ? await afterAction(id, s, midBatch ? BATCH_STEP_SETTLE_MS : undefined) : {}),
+        ...(submit ? await afterAction(id, s) : {}),
       };
     }),
 
@@ -668,42 +665,33 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const keys = keySequence(key);
       keys.forEach((k) => parseKey(k)); // validate every key before pressing any
       const repeat = Math.max(1, Math.min(100, Math.floor(num(args.repeat) ?? 1)));
-      const midBatch = !!s.ctx.batch && !s.ctx.batch.last;
-      const popupMs = midBatch ? BATCH_STEP_SETTLE_MS : 300;
-      const mayOpen = keys.some(keyMayOpenPopup);
-      const watch = mayOpen ? workspace.watchPopups(id) : null;
+      const watch = keys.some(keyMayOpenPopup) ? workspace.watchPopups(id) : null;
       await watch?.ready;
       try {
         await allowDialog(
-          trusted(
-            d,
-            id,
-            2500,
-            async () => {
-              await aim(d, id, "press", args, { wait: false });
-              return withCdp(
-                cdp,
-                id,
-                async () => {
-                  for (let r = 0; r < repeat; r++) for (const k of keys) await cdpPress(cdp, id, k);
-                },
-                async () => {
-                  await agentCall(id, "press", { key, repeat });
-                },
-              );
-            },
-            s.ctx,
-          ),
+          trusted(d, id, 2500, async () => {
+            await aim(d, id, "press", args, { wait: false });
+            return withCdp(
+              cdp,
+              id,
+              async () => {
+                for (let r = 0; r < repeat; r++) for (const k of keys) await cdpPress(cdp, id, k);
+              },
+              async () => {
+                await agentCall(id, "press", { key, repeat });
+              },
+            );
+          }),
         );
       } catch (e) {
-        await watch?.collect(popupMs, s.signal).catch(() => []);
+        await watch?.collect(POPUP_MS, s.signal).catch(() => []);
         throw e;
       }
+      const submits = /(^|\+)(Enter|Return)$/i.test(keys[keys.length - 1]!);
+      const settled = submits ? afterAction(id, s) : undefined;
       const [created, nav] = await Promise.all([
-        watch ? watch.collect(popupMs, s.signal).catch(() => []) : [],
-        /(^|\+)(Enter|Return)$/i.test(keys[keys.length - 1]!)
-          ? afterAction(id, s, midBatch ? BATCH_STEP_SETTLE_MS : undefined)
-          : {},
+        watch ? openedTabs(watch, s, settled) : [],
+        settled ?? {},
       ]);
       return {
         pressed: true,
@@ -718,7 +706,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         throw new ToolError("invalid", "pass value or label");
       const { frameId, args: fa } = frameOf(args);
       await aim(d, s.t.id, "select", args, {
-        wait: !s.ctx.batch,
+        brief: !!s.ctx.batch,
         signal: s.signal,
       });
       const r = await agentCall<{ selected: string }>(
@@ -873,14 +861,9 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
             if (r.result.unserializableValue != null) return r.result.unserializableValue;
             return r.result.type === "undefined" ? null : (r.result.value ?? null);
           },
-          async () => {
-            // No injected-script fallback: Chrome Web Store policy forbids eval() of a string that came from the network, and
-            // only the Debugger API is exempt. Without the debugger on this tab, evaluate is off.
-            throw new ToolError(
-              "not_allowed",
-              "page scripts need Chrome's debugger, which isn't attached to this tab; use the other browser tools here",
-            );
-          },
+          // No injected-script fallback: Chrome Web Store policy forbids eval() of a string that came from the network, and
+          // only the Debugger API is exempt.
+          async () => needsDebugger(cdp, id, "browser.evaluate"),
         ),
       );
       return capJson(value === undefined ? null : value);
@@ -902,21 +885,14 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
             "invalid",
             "pass text, selector, gone, url_contains, network_idle or ms",
           );
-        const t = args.tab != null ? await workspace.resolveTab(args.tab) : null;
-        if (t?.id != null) await workspace.assertAllowed(t.id);
-        const link = workspace.link(t?.id ?? null, ctx.signal);
-        const endLook =
-          t?.id != null && workspace.stateOf(t.id) === "active"
-            ? look(d, t.id, "waiting")
-            : undefined;
-        try {
-          await sleep(ms, link.signal);
-        } finally {
-          endLook?.();
-          link.done();
-          if (t?.id != null) workspace.leave(t.id);
-        }
-        return { found: true, waited_ms: Date.now() - started };
+        const wait = async (signal: AbortSignal) => {
+          await sleep(ms, signal);
+          return { found: true, waited_ms: Date.now() - started };
+        };
+        if (args.tab == null) return wait(ctx.signal);
+        return tabTool(d, "browser.wait", { restricted: true, dialogOk: true }, (_a, s) =>
+          wait(s.signal),
+        )(args, ctx);
       }
       return tabTool(d, "browser.wait", {}, async (a, s) => {
         const id = s.t.id;
@@ -956,11 +932,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           if (a.url_contains != null) ok = ok && tabUrl(cur).includes(str(a.url_contains));
           if (a.network_idle === true) {
             // Only an attached debugger sees requests; without one, "nothing in flight" would be a guess.
-            if (!(await cdp.ensure(id)))
-              throw new ToolError(
-                "not_allowed",
-                "network_idle needs Chrome's debugger on this tab (it is not available right now): wait for text or a selector instead",
-              );
+            if (!(await cdp.ensure(id))) needsDebugger(cdp, id, "network_idle");
             const log = cdp.log(id);
             const quiet =
               log.inflight.size === 0 && Date.now() - Math.max(log.lastNetAt, log.attachedAt) > 600;

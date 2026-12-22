@@ -6,6 +6,7 @@ import {
   MAX_TIMEOUT_S,
   ToolCallError,
 } from "./bridge";
+import { BATCH_STEPS } from "../shared/batch";
 import type { CallResult, ToolDef } from "./mcp";
 import type { DeviceStore, PairingCodes } from "./store";
 import { readUploads, uploadRoots } from "./upload";
@@ -30,6 +31,22 @@ const findTab = (d: DeviceView, tab: string | number) => {
   return hits.length === 1 ? hits[0] : undefined;
 };
 
+/** A paired browser by id or label. Of several with one label (an old pairing and its replacement), the one that is online. */
+function findDevice(devices: DeviceView[], name: string): DeviceView | { error: string } {
+  const byId = devices.find((d) => d.deviceId === name);
+  if (byId) return byId;
+  const named = devices.filter((d) => d.label.toLowerCase() === name.toLowerCase());
+  const online = named.filter((d) => d.online);
+  if (online.length > 1)
+    return {
+      error: `Several online browsers are named "${name}" (${online.map((d) => d.deviceId).join(", ")}). Pass the deviceId.`,
+    };
+  return (
+    online[0] ??
+    named[0] ?? { error: `No paired browser matches "${name}". chrome_status lists them.` }
+  );
+}
+
 /**
  * Explicit deviceId (id or label) wins and is never swapped for another browser. Otherwise the default when online, else
  * the only online browser; a tab named by URL or title that browser lacks is looked for in the other online browsers. A
@@ -46,24 +63,8 @@ export function resolveTarget(input: {
     return { deviceId: d.deviceId, ...(t ? { tabId: t.tabId } : {}) };
   };
   if (input.deviceId !== undefined) {
-    const want = input.deviceId.toLowerCase();
-    const byId = input.devices.find((x) => x.deviceId === input.deviceId);
-    let d = byId;
-    if (!d) {
-      const byLabel = input.devices.filter((x) => x.label.toLowerCase() === want);
-      if (byLabel.length === 1) d = byLabel[0];
-      else if (byLabel.length > 1) {
-        const liveMatches = byLabel.filter((x) => x.online);
-        if (liveMatches.length === 1) d = liveMatches[0];
-        else if (liveMatches.length > 1) {
-          return {
-            error: `Several online browsers are named "${input.deviceId}" (${liveMatches.map((x) => x.deviceId).join(", ")}). Pass the deviceId.`,
-          };
-        } else d = byLabel[0];
-      }
-    }
-    if (!d)
-      return { error: `No paired browser matches "${input.deviceId}". chrome_status lists them.` };
+    const d = findDevice(input.devices, input.deviceId);
+    if ("error" in d) return d;
     if (!d.online)
       return {
         error: `${d.label} is offline. Ask the user to open that browser, or omit deviceId.`,
@@ -213,27 +214,6 @@ const schema = (properties: Args, required: string[] = []) => ({
 const READ = { readOnlyHint: true, openWorldHint: true } as const;
 const ACT = { readOnlyHint: false, destructiveHint: true, openWorldHint: true } as const;
 const LOCAL = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
-
-/** Steps chrome_batch runs. Anything with its own approval-worthy tool (evaluate, upload, close) is left out, so a client
- * that gates that tool cannot be bypassed through a batch. */
-export const BATCH_STEPS = new Set([
-  "navigate",
-  "click",
-  "type",
-  "press",
-  "hover",
-  "select",
-  "scroll",
-  "drag",
-  "form_input",
-  "mouse",
-  "draw",
-  "wait",
-  "dialog",
-  "snapshot",
-  "text",
-  "find",
-]);
 
 const handoffMs = (args: Args) =>
   typeof args.timeoutMs === "number" && args.timeoutMs > 0 ? args.timeoutMs : 300_000;
@@ -539,22 +519,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       ),
       annotations: { ...LOCAL, idempotentHint: true },
       run: async (args) => {
-        const want = String(args.deviceId ?? "");
-        const devices = bridge.devices();
-        let d = devices.find((x) => x.deviceId === want);
-        if (!d) {
-          const byLabel = devices.filter((x) => x.label.toLowerCase() === want.toLowerCase());
-          const liveMatches = byLabel.filter((x) => x.online);
-          if (byLabel.length === 1) d = byLabel[0];
-          else if (liveMatches.length === 1) d = liveMatches[0];
-          else if (liveMatches.length > 1) {
-            return text(
-              `Several online browsers are named "${want}" (${liveMatches.map((x) => x.deviceId).join(", ")}). Pass the deviceId.`,
-              true,
-            );
-          } else d = byLabel[0];
-        }
-        if (!d) return text(`No paired browser matches "${want}".`, true);
+        const d = findDevice(bridge.devices(), String(args.deviceId ?? ""));
+        if ("error" in d) return text(d.error, true);
         store.setDefault(d.deviceId);
         return text(`Default browser: ${d.label} (${d.deviceId}).`);
       },

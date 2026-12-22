@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Workspace, agentTabCreateOptions, pickWorkspaceWindow } from "../src/background/workspace";
+import { Workspace, pickWorkspaceWindow } from "../src/background/workspace";
 
 const win = (id: number, o: Partial<chrome.windows.Window> = {}) =>
   ({ id, type: "normal", incognito: false, ...o }) as chrome.windows.Window;
@@ -115,20 +115,6 @@ describe("workspace window choice", () => {
     expect(createWindow).toHaveBeenCalledTimes(1);
     expect(createTab).toHaveBeenCalledTimes(1);
     expect(t1.windowId).toBe(t2.windowId);
-  });
-
-  it("opens in the background by default and forwards optional insertion index", () => {
-    expect(agentTabCreateOptions("https://example.com", 7, false)).toEqual({
-      url: "https://example.com",
-      windowId: 7,
-      active: false,
-    });
-    expect(agentTabCreateOptions("https://example.com", 7, false, 3)).toEqual({
-      url: "https://example.com",
-      windowId: 7,
-      active: false,
-      index: 3,
-    });
-    expect(agentTabCreateOptions("https://example.com", 7, true).active).toBe(true);
+    expect(createTab).toHaveBeenCalledWith(expect.objectContaining({ active: false }));
   });
 });

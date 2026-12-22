@@ -24,8 +24,8 @@ export interface Aim {
 const MAX_NAME = 40;
 /** The longest the real input waits for the cursor to arrive (the glide is 260-450 ms; a drag adds its second leg). */
 export const MAX_GLIDE_MS = 800;
-/** Short cap for intermediate/batched pointer steps so active-tab batches stay brisk while still gliding visibly. */
-export const BATCH_GLIDE_CAP_MS = 90;
+/** The same in a batch, where up to 50 of them would add up: the click lands while the cursor is still arriving. */
+export const BRIEF_GLIDE_MS = 90;
 
 /** One line, no control characters, at most `max` characters (an ellipsis marks the cut). Empty for non-strings. */
 export function clipName(v: unknown, max = MAX_NAME): string {
@@ -132,7 +132,7 @@ const ACTION: Record<CursorKind, CursorAction> = {
   press: "move",
   navigate: "move",
 };
-/** Of these only a mouse action moves the cursor to the target; the rest is a status at rest in the corner (page/overlay.ts). */
+/** The cursor goes to whatever has a point; `move` without one is a status at rest in the corner (page/overlay.ts). */
 function mouseAction(kind: CursorKind, args: ToolArgs): CursorAction {
   if (kind === "click" && args.double === true) return "dblclick";
   if (kind === "click" && args.button === "right") return "rightclick";
@@ -183,8 +183,8 @@ export interface AimOpts {
   scrollTo?: boolean;
   /** Wait for the cursor to arrive before the real input (default true). */
   wait?: boolean;
-  /** Cap the wait in ms (defaults to MAX_GLIDE_MS). */
-  maxWaitMs?: number;
+  /** Wait only BRIEF_GLIDE_MS (a batch step). */
+  brief?: boolean;
   signal?: AbortSignal;
 }
 
@@ -243,7 +243,7 @@ export async function aim(
         () => false,
       ));
     if (shown && o.wait !== false) {
-      await sleep(Math.min(ms, o.maxWaitMs ?? MAX_GLIDE_MS), o.signal);
+      await sleep(Math.min(ms, o.brief ? BRIEF_GLIDE_MS : MAX_GLIDE_MS), o.signal);
       return null; // the page had time to move
     }
     return at?.resolved ? { ...at.resolved, x: at.x, y: at.y } : null;

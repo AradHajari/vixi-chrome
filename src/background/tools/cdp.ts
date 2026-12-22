@@ -1,13 +1,12 @@
-// chrome.debugger (CDP 1.3) session manager, attached lazily per tab.
+// chrome.debugger (CDP 1.3) sessions, attached to a tab when a call first needs them.
 //
-// Debugger-only capabilities are isolated here: when DevTools or another extension holds the tab, or
-// when Chrome's debugging infobar detaches CDP (`canceled_by_user`), we enter a short re-attach cooldown
-// and let callers fall back cleanly to `chrome.scripting` rather than aborting unrelated work or fighting
-// Chrome's infobar in a loop. Explicit user Stop / Take over live solely in Workspace.
+// The debugger can be unavailable: another extension has the tab, or the user dismissed Chrome's debugging bar. Vixi then
+// leaves it alone for DETACH_COOLDOWN_MS, and the tools that can do without it use chrome.scripting (common.ts, withCdp).
 //
-// Tabs in an active Workspace session stay pinned so console/network logs and focus emulation survive
-// between calls. Vixi-owned tabs linger up to WORK_IDLE_MS after going quiet so Chrome's browser-wide
-// debugging bar stays steady while the model thinks, then detaches once all work stops.
+// A tab in use is PINNED: the debugger stays, so the console and network history and focus emulation last between calls. A
+// tab Vixi opened then LINGERS until Vixi has made no call in any tab for WORK_IDLE_MS. Chrome shows its "started debugging
+// this browser" bar in every window while any debugger is attached, and each time it comes or goes every page is resized,
+// so it should come once and go once, not between calls while the model thinks.
 import { ENABLE_COMMANDS, TabLog } from "./logs";
 
 export class CdpUnavailable extends Error {}
@@ -58,9 +57,8 @@ export class CdpManager {
       if (s?.timer) clearTimeout(s.timer);
       this.sessions.delete(source.tabId);
       this.lingering.delete(source.tabId);
-      // Chrome's DetachReason only reports "target_closed" or "canceled_by_user" (which covers infobar dismissal,
-      // DevTools replacement, and internal target detaches). Cool down re-attach so we never fight Chrome's infobar,
-      // while non-CDP fallbacks continue uninterrupted.
+      // The user pressed Cancel or the × on Chrome's debugging bar. Chrome reports both the same way, and the × is mostly
+      // pressed to be rid of the bar, so this pauses the debugger and not the agent: Stop, in the tab's own bar, does that.
       if (reason === "canceled_by_user") {
         this.blocked.set(source.tabId, this.now() + DETACH_COOLDOWN_MS);
       }
@@ -83,16 +81,18 @@ export class CdpManager {
     return !!this.api;
   }
 
-  /** Clears a re-attach cooldown (e.g. when the user explicitly hands a tab back to Vixi). */
+  /** The user gave the tab back to Vixi: no need to wait out the pause. */
   clearBlock(tabId: number): void {
     this.blocked.delete(tabId);
   }
 
+  /** Milliseconds until the debugger may be attached to the tab again. */
+  blockedFor(tabId: number): number {
+    return Math.max(0, (this.blocked.get(tabId) ?? 0) - this.now());
+  }
+
   usable(tabId: number): boolean {
-    if (!this.api) return false;
-    const until = this.blocked.get(tabId);
-    if (until && until > this.now()) return false;
-    return true;
+    return !!this.api && this.blockedFor(tabId) === 0;
   }
 
   isAttached(tabId: number): boolean {
@@ -123,7 +123,7 @@ export class CdpManager {
     }
   }
 
-  /** `linger`: a Vixi-owned tab kept attached until global work goes quiet (WORK_IDLE_MS). */
+  /** `linger`: a tab Vixi opened, kept attached until Vixi's work goes quiet (see the top of this file). */
   unpin(tabId: number, linger = false): void {
     if (!this.pinned.delete(tabId)) return;
     if (linger) this.lingering.add(tabId);
@@ -163,8 +163,8 @@ export class CdpManager {
         await api.attach({ tabId }, "1.3");
       } catch (e) {
         const msg = (e as Error)?.message ?? String(e);
-        // Chrome keeps this extension's debugger attached across an MV3 service-worker restart:
-        // only the owning extension can send commands to it.
+        // The debugger outlives a restart of the service worker. Only its owner's commands go through, so this tells
+        // Vixi's own session from someone else's.
         const ours =
           /already attached/i.test(msg) &&
           (await api.sendCommand({ tabId }, "Page.enable").then(
@@ -250,6 +250,10 @@ export class CdpManager {
     if (s.timer) clearTimeout(s.timer);
     this.sessions.delete(tabId);
     this.lingering.delete(tabId);
+    if (s.attaching) {
+      await s.attaching.catch(() => undefined); // nothing to detach before that
+      if (this.sessions.has(tabId)) return; // a new call wants it again
+    }
     try {
       await this.api?.detach({ tabId });
     } catch {
@@ -273,7 +277,10 @@ export class CdpManager {
     await this.sweep();
   }
 
-  /** Detaches debuggers left orphaned by an MV3 service-worker restart (never touches DevTools or pinned tabs). */
+  /**
+   * Lets go of debuggers a restarted service worker lost track of, or Chrome's bar would stay up for good. Detaching can only
+   * end Vixi's own sessions. A pinned tab is in use: its next call takes the debugger back.
+   */
   async sweep(): Promise<void> {
     const targets = await this.api?.getTargets?.().catch(() => []);
     for (const t of targets ?? []) {

@@ -364,6 +364,34 @@ describe("overlay cursor", () => {
   });
 });
 
+describe("the bar while Vixi sends real input", () => {
+  const locked = () => shadow.querySelector(".dock")!.classList.contains("locked");
+  const box = (left: number, top: number, right: number, bottom: number) => ({
+    left,
+    top,
+    right,
+    bottom,
+  });
+
+  it("lets clicks through to the page under it, and keeps Stop usable when the input goes elsewhere", () => {
+    send({ op: "interactive", interactive: false }); // a click whose place is not known yet
+    expect(locked()).toBe(true);
+    send({ op: "interactive", interactive: true });
+    expect(locked()).toBe(false);
+    // In a 1000 x 700 page the bar is at the bottom, in the middle.
+    send({ op: "interactive", interactive: false, areas: [box(100, 100, 900, 500)] });
+    expect(locked()).toBe(false);
+    send({ op: "interactive", interactive: false, areas: [box(0, 660, 60, 700)] });
+    expect(locked()).toBe(false);
+    send({
+      op: "interactive",
+      interactive: false,
+      areas: [box(0, 0, 9, 9), box(400, 300, 450, 680)],
+    });
+    expect(locked()).toBe(true);
+  });
+});
+
 describe("an indicator the extension can no longer clear", () => {
   const onPage = () => document.querySelector("[data-vixi-overlay]") !== null;
   const runtime = () =>

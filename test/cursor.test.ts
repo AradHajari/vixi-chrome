@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  BATCH_GLIDE_CAP_MS,
+  BRIEF_GLIDE_MS,
   aim,
   clipName,
   cursorLabel,
@@ -237,14 +237,14 @@ describe("aim (the message flow of a tool call)", () => {
     expect(sent[1]).toMatchObject({ action: "rightclick", labelKey: "rightclickAny", x: 5, y: 6 });
   });
 
-  it("caps glide wait to maxWaitMs (used for snappy active-tab chrome_batch steps)", async () => {
+  it("waits only a moment for the glide in a batch", async () => {
     const { sent, d } = deps("active", 450);
     const t0 = Date.now();
-    await aim(d, 1, "click", { x: 120, y: 80 }, { maxWaitMs: 30 });
+    await aim(d, 1, "click", { x: 120, y: 80 }, { brief: true });
     const elapsed = Date.now() - t0;
     expect(elapsed).toBeGreaterThanOrEqual(25);
     expect(elapsed).toBeLessThan(200);
-    expect(BATCH_GLIDE_CAP_MS).toBeLessThanOrEqual(100);
+    expect(BRIEF_GLIDE_MS).toBeLessThanOrEqual(100);
     expect(sent).toHaveLength(1);
   });
 

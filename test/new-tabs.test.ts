@@ -92,7 +92,7 @@ describe("tabs opened while Vixi clicks", () => {
     await watch.ready;
     open(30, 10);
     expect(await watch.collect(0)).toEqual([]);
-    expect(ws.isOwned(30)).toBe(false);
+    expect(ws.get(30)?.owned).toBeFalsy();
     expect(updateTab).not.toHaveBeenCalled();
   });
 
@@ -104,8 +104,8 @@ describe("tabs opened while Vixi clicks", () => {
     open(30, 10, { url: "https://popup.example/" });
     open(31, 10, { url: "https://user.example/" }); // the user's own, at the same moment: one window.open, one tab
     expect((await watch.collect(0)).map((t) => t.tab)).toEqual(["30"]);
-    expect(ws.isOwned(30)).toBe(true);
-    expect(ws.isOwned(31)).toBe(false);
+    expect(ws.get(30)?.owned).toBe(true);
+    expect(ws.get(31)?.owned).toBeFalsy();
     expect(updateTab).toHaveBeenCalledWith(10, { active: true });
   });
 
@@ -114,7 +114,7 @@ describe("tabs opened while Vixi clicks", () => {
     const watch = ws.watchPopups(20);
     open(30, 20);
     await watch.collect(0);
-    expect(ws.isOwned(30)).toBe(true);
+    expect(ws.get(30)?.owned).toBe(true);
   });
 
   it("counts a window open credited to Vixi's tab in either arrival order so it cannot adopt the user's tab too", async () => {
@@ -125,8 +125,8 @@ describe("tabs opened while Vixi clicks", () => {
     windowOpen();
     open(31, 10); // the user's own, at the same moment
     expect((await watch.collect(0)).map((t) => t.tab)).toEqual(["30"]);
-    expect(ws.isOwned(30)).toBe(true);
-    expect(ws.isOwned(31)).toBe(false);
+    expect(ws.get(30)?.owned).toBe(true);
+    expect(ws.get(31)?.owned).toBeFalsy();
   });
 
   it("restores focus to the user's window when a popup opens in a separate popup window", async () => {
@@ -170,7 +170,7 @@ describe("tabs opened while Vixi clicks", () => {
     const ac = new AbortController();
     ac.abort(new Error("stopped"));
     await expect(watch.collect(300, ac.signal)).rejects.toThrow("stopped");
-    expect(ws.isOwned(30)).toBe(false);
+    expect(ws.get(30)?.owned).toBeFalsy();
   });
 
   it("passive onTabCreated restores user active tab only while Vixi is actively busy on the opener, never when idle or in takeover", async () => {
@@ -187,7 +187,7 @@ describe("tabs opened while Vixi clicks", () => {
       url: "https://user-clicked.example/",
     } as chrome.tabs.Tab);
     expect(updateTab).not.toHaveBeenCalled();
-    expect(ws.isOwned(41)).toBe(false);
+    expect(ws.get(41)?.owned).toBeFalsy();
 
     // Actively busy (Vixi is running a tool on tab 20): restore user's tab 10 immediately.
     const link = ws.link(20, new AbortController().signal);

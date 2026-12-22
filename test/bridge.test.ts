@@ -6,13 +6,12 @@ import { type Badge, BrowserNode } from "../src/background/node";
 import { memoryKV } from "../src/background/store";
 import { assertNotCovered } from "../src/background/tools/common";
 import {
-  BATCH_TOOLS,
   drawPath,
   handoffs,
   runBatch,
+  TARGET_WAIT_MS,
   waitForHandoff,
 } from "../src/background/tools/extra";
-import { BATCH_STEPS } from "../src/mcp/tools";
 import { FakeWebSocket, fakeFetch, flush, TEST_SERVER_KEY } from "./helpers";
 
 const ctx = () => ({ callId: "c1", tool: "browser.batch", signal: new AbortController().signal });
@@ -26,7 +25,7 @@ describe("browser.batch", () => {
     },
     "browser.type": async (a) => {
       calls.push(["type", a]);
-      throw new ToolError("covered", "covered by div");
+      throw new ToolError("invalid", "does not accept text");
     },
     "browser.snapshot": async (a) => ({
       snapshot: "- button [ref=e1]",
@@ -45,7 +44,11 @@ describe("browser.batch", () => {
     const r = await runBatch(tools, { tab: "5", steps }, ctx());
     expect(r.ok).toBe(false);
     expect(r.results).toEqual([
-      { tool: "browser.type", ok: false, error: { code: "covered", message: "covered by div" } },
+      {
+        tool: "browser.type",
+        ok: false,
+        error: { code: "invalid", message: "does not accept text" },
+      },
     ]);
     expect(calls).toEqual([["type", { tab: "5", ref: "e2", text: "x" }]]);
   });
@@ -91,7 +94,6 @@ describe("browser.batch", () => {
       ctx(),
     );
     expect(r.results[0]).toMatchObject({ ok: false, error: { code: "not_allowed" } });
-    expect([...BATCH_TOOLS].sort()).toEqual([...BATCH_STEPS].map((n) => `browser.${n}`).sort());
   });
 
   it("refuses nested batches", async () => {
@@ -105,29 +107,56 @@ describe("browser.batch", () => {
     expect(short.results[0]).toMatchObject({ ok: false, error: { code: "invalid" } });
   });
 
-  it("marks intermediate vs final batch steps in ToolContext so steps skip redundant waits", async () => {
-    const seen: Array<{ step: number; total: number; last: boolean } | undefined> = [];
-    const rec = {
-      "browser.click": async (
-        _a: unknown,
-        c: { batch?: { step: number; total: number; last: boolean } },
-      ) => {
-        seen.push(
-          c.batch ? { step: c.batch.step, total: c.batch.total, last: c.batch.last } : undefined,
-        );
-        return { clicked: true };
-      },
+  it("ends when the user presses Stop, even with continueOnError, and takes no snapshot", async () => {
+    let calls = 0;
+    const stopped: ToolFn = async () => {
+      calls++;
+      throw new ToolError("user_stopped", "The user pressed Stop on this tab.");
     };
-    await runBatch(
-      rec,
-      { steps: [{ tool: "click" }, { tool: "click" }, { tool: "click" }] },
+    const r = await runBatch(
+      { ...tools, "browser.click": stopped },
+      { steps: Array(3).fill({ tool: "click" }), continueOnError: true, snapshot: true },
       ctx(),
     );
-    expect(seen).toEqual([
-      { step: 0, total: 3, last: false },
-      { step: 1, total: 3, last: false },
-      { step: 2, total: 3, last: true },
-    ]);
+    expect(r).toMatchObject({ ok: false, results: [{ error: { code: "user_stopped" } }] });
+    expect(calls).toBe(1);
+    expect(r).not.toHaveProperty("snapshot");
+  });
+
+  it("tells each step whether another follows, so only the last waits for the page to settle", async () => {
+    const more: unknown[] = [];
+    const click: ToolFn = async (_a, c) => void more.push(c.batch?.more);
+    await runBatch({ "browser.click": click }, { steps: Array(3).fill({ tool: "click" }) }, ctx());
+    expect(more).toEqual([true, true, false]);
+  });
+
+  it("waits for a target the step before is still bringing up, but not for a ref that is gone", async () => {
+    vi.useFakeTimers();
+    try {
+      const run = async (code: string, args: object, failures: number) => {
+        let calls = 0;
+        const click: ToolFn = async () => {
+          if (++calls <= failures) throw new ToolError(code, "not yet");
+          return { clicked: true };
+        };
+        const out = runBatch(
+          { "browser.click": click },
+          { steps: [{ tool: "click", args }] },
+          ctx(),
+        );
+        await vi.runAllTimersAsync();
+        return { ok: (await out).ok, calls };
+      };
+      expect(await run("no_element", { selector: "#item" }, 5)).toEqual({ ok: true, calls: 6 });
+      expect(await run("covered", { ref: "e4" }, 5)).toEqual({ ok: true, calls: 6 });
+      expect(await run("no_element", { ref: "e4" }, 5)).toEqual({ ok: false, calls: 1 });
+      expect(await run("invalid", { selector: "#item" }, 5)).toEqual({ ok: false, calls: 1 });
+      const never = await run("no_element", { selector: "#item" }, Infinity);
+      expect(never.ok).toBe(false);
+      expect(never.calls).toBeLessThanOrEqual(TARGET_WAIT_MS / 100 + 1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -483,6 +512,21 @@ describe("pairing and connecting", () => {
     const cancel = vi.spyOn(node.dispatcher, "cancelRunning");
     await node.setPaused(true);
     expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("pausing lets go of the agent's tabs even while the connection is down", async () => {
+    const { node, local, badges } = makeNode();
+    await local.set("paired", {
+      server: "http://localhost:19990",
+      deviceId: "d",
+      token: "t",
+      serverKey: TEST_SERVER_KEY,
+    });
+    await node.init(); // connecting: the fake socket never opens
+    expect(badges.at(-1)).toBe("reconnecting");
+    await local.set("settings", { paused: true });
+    await node.setPaused(true);
+    expect(badges.at(-1)).toBe("paused"); // index.ts releases every tab on it
   });
 
   it("a failed re-pair keeps the existing pairing", async () => {

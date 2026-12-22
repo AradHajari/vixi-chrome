@@ -65,6 +65,14 @@ export interface NodeDeps {
   probeMs?: number;
 }
 
+/** Paused comes before the connection's state: pausing lets go of the agent's tabs, connected or not (index.ts, setBadge). */
+function badgeOf(s: Status): Badge {
+  if (s.phase === "unpaired" || s.phase === "revoked") return "off";
+  if (s.paused) return "paused";
+  if (s.phase !== "online") return "reconnecting";
+  return s.activity ? "busy" : "online";
+}
+
 export class BrowserNode {
   status: Status = {
     phase: "unpaired",
@@ -137,18 +145,7 @@ export class BrowserNode {
     };
     const s = this.status;
     // Pairing keeps the badge it had: a re-pair from a working connection must not release the agent's tabs.
-    if (s.phase !== "pairing")
-      this.d.setBadge(
-        s.phase !== "online"
-          ? s.phase === "connecting" || s.phase === "offline"
-            ? "reconnecting"
-            : "off"
-          : s.paused
-            ? "paused"
-            : s.activity
-              ? "busy"
-              : "online",
-      );
+    if (s.phase !== "pairing") this.d.setBadge(badgeOf(s));
     await this.d.session.set(STATUS_KEY, s).catch(() => undefined);
     this.d.broadcast?.(s);
   }

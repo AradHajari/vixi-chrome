@@ -1,7 +1,17 @@
 // Multi-step and pointer tools: browser.batch (many steps, one round trip), browser.draw (smooth pointer strokes),
 // browser.mouse (raw pointer primitives) and browser.handoff (hand the tab to the user until they press Continue).
 import { type ToolArgs, type ToolContext, ToolError, type ToolFn } from "../dispatcher";
-import { type ToolDeps, num, str, tabTool, trusted, withCdp } from "./common";
+import {
+  type ToolDeps,
+  needsDebugger,
+  num,
+  str,
+  strokeArea,
+  tabTool,
+  trusted,
+  withCdp,
+} from "./common";
+import { BATCH_STEPS } from "../../shared/batch";
 import { modMask } from "./keymap";
 import { agentCall } from "./page";
 import { sleep, tabUrl } from "./tabs";
@@ -122,35 +132,6 @@ const buttonOf = (v: unknown) => {
   if (!(b in BUTTONS)) throw new ToolError("invalid", "button must be left, right or middle");
   return b;
 };
-const needsDebugger = (tool: string) => async (): Promise<never> => {
-  throw new ToolError(
-    "not_allowed",
-    `${tool} needs Chrome's debugger on this tab (it is not available right now)`,
-  );
-};
-
-/** What a batch step may run: the same steps as chrome_batch (src/mcp/tools.ts BATCH_STEPS), whoever sends the batch. */
-export const BATCH_TOOLS = new Set(
-  [
-    "navigate",
-    "click",
-    "type",
-    "press",
-    "hover",
-    "select",
-    "scroll",
-    "drag",
-    "form_input",
-    "mouse",
-    "draw",
-    "wait",
-    "dialog",
-    "snapshot",
-    "text",
-    "find",
-  ].map((n) => `browser.${n}`),
-);
-
 export interface BatchStepResult {
   tool: string;
   ok: boolean;
@@ -158,32 +139,29 @@ export interface BatchStepResult {
   error?: { code: string; message: string };
 }
 
-const TRUSTED_BATCH_TOOLS = new Set([
-  "browser.click",
-  "browser.type",
-  "browser.press",
-  "browser.hover",
-  "browser.drag",
-  "browser.mouse",
-  "browser.draw",
-]);
+/** How long a step waits for its target: the step before it is often what brings it up (a menu, a dialog, an overlay closing). */
+export const TARGET_WAIT_MS = 2000;
+const TARGET_POLL_MS = 100;
+
+/** The target is not there yet, or something is still on top of it. A ref names an element that existed: waiting cannot bring it back. */
+const targetNotReady = (e: unknown, args: ToolArgs) =>
+  e instanceof ToolError && (e.code === "covered" || (e.code === "no_element" && args.ref == null));
+
+const asError = (e: unknown) => ({
+  code: e instanceof ToolError ? e.code : "invalid",
+  message: (e as Error)?.message ?? String(e),
+});
 
 /**
- * browser.batch: steps in order, fail-fast unless continueOnError. Every step runs against the batch's `tab` unless it names
- * its own: a step that opens a new tab does not move later steps there (the result echoes the batch `tab`).
+ * browser.batch: steps in order, up to the first that fails unless continueOnError. Every step runs in the batch's `tab`
+ * unless it names its own: a step that opens a new tab does not move the later ones there.
  */
-export async function runBatch(
-  tools: Record<string, ToolFn>,
-  args: ToolArgs,
-  ctx: ToolContext,
-  d?: ToolDeps,
-) {
-  const steps = args.steps;
+export async function runBatch(tools: Record<string, ToolFn>, args: ToolArgs, ctx: ToolContext) {
+  const { steps, tab } = args;
   if (!Array.isArray(steps) || steps.length === 0)
     throw new ToolError("invalid", "steps must be a non-empty array of {tool, args}");
   if (steps.length > 50) throw new ToolError("invalid", "at most 50 steps per batch");
-  const tab = args.tab;
-  const results: BatchStepResult[] = [];
+  const inTab = tab != null ? { tab } : {};
   // Each step reports where the tab is; say it again only when it changed (a long batch repeated it for every click).
   let page = "";
   const samePage = (result: unknown) => {
@@ -198,110 +176,65 @@ export async function runBatch(
     return rest;
   };
 
-  // Resolve the shared batch tab once so we hold a single `trusted()` lock across all steps on that tab instead of
-  // toggling `agentCall("busy")` + overlay click-through twice per step.
-  let batchTabId: number | undefined;
-  if (d) {
-    const resolved = await d.workspace.resolveTab(tab).catch(() => null);
-    if (resolved?.id != null) batchTabId = resolved.id;
-  }
-  const needsTrustedLock =
-    d != null &&
-    batchTabId != null &&
-    steps.some((raw) => {
-      const named = str((raw as { tool?: unknown } | null)?.tool);
-      const tool = !named || tools[named] || named.includes(".") ? named : `browser.${named}`;
-      return TRUSTED_BATCH_TOOLS.has(tool);
+  const runStep = async (raw: unknown, i: number): Promise<BatchStepResult> => {
+    const step = (raw ?? {}) as { tool?: unknown; args?: unknown };
+    const named = str(step.tool);
+    const tool = !named || tools[named] || named.includes(".") ? named : `browser.${named}`;
+    const refused = (code: string, message: string) => ({
+      tool,
+      ok: false,
+      error: { code, message },
     });
-
-  const runSteps = async (trustedTabId?: number) => {
-    for (const [i, raw] of steps.entries()) {
-      if (ctx.signal.aborted) throw ctx.signal.reason;
-      const step = (raw ?? {}) as { tool?: unknown; args?: unknown };
-      const named = str(step.tool);
-      const tool = !named || tools[named] || named.includes(".") ? named : `browser.${named}`;
-      const stepArgs =
-        step.args && typeof step.args === "object" && !Array.isArray(step.args)
-          ? (step.args as ToolArgs)
-          : {};
-      let r: BatchStepResult;
-      const fn = tools[tool];
-      if (tool === "browser.batch")
-        r = {
-          tool,
-          ok: false,
-          error: { code: "invalid", message: "browser.batch cannot be nested" },
-        };
-      else if (!fn)
-        r = {
-          tool,
-          ok: false,
-          error: { code: "unknown_tool", message: `no tool ${JSON.stringify(tool)}` },
-        };
-      else if (!BATCH_TOOLS.has(tool))
-        r = {
-          tool,
-          ok: false,
-          error: {
-            code: "not_allowed",
-            message: `${tool} cannot run in a batch: call it on its own`,
-          },
-        };
-      else {
-        try {
-          const result = await fn(
-            { ...(tab != null ? { tab } : {}), ...stepArgs },
-            {
-              ...ctx,
-              callId: `${ctx.callId}#${i}`,
-              tool,
-              batch: {
-                step: i,
-                total: steps.length,
-                last: i === steps.length - 1,
-                tabId: batchTabId,
-                trustedTabId,
-              },
-            },
-          );
-          r = { tool, ok: true, result: samePage(result) };
-        } catch (e) {
-          if (ctx.signal.aborted) throw ctx.signal.reason;
-          r = {
-            tool,
-            ok: false,
-            error:
-              e instanceof ToolError
-                ? { code: e.code, message: e.message }
-                : { code: "invalid", message: (e as Error)?.message ?? String(e) },
-          };
-        }
+    if (tool === "browser.batch") return refused("invalid", "browser.batch cannot be nested");
+    const fn = tools[tool];
+    if (!fn) return refused("unknown_tool", `no tool ${JSON.stringify(tool)}`);
+    if (!BATCH_STEPS.has(tool.replace(/^browser\./, "")))
+      return refused("not_allowed", `${tool} cannot run in a batch: call it on its own`);
+    const stepArgs: ToolArgs = {
+      ...inTab,
+      ...(step.args && typeof step.args === "object" && !Array.isArray(step.args)
+        ? (step.args as ToolArgs)
+        : {}),
+    };
+    const stepCtx: ToolContext = {
+      ...ctx,
+      callId: `${ctx.callId}#${i}`,
+      tool,
+      batch: { more: i < steps.length - 1 },
+    };
+    const giveUpAt = Date.now() + TARGET_WAIT_MS;
+    for (;;) {
+      try {
+        return { tool, ok: true, result: samePage(await fn(stepArgs, stepCtx)) };
+      } catch (e) {
+        if (ctx.signal.aborted) throw ctx.signal.reason;
+        if (!targetNotReady(e, stepArgs) || Date.now() >= giveUpAt)
+          return { tool, ok: false, error: asError(e) };
+        await sleep(TARGET_POLL_MS, ctx.signal);
       }
-      results.push(r);
-      if (!r.ok && args.continueOnError !== true) break;
     }
   };
 
-  if (needsTrustedLock && d && batchTabId != null) {
-    await trusted(d, batchTabId, 6000, () => runSteps(batchTabId), ctx);
-  } else {
-    await runSteps(undefined);
+  const results: BatchStepResult[] = [];
+  let held = false; // the user pressed Stop or Take over: that ends the batch, continueOnError or not
+  for (const [i, raw] of steps.entries()) {
+    if (ctx.signal.aborted) throw ctx.signal.reason;
+    const r = await runStep(raw, i);
+    results.push(r);
+    held = r.error?.code === "user_stopped" || r.error?.code === "user_took_over";
+    if (held || (!r.ok && args.continueOnError !== true)) break;
   }
-
-  const ok = results.length === steps.length && results.every((r) => r.ok);
   let snapshot: unknown;
-  if (args.snapshot === true && tools["browser.snapshot"]) {
+  if (args.snapshot === true && !held && tools["browser.snapshot"]) {
     snapshot = await tools["browser.snapshot"](
-      { ...(tab != null ? { tab } : {}), interactiveOnly: args.interactiveOnly !== false },
+      { ...inTab, interactiveOnly: args.interactiveOnly !== false },
       { ...ctx, tool: "browser.snapshot" },
-    ).catch((e: Error) => ({
-      error: { code: e instanceof ToolError ? e.code : "invalid", message: e.message },
-    }));
+    ).catch((e: Error) => ({ error: asError(e) }));
   }
   return {
-    ok,
+    ok: results.length === steps.length && results.every((r) => r.ok),
     results,
-    ...(tab != null ? { tab } : {}),
+    ...inTab,
     ...(snapshot !== undefined ? { snapshot } : {}),
   };
 }
@@ -347,7 +280,15 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
   });
 
   return {
-    "browser.batch": (args, ctx) => runBatch(tools, args, ctx, d),
+    "browser.batch": async (args, ctx) => {
+      // Settled once, before the first step: a closed tab fails the call, and no step can land in another tab.
+      const perStep =
+        args.tab == null &&
+        Array.isArray(args.steps) &&
+        args.steps.every((st) => (st as { args?: ToolArgs } | null)?.args?.tab != null);
+      const tab = perStep ? undefined : String((await d.workspace.resolveTab(args.tab)).id);
+      return runBatch(tools, { ...args, tab }, ctx);
+    },
 
     "browser.draw": tabTool(d, "browser.draw", {}, async (args, s) => {
       const id = s.t.id;
@@ -436,9 +377,9 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
                 await sleep(STROKE_GAP_MS, s.signal);
               }
             },
-            needsDebugger("browser.draw"),
+            async () => needsDebugger(cdp, id, "browser.draw"),
           ),
-        s.ctx,
+        paths.map(strokeArea),
       );
       return {
         drawn: true,
@@ -493,19 +434,18 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
           withCdp(
             cdp,
             id,
-            async () => {
-              return mouse(
+            () =>
+              mouse(
                 id,
                 type,
                 { x, y },
                 action === "move" ? moveButton : button,
                 buttons,
                 modifiers,
-              );
-            },
-            needsDebugger("browser.mouse"),
+              ),
+            async () => needsDebugger(cdp, id, "browser.mouse"),
           ),
-        s.ctx,
+        [strokeArea([{ x, y }])],
       );
       if (after) heldButtons.set(id, after);
       else heldButtons.delete(id);

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
-import { fixtures, startSite, startVixi, textOf, until } from "./harness";
+import { fixtures, SLOW_MS, startSite, startVixi, textOf, until } from "./harness";
 
 let vixi: Awaited<ReturnType<typeof startVixi>>;
 let site: Awaited<ReturnType<typeof startSite>>;
@@ -91,34 +91,21 @@ describe("a real browser", () => {
     expect(await valueOf("const s = 'a\"b'.replace(/[\"']/g, ''); return s")).toBe("ab");
     expect(await valueOf("[1, 2].map((x) => { return x * 2 })")).toEqual([2, 4]);
 
-    // Each step in chrome_batch sends its own targeted cursor (for both type and click).
-    const formPage = vixi.ctx.pages().find((p) => p.url().endsWith("/form"))!;
-    await formPage.bringToFront();
-    const cursorEvents = await vixi.worker.evaluate(async (id) => {
-      const seen: Array<{ action?: string; labelKey?: string; hasPos: boolean }> = [];
-      await chrome.scripting.executeScript({
-        target: { tabId: id, frameIds: [0] },
-        world: "ISOLATED",
-        func: () => {
-          const g = globalThis as unknown as {
-            __vixiCursorLog?: Array<{ action?: string; labelKey?: string; hasPos: boolean }>;
-          };
-          g.__vixiCursorLog = [];
-          chrome.runtime.onMessage.addListener((m: Record<string, unknown>) => {
-            if (m?.type === "vixi:overlay" && m?.op === "cursor") {
-              g.__vixiCursorLog!.push({
-                action: typeof m.action === "string" ? m.action : undefined,
-                labelKey: typeof m.labelKey === "string" ? m.labelKey : undefined,
-                hasPos: typeof m.x === "number" && typeof m.y === "number",
-              });
-            }
-            return false;
-          });
-        },
-      });
-      return seen;
-    }, Number(tab));
-    void cursorEvents;
+    // Every step of a batch moves the cursor to its own target.
+    await vixi.ctx
+      .pages()
+      .find((p) => p.url().endsWith("/form"))!
+      .bringToFront();
+    await vixi.worker.evaluate(() => {
+      const g = globalThis as unknown as { cursors: string[] };
+      g.cursors = [];
+      const send = chrome.tabs.sendMessage as (...a: unknown[]) => Promise<unknown>;
+      (chrome.tabs as { sendMessage: unknown }).sendMessage = (...a: unknown[]) => {
+        const m = a[1] as { op?: string; action?: string; x?: number };
+        if (m.op === "cursor" && m.x != null) g.cursors.push(m.action!);
+        return send(...a);
+      };
+    });
     const batch = textOf(
       await ok("chrome_batch", {
         steps: [
@@ -131,23 +118,9 @@ describe("a real browser", () => {
     );
     expect(batch).toContain('"ok":true');
     expect(batch).toMatch(/\n- /); // the outline, printed raw
-    const loggedCursors = await vixi.worker.evaluate(async (id) => {
-      const [r] = await chrome.scripting.executeScript({
-        target: { tabId: id, frameIds: [0] },
-        world: "ISOLATED",
-        func: () =>
-          (
-            globalThis as unknown as {
-              __vixiCursorLog?: Array<{ action?: string; labelKey?: string; hasPos: boolean }>;
-            }
-          ).__vixiCursorLog ?? [],
-      });
-      return r?.result ?? [];
-    }, Number(tab));
-    expect(loggedCursors).toContainEqual(expect.objectContaining({ action: "type", hasPos: true }));
-    expect(loggedCursors).toContainEqual(
-      expect.objectContaining({ action: "click", hasPos: true }),
-    );
+    expect(
+      await vixi.worker.evaluate(() => (globalThis as unknown as { cursors: string[] }).cursors),
+    ).toEqual(["type", "click"]);
 
     const shot = await ok("chrome_screenshot");
     expect(shot.content[0]).toMatchObject({ type: "image", mimeType: "image/jpeg" });
@@ -295,34 +268,111 @@ describe("a real browser", () => {
     await Promise.all([user.close(), later.close(), agent.close()]);
   });
 
-  it("runs a 20-step active-tab chrome_batch cleanly and briskly without cursor/settle stall", async () => {
+  it("does not add up waits between the steps of a batch", async () => {
     const { tab } = JSON.parse(
       textOf(await ok("chrome_open", { url: `${siteOrigin}/form`, foreground: true })),
     ) as { tab: string };
-    const steps: Array<{ tool: string; args: Record<string, unknown> }> = [];
-    for (let k = 0; k < 5; k++) {
-      steps.push(
-        { tool: "click", args: { selector: "#name" } },
-        { tool: "press", args: { key: "Control+a" } },
-        { tool: "type", args: { selector: "#name", text: `Row ${k}` } },
-        { tool: "press", args: { key: "Tab" } },
-      );
-    }
-    const t0 = Date.now();
-    const batch = JSON.parse(textOf(await ok("chrome_batch", { tab, steps }))) as {
-      ok: boolean;
-      results: Array<{ ok: boolean }>;
-    };
-    const elapsed = Date.now() - t0;
+    const steps = [0, 1, 2, 3, 4].flatMap((row) => [
+      { tool: "click", args: { selector: "#name" } },
+      { tool: "press", args: { key: "Control+a" } },
+      { tool: "type", args: { selector: "#name", text: `Row ${row}` } },
+      { tool: "press", args: { key: "Tab" } },
+    ]);
+    const started = Date.now();
+    const batch = JSON.parse(textOf(await ok("chrome_batch", { tab, steps })));
     expect(batch.ok).toBe(true);
-    expect(batch.results).toHaveLength(20);
-    // Previously ~8-11 s on an active tab due to per-step 300-450 ms cursor/popup/settle sleeps; now ~1-2 s.
-    expect(elapsed).toBeLessThan(4500);
-    const val = textOf(
-      await ok("chrome_evaluate", { tab, expression: 'document.querySelector("#name").value' }),
-    );
-    expect(val).toContain("Row 4");
+    expect(Date.now() - started).toBeLessThan(4500); // five clicks on their own already wait 1.75 s
+    expect(
+      textOf(await ok("chrome_evaluate", { tab, expression: "document.all.name.value" })),
+    ).toContain("Row 4");
     await ok("chrome_close", { tab });
+  });
+
+  it("waits in a batch for a menu the step before is still opening", async () => {
+    const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/menu` })));
+    const steps = [
+      { tool: "click", args: { selector: "#open" } },
+      { tool: "click", args: { selector: "#item" } },
+      { tool: "wait", args: { text: "renamed" } },
+    ];
+    const batch = JSON.parse(textOf(await ok("chrome_batch", { tab, steps })));
+    expect(batch.ok).toBe(true);
+    expect(batch.results[2].result.found).toBe(true);
+    await ok("chrome_close", { tab });
+  });
+
+  it("shows the bar while a page is still loading, and Stop works in the middle of a batch", async () => {
+    const opening = ok("chrome_open", { url: `${siteOrigin}/form?slow`, foreground: true });
+    const loading = async () => vixi.ctx.pages().find((p) => p.url().endsWith("/form?slow"));
+    await until(async () => !!(await loading()));
+    const page = (await loading())!;
+    const state = () =>
+      page.evaluate(() => ({
+        marked: !!document.querySelector("[data-vixi-overlay]"),
+        loading: document.readyState === "loading",
+      }));
+    await until(async () => (await state()).marked, SLOW_MS);
+    expect((await state()).loading).toBe(true);
+    const { tab } = JSON.parse(textOf(await opening)) as { tab: string };
+
+    const started = Date.now();
+    const running = call("chrome_batch", {
+      tab,
+      continueOnError: true,
+      steps: [
+        { tool: "click", args: { selector: "#greet" } },
+        { tool: "wait", args: { ms: 20_000 } },
+        { tool: "click", args: { selector: "#greet" } },
+      ],
+    });
+    await page.waitForFunction(() => document.getElementById("out")!.textContent === "Hello, ");
+    // The shadow root is closed, so find Stop as a pointer does: the rightmost spot in the bar's row that takes clicks.
+    const stop = async () =>
+      page.evaluate(() => {
+        const y = innerHeight - 38;
+        for (let x = innerWidth / 2 + 280; x > innerWidth / 2; x -= 4)
+          if (document.elementFromPoint(x, y)?.hasAttribute("data-vixi-overlay"))
+            return { x: x - 12, y };
+        return null;
+      });
+    await until(async () => !!(await stop()), 5000);
+    const at = (await stop())!;
+    await page.mouse.click(at.x, at.y);
+    expect(textOf(await running)).toContain("user_stopped");
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(textOf(await call("chrome_snapshot", { tab }))).toContain("user_stopped");
+    await vixi.worker.evaluate((id) => chrome.tabs.remove(Number(id)), tab);
+  });
+
+  it("stops watching for popups when a click is cut short", async () => {
+    const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/form` })));
+    await vixi.worker.evaluate(() => {
+      const g = globalThis as unknown as { watching: Set<unknown> };
+      g.watching = new Set();
+      const ev = chrome.tabs.onCreated as unknown as Record<string, (f: unknown) => void>;
+      const { addListener: add, removeListener: remove } = ev;
+      ev.addListener = (f) => (g.watching.add(f), add!.call(ev, f));
+      ev.removeListener = (f) => (g.watching.delete(f), remove!.call(ev, f));
+    });
+    const watching = () =>
+      vixi.worker.evaluate(
+        () => (globalThis as unknown as { watching: Set<unknown> }).watching.size,
+      );
+    const click = call("chrome_act", { tab, kind: "click", selector: "#greet" });
+    const page = vixi.ctx.pages().find((p) => p.url().endsWith("/form"))!;
+    await page.waitForFunction(() => document.getElementById("out")!.textContent === "Hello, ");
+    expect(await watching()).toBe(1);
+    await vixi.worker.evaluate(
+      (id) =>
+        chrome.scripting.executeScript({
+          target: { tabId: Number(id) },
+          func: () => void chrome.runtime.sendMessage({ type: "vixi:ui", action: "stop" }),
+        }),
+      tab,
+    );
+    expect(textOf(await click)).toContain("user_stopped");
+    await until(async () => (await watching()) === 0, 2000);
+    await vixi.worker.evaluate((id) => chrome.tabs.remove(Number(id)), tab);
   });
 
   it("refuses what it must refuse", async () => {

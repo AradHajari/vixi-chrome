@@ -14,14 +14,14 @@ function makeWorkspace(initial?: unknown) {
   const cdp = {
     pin: (id: number) => void pinned.add(id),
     unpin: (id: number) => void pinned.delete(id),
-    detach: async (id: number) => void detached.push(id),
+    detach: async (id: number): Promise<void> => void detached.push(id),
     detachAll: async () => undefined,
     clearBlock: (id: number) => void cleared.push(id),
     ensure: async () => true,
     sweep: async () => undefined,
     listen: () => () => undefined,
   };
-  return { ws: new Workspace(kv as never, cdp as never), store, pinned, detached, cleared };
+  return { ws: new Workspace(kv as never, cdp as never), cdp, store, pinned, detached, cleared };
 }
 
 describe("Workspace lifecycle, isolation, and user controls", () => {
@@ -76,7 +76,31 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
     await ws.dismiss(5);
     expect(cleared).toEqual([5, 5]);
     expect(ws.stateOf(5)).toBeNull();
-    expect(ws.isOwned(5)).toBe(true);
+    expect(ws.get(5)?.owned).toBe(true);
+  });
+
+  it("Take over lets go of the debugger at once, and holding the tab is not prolonged by calls that are refused", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("chrome", {
+      tabs: {
+        get: async (id: number) => ({ id, windowId: 1 }),
+        sendMessage: async () => undefined,
+      },
+    });
+    const { ws, pinned, detached } = makeWorkspace();
+    await ws.enter(5);
+    await ws.takeover(5);
+    expect(detached).toEqual([5]);
+    expect(pinned.has(5)).toBe(false);
+    await expect(ws.enter(5)).rejects.toMatchObject({ code: "user_took_over" });
+
+    await ws.handback(5);
+    await ws.stop(5);
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(STOP_MS / 3);
+      ws.leave(5); // a refused call ends too
+    }
+    expect(ws.stateOf(5)).toBeNull();
   });
 
   it("groups owned tabs into one Vixi group per window even under parallel calls, and never yanks user tabs", async () => {
@@ -124,7 +148,7 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
     groupedCalls.length = 0;
     await ws.enter(99, { owned: false });
     expect(groupedCalls).toEqual([]);
-    expect(ws.isOwned(99)).toBe(false);
+    expect(ws.get(99)?.owned).toBeFalsy();
     expect(ws.stateOf(99)).toBe("active");
   });
 
@@ -147,7 +171,7 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
     ws.leave(5);
     await vi.advanceTimersByTimeAsync(RELEASE_MS + 1000);
     expect(ws.stateOf(5)).toBeNull();
-    expect(ws.isOwned(5)).toBe(true);
+    expect(ws.get(5)?.owned).toBe(true);
     expect(sent).toContainEqual({ type: "vixi:overlay", op: "remove" });
   });
 
@@ -179,5 +203,49 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
     expect(closing.signal.aborted).toBe(false);
     normal.done();
     closing.done();
+  });
+
+  it("a call that starts while the tab is being released keeps the tab, its debugger and its indicator", async () => {
+    const sent: Array<{ op: string }> = [];
+    vi.stubGlobal("chrome", {
+      tabs: {
+        get: async (id: number) => ({ id, windowId: 1 }),
+        sendMessage: async (_id: number, m: { op: string }) => void sent.push(m),
+      },
+    });
+    for (const owned of [true, false]) {
+      const { ws, cdp, pinned } = makeWorkspace();
+      await ws.enter(5, { owned });
+      let detach: () => void = () => undefined;
+      cdp.detach = () => new Promise<void>((r) => (detach = r));
+      const releasing = ws.release(5);
+      await vi.waitFor(() => expect(ws.stateOf(5)).toBeNull());
+      await ws.enter(5);
+      detach();
+      await releasing;
+      expect(ws.stateOf(5)).toBe("active");
+      expect(pinned.has(5)).toBe(true);
+      expect(sent.at(-1)).toMatchObject({ op: "set", state: "active" });
+    }
+  });
+
+  it("a page that does not answer holds a cursor update once, not once per retry", async () => {
+    vi.useFakeTimers();
+    const executeScript = vi.fn(async () => []);
+    vi.stubGlobal("chrome", {
+      tabs: {
+        get: async (id: number) => ({ id, windowId: 1 }),
+        sendMessage: async () => undefined,
+      },
+      scripting: { executeScript },
+    });
+    const { ws } = makeWorkspace();
+    await ws.enter(5);
+    (chrome.tabs as unknown as { sendMessage: unknown }).sendMessage = () =>
+      new Promise(() => undefined);
+    const shown = ws.cursor(5, { action: "click", x: 1, y: 1 });
+    await vi.advanceTimersByTimeAsync(800);
+    expect(await shown).toBe(0);
+    expect(executeScript).not.toHaveBeenCalled();
   });
 });

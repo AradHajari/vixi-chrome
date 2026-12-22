@@ -170,10 +170,7 @@ try {
 }
 (globalThis as unknown as EventTarget).addEventListener?.("online", wake);
 
-chrome.windows?.onFocusChanged.addListener((windowId) => {
-  workspace.onWindowFocusChanged(windowId);
-  wake();
-});
+chrome.windows?.onFocusChanged.addListener(wake);
 
 chrome.tabs.onCreated.addListener((tab) => {
   void workspace.onTabCreated(tab);

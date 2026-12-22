@@ -1,6 +1,7 @@
 // Helpers shared by the browser.* tool groups (index.ts, devtools.ts, extra.ts).
 import { redactUrl } from "../../shared/redact";
 import { type ToolArgs, type ToolContext, ToolError } from "../dispatcher";
+import type { Area } from "../../page/overlay";
 import type { Workspace } from "../workspace";
 import { CdpDialogOpen, type CdpManager, CdpUnavailable } from "./cdp";
 import { look, LOOK_LABEL, stillWorking } from "./cursor";
@@ -54,19 +55,30 @@ export async function withCdp<T>(
 const INPUT_SETTLE_MS = 600;
 const KEEP_BUSY_MS = 2000;
 
-/** Marks upcoming trusted input as Vixi's (not the user's) and makes the overlay pill click-through meanwhile. */
+/** The rectangle a stroke stays in. */
+export const strokeArea = (points: { x: number; y: number }[]): Area => ({
+  left: Math.min(...points.map((p) => p.x)),
+  top: Math.min(...points.map((p) => p.y)),
+  right: Math.max(...points.map((p) => p.x)),
+  bottom: Math.max(...points.map((p) => p.y)),
+});
+
+/**
+ * Runs `fn`, which sends real input: meanwhile the page agent does not count that input as the user's, and Vixi's bar lets
+ * clicks through to the page. `areas`: where the input goes, when known, so that the bar stays usable if it is elsewhere.
+ */
 export async function trusted<T>(
   d: ToolDeps,
   tabId: number,
   ms: number,
   fn: () => Promise<T>,
-  ctx?: ToolContext,
+  areas?: Area[],
 ): Promise<T> {
-  // An enclosing batch already holds the busy + click-through lock on this tab.
-  if (ctx?.batch?.trustedTabId === tabId) return fn();
   const dialogOpen = () => d.cdp.hasLog(tabId) && !!d.cdp.log(tabId).dialog;
-  await agentCall(tabId, "busy", { ms }).catch(() => undefined);
-  await d.workspace.lock(tabId, true);
+  await Promise.all([
+    agentCall(tabId, "busy", { ms }).catch(() => undefined),
+    d.workspace.lock(tabId, true, areas),
+  ]);
   const started = Date.now();
   const keep = setInterval(() => {
     if (Date.now() - started > ms - KEEP_BUSY_MS && !dialogOpen())
@@ -77,11 +89,26 @@ export async function trusted<T>(
   } finally {
     clearInterval(keep);
     if (!dialogOpen()) {
-      await agentCall(tabId, "busy", { ms: INPUT_SETTLE_MS }).catch(() => undefined);
-      await d.workspace.lock(tabId, false);
+      await Promise.all([
+        agentCall(tabId, "busy", { ms: INPUT_SETTLE_MS }).catch(() => undefined),
+        d.workspace.lock(tabId, false),
+      ]);
     }
   }
 }
+
+/** Fails a tool that only the debugger can do, saying when it can be used again. */
+export function needsDebugger(cdp: CdpManager, tabId: number, tool: string): never {
+  const s = Math.ceil(cdp.blockedFor(tabId) / 1000);
+  throw new ToolError(
+    "not_allowed",
+    `${tool} needs Chrome's debugger on this tab, and ${s ? `it was just detached (Chrome's debugging bar was dismissed, or another debugger has the tab). It can be used again in ${s} s` : "it is not available"}`,
+  );
+}
+
+/** How long to wait for what an action sets off. Between batch steps only a moment: the next step waits for its own target. */
+export const settleFor = (s: Scope, ms: number) => (s.ctx.batch?.more ? STEP_SETTLE_MS : ms);
+const STEP_SETTLE_MS = 50;
 
 /** `clicks` 1-3 (double = 2); `modifiers` is a CDP bitmask (keymap.modMask) held for the whole click. */
 export async function cdpClick(
@@ -229,17 +256,17 @@ export interface Scope {
 }
 
 export interface TabToolOpts {
-  /** Tab may be a restricted URL (e.g. close): skips scriptability check. */
+  /** May run on a page extensions cannot script (closing it, waiting). */
   restricted?: boolean;
-  /** Skip activating the overlay/session (bookkeeping actions like close). */
+  /** Does not count as using the tab: no indicator, no debugger. */
   noAttach?: boolean;
-  /** Skip the post-call user-activity check (navigation / close / logs). */
+  /** Leaves out `user_activity`. */
   noActivity?: boolean;
-  /** Tool may run while a JS dialog (alert / confirm / prompt) is open. */
+  /** May run while an alert / confirm / prompt is open. */
   dialogOk?: boolean;
-  /** browser.close: a Vixi-owned tab may still be closed even if it navigated onto a blocked URL. */
+  /** browser.close: a tab Vixi opened may be closed even when it ended up on a blocked address. */
   closeOwn?: boolean;
-  /** Suppress cursor status labels for this call. */
+  /** Shows no status label at the cursor. */
   quiet?: boolean;
 }
 
@@ -250,9 +277,8 @@ export const dialogError = (dlg: { type: string; message: string }) =>
   );
 
 /**
- * Resolves the target tab, enforces URL policy and user control (Stop / Take over), attaches the
- * Workspace session + indicator (never stealing focus), links abort signals, and annotates results
- * with any open dialog or user activity.
+ * What every tool that works in a tab has in common: find the tab, check that its address and the user allow it, show the
+ * indicator, end when the user presses Stop, check the address again afterwards, and say what the user did meanwhile.
  */
 export function tabTool(
   d: ToolDeps,
@@ -267,29 +293,24 @@ export function tabTool(
     if (!(o.closeOwn && (await d.workspace.ownedIds()).has(t.id))) assertAllowedTab(t);
     if (!o.dialogOk && d.cdp.hasLog(t.id) && d.cdp.log(t.id).dialog)
       throw dialogError(d.cdp.log(t.id).dialog!);
-    const midBatchSameTab =
-      !!ctx.batch && !ctx.batch.last && ctx.batch.tabId === t.id && !o.closeOwn;
-    if (!o.closeOwn && !midBatchSameTab) await d.workspace.setCurrent(t.id);
-    if (o.noAttach) await d.workspace.assertAllowed(t.id);
-    else await d.workspace.enter(t.id);
-
+    if (ctx.signal.aborted) throw ctx.signal.reason; // paused or cancelled meanwhile: do not take the tab again
+    if (!o.closeOwn) await d.workspace.setCurrent(t.id);
     const link = d.workspace.link(t.id, ctx.signal, {
       abortOnClose: !o.closeOwn && name !== "browser.handoff",
     });
-    if (link.signal.aborted) {
-      link.done();
-      throw link.signal.reason;
-    }
-
-    const lookKey = LOOK_LABEL[name];
-    const quiet =
-      o.quiet ||
-      (name === "browser.dom" && args.mode === "box") ||
-      name === "browser.draw" ||
-      o.noAttach;
-    const endLook = quiet ? undefined : lookKey ? look(d, t.id, lookKey) : stillWorking(d, t.id);
-
+    let endLook: (() => void) | undefined;
     try {
+      if (o.noAttach) await d.workspace.assertAllowed(t.id);
+      else await d.workspace.enter(t.id);
+      if (link.signal.aborted) throw link.signal.reason; // Stop, while the tab was being taken
+
+      const lookKey = LOOK_LABEL[name];
+      const quiet =
+        o.quiet ||
+        (name === "browser.dom" && args.mode === "box") ||
+        name === "browser.draw" ||
+        o.noAttach;
+      if (!quiet) endLook = lookKey ? look(d, t.id, lookKey) : stillWorking(d, t.id);
       const res = await Promise.race([
         fn(args, { t, signal: link.signal, ctx, d }),
         aborted(link.signal),
@@ -298,7 +319,7 @@ export function tabTool(
         const now = await chrome.tabs.get(t.id).catch(() => null);
         if (now) assertAllowedTab(now);
       }
-      return o.noActivity ? res : await decorate(d, t.id, res, midBatchSameTab);
+      return o.noActivity ? res : await decorate(d, t.id, res);
     } catch (e) {
       if (e instanceof CdpDialogOpen) throw dialogError(e.dialog);
       throw e;
@@ -310,13 +331,8 @@ export function tabTool(
   };
 }
 
-/** Adds `dialog_open` and `user_activity` to an object result. `skipActivity` defers the IPC poll to the batch's last step. */
-export async function decorate(
-  d: ToolDeps,
-  tabId: number,
-  res: unknown,
-  skipActivity = false,
-): Promise<unknown> {
+/** Adds `dialog_open` and `user_activity` to an object result. */
+export async function decorate(d: ToolDeps, tabId: number, res: unknown): Promise<unknown> {
   if (!res || typeof res !== "object" || Array.isArray(res)) return res;
   const out = res as Record<string, unknown>;
   const dlg = d.cdp.hasLog(tabId) ? d.cdp.log(tabId).dialog : null;
@@ -329,7 +345,7 @@ export async function decorate(
     };
     return out;
   }
-  if (out.tab_closed || skipActivity) return out;
+  if (out.tab_closed) return out;
   try {
     const a = await agentCall<{
       changed: boolean;
@@ -355,6 +371,13 @@ export async function decorate(
   return out;
 }
 
+/** Closes a tab and forgets it now: the result of this call must not still list it. */
+export async function closeTab(d: ToolDeps, tabId: number): Promise<void> {
+  await chrome.tabs.remove(tabId);
+  await d.workspace.onTabRemoved(tabId);
+  d.cdp.forget(tabId);
+}
+
 /**
  * Handles a navigation that landed on the paired server's origin or a metadata address:
  * closes a tab Vixi just opened (or navigates an existing tab to about:blank) and throws `blocked_url`.
@@ -368,9 +391,7 @@ export async function leaveBlocked(
   const reason = blockReason(t?.url) ?? blockReason(t?.pendingUrl);
   if (!reason) return;
   if (opened) {
-    await chrome.tabs.remove(tabId).catch(() => undefined);
-    await d.workspace.onTabRemoved(tabId);
-    d.cdp.forget(tabId);
+    await closeTab(d, tabId).catch(() => undefined);
   } else {
     await chrome.tabs.update(tabId, { url: "about:blank" }).catch(() => undefined);
   }
