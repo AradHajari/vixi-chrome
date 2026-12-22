@@ -25,6 +25,40 @@ on its own.
   secrets are masked in what the agent reads, and uploads come only from folders you allow ([SECURITY.md](SECURITY.md)).
 - **Several agents, one browser.** Each has its own current tab. The browser stays connected when a session ends.
 
+## Benchmark
+
+The same eight tasks with three tools: forms, late menus, frames from other sites, drags, new tabs, covered buttons. All three
+tools finish them. The difference is what it costs.
+
+|                                          | Vixi for Chrome | Playwright MCP | Chrome DevTools MCP |
+| ---------------------------------------- | --------------: | -------------: | ------------------: |
+| Tasks finished, of 8                     |           **8** |          **8** |               **8** |
+| Calls the model has to make              |          **21** |             38 |                  37 |
+| Time spent in the tools                  |       **6.7 s** |         11.6 s |              15.1 s |
+| Tokens in those calls and their results  |       **2,065** |          5,247 |               3,140 |
+| Tokens the model reads along the way     |     **118,986** |        203,624 |             366,313 |
+| Tokens to read five public pages in full |      **53,508** |        124,492 |             106,833 |
+
+<details>
+<summary>Every task, including the ones Vixi does not win</summary>
+
+| Task (calls / tokens / time)                 |              Vixi for Chrome |       Playwright MCP |  Chrome DevTools MCP |
+| -------------------------------------------- | ---------------------------: | -------------------: | -------------------: |
+| Fill in and send a form of 7 fields          | **2** / **390** / **0.63 s** |   6 / 1,093 / 0.67 s |     5 / 823 / 0.91 s |
+| Rename a file through a menu that opens late |     **4** / **449** / 1.08 s |     6 / 889 / 1.62 s | 7 / 515 / **1.02 s** |
+| Find one value on a long page                |         2 / **115** / 0.13 s | 2 / 255 / **0.09 s** |     2 / 145 / 0.33 s |
+| Use a form inside another site's frame       | **2** / **266** / **0.60 s** |     5 / 566 / 0.80 s |     4 / 444 / 0.66 s |
+| Drag a card to another column                |     **2** / **164** / 1.07 s |     3 / 319 / 0.63 s | 3 / 165 / **0.51 s** |
+| Follow a link into a new tab and act there   |     **4** / **298** / 1.01 s |     6 / 732 / 1.13 s | 6 / 334 / **0.64 s** |
+| Click a button under a cookie banner         | **3** / **242** / **1.69 s** |     5 / 753 / 6.11 s |     5 / 305 / 5.59 s |
+| Use a button after the list was redrawn      | **2** / **141** / **0.48 s** |     5 / 640 / 0.54 s |     5 / 409 / 5.39 s |
+
+</details>
+
+Vixi 1.3.0, Playwright MCP 0.0.88 and Chrome DevTools MCP 1.17.0, each in its own fresh headless Chromium on one Apple Silicon
+Mac, median of 3 runs. No model takes part, so this measures the tools and not a model's luck. The tasks are ours, so check them:
+[the script](bench/tasks.bench.ts) and [the method and its limits](docs/COMPARISON.md).
+
 ## See it work
 
 Three recordings of agents using Vixi for Chrome on their own. The full videos are at
