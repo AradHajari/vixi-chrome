@@ -821,6 +821,12 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
               (wheel.dy < 0 && !start.at_top) ||
               (wheel.dx > 0 && !start.at_right) ||
               (wheel.dx < 0 && !start.at_left);
+            // In a hidden tab Chrome may draw nothing of an iframe from another site, and a wheel lands only with a frame that is
+            // drawn: a picture makes it draw one.
+            if (room && same(after, start))
+              await cdp
+                .send(id, "Page.captureScreenshot", { format: "jpeg", quality: 1 })
+                .catch(() => undefined);
             for (let last = start, reads = 0; reads < WHEEL_READS; reads++) {
               if (same(after, start) ? !room : same(after, last)) break;
               last = after;
