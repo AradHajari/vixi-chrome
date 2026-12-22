@@ -27,12 +27,18 @@ on its own.
 Three recordings of agents using Vixi for Chrome on their own. The full videos are at
 **[tavix.dev/chrome](https://tavix.dev/chrome)**; the recorder is [`scripts/demo.mjs`](scripts/demo.mjs).
 
-**Five cities, one spreadsheet** (above, at 4×). **Gemini Helium** reads population and area from five Wikipedia tabs, types them
+| Video                           | Model                         | Speed                 |
+| ------------------------------- | ----------------------------- | --------------------- |
+| Five cities, one spreadsheet    | Gemini Helium                 | Original speed        |
+| The Starry Night, by mouse      | Gemini Helium                 | Original speed        |
+| A CPU, rebuilt from its silicon | Five Claude Sonnet 5.6 agents | Time-lapse of 2 hours |
+
+**Five cities, one spreadsheet** (preview above, at 4×). **Gemini Helium** reads population and area from five Wikipedia tabs, types them
 into Google Sheets, adds density formulas and totals, formats and sorts the table, inserts a titled chart, moves it beside the
 table, and reads the formulas back to check them. The grid of a sheet is one canvas, so it works from pictures and
 coordinates there: 119 steps in 16 batches.
 
-**The Starry Night, by mouse** (below, at 20×). **Gemini Helium** looks at Van Gogh's painting and paints it in
+**The Starry Night, by mouse** (preview below, at 20×). **Gemini Helium** looks at Van Gogh's painting and paints it in
 [jspaint](https://jspaint.app) with the palette, the fill bucket and 1,031 brush strokes, sent in nine batches.
 
 ![Gemini Helium paints The Starry Night in jspaint](docs/media/paint-demo.gif)
@@ -43,7 +49,7 @@ a logic simulator that is one large canvas, and run a program on it.
 
 ![Claude Sonnet 5.6 rebuilds the 6502 in a logic simulator and runs a program on it](docs/media/cpu-demo.gif)
 
-- **Time:** the agents built it in 2 hours. From the request to the published demo it took 2 hours and 24 minutes. The browser tool itself took about 15 and a half hours to rework, test and publish.
+- **Time:** the agents built it in 2 hours. From the request to the published demo it took 2 hours and 24 minutes.
 - **Work:** 1,472 tool calls with 10,180 steps. Four agents built one part each: the arithmetic unit, the control unit, the registers and buses, and the program counter and flags. The fifth joined the parts and added memory and a screen.
 - **Check:** on random programs, the rebuilt CPU did the same as a simulation of the real chip in all 35,924 cycles: address, data, read or write, and every register.
 - **Limits:** no interrupts, and undocumented instructions do nothing. The contents of the control tables were loaded as data, and the parts were imported into one project.
