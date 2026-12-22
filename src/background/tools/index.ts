@@ -283,6 +283,9 @@ export async function allowDialog<T>(p: Promise<T>): Promise<T | undefined> {
   }
 }
 
+const WHEEL_READ_MS = 80;
+const WHEEL_READS = 7;
+
 /** Wheel deltas (CSS px) of a scroll call with a point: `amount` ticks of 100 px (default 3) in `direction`, or dx / dy. null: top / bottom or no movement. */
 function wheelOf(args: ToolArgs): { dx: number; dy: number } | null {
   const dy = num(args.dy);
@@ -790,7 +793,8 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       // A wheel at a point is a real wheel there (pages that listen to it, virtual lists, maps), then the pane's position is read back.
       const wheel = at ? wheelOf(args) : null;
       if (at && wheel) {
-        type Pos = { scroll_x: number; scroll_y: number; moved?: boolean };
+        type Pos = Record<"scroll_x" | "scroll_y", number> &
+          Record<"at_top" | "at_bottom" | "at_left" | "at_right", boolean> & { moved?: boolean };
         const position = () =>
           agentCall<Pos>(id, "scroll", { x: under.x, y: under.y, dy: 0 }, under.frameId);
         const before = await withCdp(
@@ -799,18 +803,32 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           async () => {
             const p = await position().catch(() => null);
             await cdpWheel(cdp, id, at.x, at.y, wheel.dx, wheel.dy);
-            await sleep(160, s.signal);
+            await sleep(WHEEL_READ_MS, s.signal);
             return { p };
           },
           async () => null,
         );
         if (before) {
-          const after = await position();
-          // The read-back scrolls by 0, so its own `moved` is always false: compare with the position before the wheel.
-          if (before.p)
-            after.moved =
-              before.p.scroll_x !== after.scroll_x || before.p.scroll_y !== after.scroll_y;
-          else delete after.moved;
+          const same = (a: Pos, b: Pos) => a.scroll_x === b.scroll_x && a.scroll_y === b.scroll_y;
+          const { p: start } = before;
+          let after = await position();
+          delete after.moved; // of the read itself, which moves nothing
+          if (start) {
+            // Smooth scrolling (Linux, Windows) takes a few hundred ms: read until it has arrived. With no way to go in that
+            // direction there is nothing to wait for.
+            const room =
+              (wheel.dy > 0 && !start.at_bottom) ||
+              (wheel.dy < 0 && !start.at_top) ||
+              (wheel.dx > 0 && !start.at_right) ||
+              (wheel.dx < 0 && !start.at_left);
+            for (let last = start, reads = 0; reads < WHEEL_READS; reads++) {
+              if (same(after, start) ? !room : same(after, last)) break;
+              last = after;
+              await sleep(WHEEL_READ_MS, s.signal);
+              after = await position();
+            }
+            after.moved = !same(after, start);
+          }
           return { ...after, wheel: true };
         }
       }

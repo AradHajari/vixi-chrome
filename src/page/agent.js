@@ -2321,7 +2321,9 @@
     else if (d === "right") toX = cur.x + vw * 0.85;
     else if (d != null)
       throw new Fail("invalid", "direction must be down, up, top, bottom, left or right");
-    if (box) {
+    if (toX === cur.x && toY === cur.y) {
+      // Only asked where it is: setting even the same position would stop a smooth scroll on its way.
+    } else if (box) {
       box.scrollTop = toY;
       box.scrollLeft = toX;
     } else {
