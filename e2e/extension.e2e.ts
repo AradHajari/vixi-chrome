@@ -132,6 +132,29 @@ describe("a real browser", () => {
     await ok("chrome_close", { tab });
   });
 
+  it("says when a drag moved nothing, finds split menu items, and reads one iframe", async () => {
+    const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/objects` }))) as { tab: string };
+    const boxAt = async () =>
+      JSON.parse(textOf(await ok("chrome_evaluate", { tab, expression: "[box.offsetLeft, box.offsetTop]" }))).value;
+    const first = JSON.parse(textOf(await ok("chrome_act", { tab, kind: "drag", x: 160, y: 140, dx: 100, dy: 0 })));
+    expect(first.source_moved).toBe(false);
+    expect(await boxAt()).toEqual([100, 100]);
+    const second = JSON.parse(textOf(await ok("chrome_act", { tab, kind: "drag", x: 160, y: 140, dx: 100, dy: 0 })));
+    expect(second.source_moved).toBeUndefined();
+    expect(await boxAt()).toEqual([200, 100]);
+
+    const found = JSON.parse(textOf(await ok("chrome_read", { tab, kind: "find", query: "Number" })));
+    expect(found.matches[0].text).toBe("Number");
+    expect(found.matches[0].in_viewport).toBe(true);
+
+    const snap = textOf(await ok("chrome_snapshot", { tab }));
+    const frameRef = /- iframe "Panel"[^\n]*\[ref=(e\d+)\]/.exec(snap)?.[1];
+    expect(frameRef).toBeTruthy();
+    const scoped = textOf(await ok("chrome_snapshot", { tab, ref: frameRef }));
+    expect(scoped).toContain("Inside the frame");
+    await ok("chrome_close", { tab });
+  });
+
   it("refuses what it must refuse", async () => {
     const own = await call("chrome_open", { url: `${vixi.srv.bridge.origin}/pair` });
     expect(own.isError).toBe(true);

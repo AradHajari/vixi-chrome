@@ -61,7 +61,7 @@
  */
 (function () {
   "use strict";
-  var VERSION = "11";
+  var VERSION = "12";
   var root = typeof window !== "undefined" ? window : globalThis;
   if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
@@ -848,17 +848,7 @@
         var alt = n.getAttribute("aria-label") || n.getAttribute("alt") || "";
         if (squash(alt)) snap.push(depth, "- img " + q(clip(alt, 120)));
       } else if (c.kind === "frame") {
-        snap.iframes++;
-        var src = n.getAttribute("src") || "";
-        snap.push(
-          depth,
-          "- iframe" +
-            (n.getAttribute("title") ? " " + q(clip(n.getAttribute("title"), 80)) : "") +
-            (src ? " src=" + clipUrl(src, 160) : "") +
-            " [ref=" +
-            refOf(n) +
-            "] (contents not included)",
-        );
+        pushFrame(snap, depth, n);
       } else {
         var label =
           n.getAttribute("aria-label") ||
@@ -904,6 +894,21 @@
     }
   }
 
+  /** An iframe's line; the extension replaces "(contents not included)" with the frame's own outline. */
+  function pushFrame(snap, depth, n) {
+    snap.iframes++;
+    var src = n.getAttribute("src") || "";
+    snap.push(
+      depth,
+      "- iframe" +
+        (n.getAttribute("title") ? " " + q(clip(n.getAttribute("title"), 80)) : "") +
+        (src ? " src=" + clipUrl(src, 160) : "") +
+        " [ref=" +
+        refOf(n) +
+        "] (contents not included)",
+    );
+  }
+
   function snapshot(a) {
     var max = Number(a.max_chars) > 0 ? Math.floor(Number(a.max_chars)) : 20000;
     layoutChecked = false;
@@ -919,7 +924,9 @@
       var sc = target(a, false);
       var scs = styleOf(sc);
       var cl = classify(sc, scs);
-      if (cl && cl.kind === "action") {
+      if (cl && cl.kind === "frame") {
+        pushFrame(snap, 0, sc);
+      } else if (cl && cl.kind === "action") {
         var d0 = describeAction(sc, cl.role);
         snap.push(
           0,
@@ -2171,7 +2178,8 @@
   /** What is at a viewport point (a click by x/y reports what it hit, so a miss is visible). */
   function at(a) {
     var el = deepElementFromPoint(Number(a.x), Number(a.y));
-    return { hit: el ? describeEl(el) : "" };
+    if (!el) return { hit: "" };
+    return a.ref ? { hit: describeEl(el), ref: refOf(el), tag: tagOf(el) } : { hit: describeEl(el) };
   }
 
   function hover_info(a) {
@@ -2436,16 +2444,22 @@
       }
       res.selected = true;
     }
-    if (total === 0) {
+    var shows = function (m) {
+      return m.rect.width > 0 && m.rect.height > 0;
+    };
+    var layout = layoutAvailable();
+    if (total === 0 || (layout && !matches.some(shows))) {
       // Menus split a shortcut letter into its own span ("C<u>h</u>art"): match the innermost elements whose whole
-      // text reads as the needle when spacing is ignored.
+      // text reads as the needle when spacing is ignored. Also when every plain match is invisible (a status bar's
+      // "Count Numbers" while the open menu says "N<u>u</u>mber").
       var flat = function (t) {
         t = String(t || "").replace(/\s+/g, "");
         return cs ? t : t.toLowerCase();
       };
       var want = flat(needle);
       var all = want ? document.querySelectorAll("body *") : [];
-      for (var k = 0; k < all.length && matches.length < limit; k++) {
+      var added = 0;
+      for (var k = 0; k < all.length && added < limit; k++) {
         var el = all[k];
         if (SKIP[tagOf(el)] || flat(el.textContent).indexOf(want) < 0) continue;
         var inner = false;
@@ -2453,7 +2467,12 @@
           inner = flat(c.textContent).indexOf(want) >= 0;
         if (inner || isHidden(el, styleOf(el))) continue;
         var rb = el.getBoundingClientRect();
+        if (layout && !(rb.width > 0 && rb.height > 0)) continue;
+        var known = false;
+        for (var mi = 0; mi < matches.length && !known; mi++) known = matches[mi].ref === refOf(el);
+        if (known) continue;
         total++;
+        added++;
         matches.push({
           text: clip(squash(el.textContent), 120),
           tag: tagOf(el),
@@ -2462,6 +2481,11 @@
           rect: { x: Math.round(rb.left), y: Math.round(rb.top), width: Math.round(rb.width), height: Math.round(rb.height) },
         });
       }
+      // What can be clicked now first: visible, then on screen.
+      matches.sort(function (x, y) {
+        return (shows(y) - shows(x)) || (y.in_viewport - x.in_viewport);
+      });
+      matches.length = Math.min(matches.length, limit);
       res.count = total;
       res.shown = matches.length;
       if (total === 0) {

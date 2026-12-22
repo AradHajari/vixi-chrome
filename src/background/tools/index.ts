@@ -510,9 +510,8 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         },
         frameId,
       );
-      const scoped = args.ref != null || args.selector != null;
       const exp =
-        args.frames === false || frameId !== 0 || scoped
+        args.frames === false || frameId !== 0
           ? null
           : await snapshotWithFrames(s.t.id, r, max, {
               filter: args.interactiveOnly === true ? "interactive" : str(args.filter) || undefined,

@@ -23,6 +23,24 @@ type After = (tabId: number, s: Scope) => Promise<Record<string, unknown>>;
 const TEXT_MIME =
   /^(text\/|application\/(json|xml|javascript|x-javascript|ld\+json|graphql|x-www-form-urlencoded)|image\/svg)|\+json|\+xml/i;
 
+type Center = { x: number; y: number };
+
+/** The element under a drag's start point (top frame) and where it is. */
+async function sourceAt(tabId: number, from: unknown): Promise<{ ref: string; at: Center } | null> {
+  const p = await pointFor(tabId, from, "from");
+  const hit = await agentCall<{ ref?: string; tag?: string }>(tabId, "at", { x: p.x, y: p.y, ref: true });
+  if (!hit.ref || /^(iframe|frame|html|body)$/.test(hit.tag ?? "")) return null;
+  const r = await agentCall<Center>(tabId, "resolve", { ref: hit.ref, scroll: false });
+  return { ref: hit.ref, at: { x: r.x, y: r.y } };
+}
+
+/** false when that element is still exactly where it was; null when it cannot be told (gone or re-rendered). */
+async function movedSince(tabId: number, start: { ref: string; at: Center }): Promise<boolean | null> {
+  const r = await agentCall<Center>(tabId, "resolve", { ref: start.ref, scroll: false }).catch(() => null);
+  if (!r) return null;
+  return Math.abs(r.x - start.at.x) >= 1 || Math.abs(r.y - start.at.y) >= 1;
+}
+
 /** Viewport coordinates of an element or point (top-frame pixels, even for an element inside an iframe). */
 async function pointFor(
   tabId: number,
@@ -416,8 +434,11 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
           to: { x: Math.round(b.x), y: Math.round(b.y) },
         };
       };
+      // What sits under the start point, and where: a drag that moved nothing should not read as a success.
+      let start: { ref: string; at: { x: number; y: number } } | null = null;
       const res = await trusted(d, id, 5000, async () => {
         await aim(d, id, "drag", args, { spec: args.from, to: args.to, signal: s.signal });
+        start = await sourceAt(id, args.from).catch(() => null);
         return withCdp(cdp, id, run, async () => {
           const r = await agentCall<Record<string, unknown>>(id, "drag", {
             from: args.from,
@@ -432,7 +453,18 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
           throw e;
         });
       });
-      return { ...res, ...(await afterAction(id, s)) };
+      const after = await afterAction(id, s);
+      const moved = start && "mode" in res && res.mode === "pointer" ? await movedSince(id, start) : null;
+      return {
+        ...res,
+        ...(moved === false
+          ? {
+              source_moved: false,
+              note: "Nothing under the start point moved. Fine for drawing or selecting; to move an object (a chart, a shape), click it first, then drag again.",
+            }
+          : {}),
+        ...after,
+      };
     }),
 
     "browser.upload": tabTool(d, "browser.upload", {}, async (args, s) => {

@@ -63,9 +63,9 @@ describe("page agent v4", () => {
     expect(/[\uFFFE\uFFFF]/.test(SRC)).toBe(false);
   });
 
-  it("is version 11", () => {
-    expect(install("<p>x</p>")).toBe("11");
-    expect(agent().version).toBe("11");
+  it("is version 12", () => {
+    expect(install("<p>x</p>")).toBe("12");
+    expect(agent().version).toBe("12");
   });
 
   it("snapshot filter=interactive keeps only lines with a ref; depth drops what is nested deeper", () => {

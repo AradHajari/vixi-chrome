@@ -58,10 +58,10 @@ describe("page agent", () => {
   });
 
   it("installs once and is idempotent (keeps refs)", () => {
-    expect(install("<button>One</button>")).toBe("11");
+    expect(install("<button>One</button>")).toBe("12");
     const a = agent();
     const s1 = call("snapshot").snapshot as string;
-    expect((0, eval)(SRC)).toBe("11");
+    expect((0, eval)(SRC)).toBe("12");
     expect(agent()).toBe(a);
     expect(call("snapshot").snapshot).toBe(s1);
   });
@@ -457,6 +457,32 @@ describe("page agent", () => {
     expect(menuEnter).toBe(1);
     expect(call("hover_info", { selector: "#item" }).tooltip).toBe("Browse everything");
     expect(call("hover", { selector: "#item", synthetic: false })).toMatchObject({ hovered: true });
+  });
+
+  it("find prefers an open menu's split item over a match nobody can see", () => {
+    const real = Element.prototype.getBoundingClientRect;
+    // A laid-out page where only [data-zero] has no size (happy-dom lays nothing out).
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const w = this.closest("[data-zero]") ? 0 : 100;
+      return { x: 10, y: 10, left: 10, top: 10, width: w, height: w ? 20 : 0, right: 10 + w, bottom: w ? 30 : 10 } as DOMRect;
+    };
+    try {
+      install(`<div data-zero><span>Count Numbers</span></div>
+        <div role="menu"><div role="menuitem">N<span>u</span>mber</div><div role="menuitem">Text</div></div>`);
+      const r = call("find", { text: "Number" });
+      expect(r.matches[0].text).toBe("Number");
+      expect(r.matches[0].rect.width).toBe(100);
+    } finally {
+      Element.prototype.getBoundingClientRect = real;
+    }
+  });
+
+  it("a snapshot scoped to an iframe gives the frame line the extension expands", () => {
+    install(`<p>x</p><iframe title="Share" src="about:blank"></iframe>`);
+    const ref = refFor(call("snapshot").snapshot as string, "iframe");
+    const r = call("snapshot", { ref });
+    expect(r.snapshot).toMatch(/^- iframe "Share" .*\(contents not included\)$/);
+    expect(r.iframes).toBe(1);
   });
 
   it("find matches a menu item whose shortcut letter is its own element", () => {
