@@ -43,6 +43,9 @@ coordinates there: 119 steps in 16 batches.
 unit, control unit, registers and buses, program counter and flags); the fifth joined the parts, added memory and a screen,
 and ran a 6502 program on it. That took 1,472 tool calls with 10,180 steps, 568 of the calls batches.
 
+The agents built the CPU in 2 hours. From the request to the published demo it took 2 hours and 24 minutes. Reworking, testing
+and publishing the browser tool itself took about 15 and a half hours.
+
 ![Claude Sonnet 5.6 rebuilds the 6502 in a logic simulator and runs a program on it](docs/media/cpu-demo.gif)
 
 The rebuilt CPU was then compared with a transistor-level simulation of the chip on random programs: address, data, read or
