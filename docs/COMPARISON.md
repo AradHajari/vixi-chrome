@@ -15,24 +15,24 @@ sizes, not any one model's bill.
 
 Each server did the same eight small tasks in its own fresh, signed-out headless Chromium. All three finished all of them.
 
-| All eight tasks | Vixi for Chrome 1.2.2 | Playwright MCP 0.0.88 | Chrome DevTools MCP 1.17.0 |
+| All eight tasks | Vixi for Chrome 1.3.0 | Playwright MCP 0.0.88 | Chrome DevTools MCP 1.17.0 |
 | --- | ---: | ---: | ---: |
 | Tasks done, of 8 | 8 | 8 | 8 |
-| Calls | **30** | 38 | 37 |
-| Time in the tools | **5.3 s** | 11.4 s | 14.9 s |
-| Tokens of the calls and results | **2,894** | 5,247 | 3,140 |
-| Tokens the model reads along the way | **141,749** | 203,624 | 366,313 |
+| Calls | **21** | 38 | 37 |
+| Time in the tools | **6.7 s** | 11.6 s | 15.1 s |
+| Tokens of the calls and results | **2,065** | 5,247 | 3,140 |
+| Tokens the model reads along the way | **118,986** | 203,624 | 366,313 |
 
 | Task (calls / tokens / time) | Vixi for Chrome | Playwright MCP | Chrome DevTools MCP |
 | --- | ---: | ---: | ---: |
-| Fill in and send a form of 7 fields | **3** / **653** / **0.50 s** | 6 / 1,093 / 0.64 s | 5 / 823 / 0.93 s |
-| Rename a file through a menu that opens late | **5** / 615 / **0.86 s** | 6 / 889 / 1.64 s | 7 / **515** / 0.91 s |
-| Find one value on a long page | 2 / **142** / 0.06 s | 2 / 255 / 0.06 s | 2 / 145 / 0.33 s |
-| Use a form inside another site's frame | **3** / **351** / **0.51 s** | 5 / 566 / 0.63 s | 4 / 444 / 0.60 s |
-| Drag a card to another column | 3 / 212 / 0.95 s | 3 / 319 / 0.62 s | 3 / **165** / **0.49 s** |
-| Follow a link into a new tab and act there | **5** / **329** / 0.86 s | 6 / 732 / 1.15 s | 6 / 334 / **0.64 s** |
-| Click a button under a cookie banner | **4** / **295** / **0.84 s** | 5 / 753 / 6.07 s | 5 / 305 / 5.61 s |
-| Use a button after the list was redrawn | 5 / **297** / 0.77 s | 5 / 640 / **0.58 s** | 5 / 409 / 5.36 s |
+| Fill in and send a form of 7 fields | **2** / **390** / **0.63 s** | 6 / 1,093 / 0.67 s | 5 / 823 / 0.91 s |
+| Rename a file through a menu that opens late | **4** / **449** / 1.08 s | 6 / 889 / 1.62 s | 7 / 515 / **1.02 s** |
+| Find one value on a long page | 2 / **115** / 0.13 s | 2 / 255 / **0.09 s** | 2 / 145 / 0.33 s |
+| Use a form inside another site's frame | **2** / **266** / **0.60 s** | 5 / 566 / 0.80 s | 4 / 444 / 0.66 s |
+| Drag a card to another column | **2** / **164** / 1.07 s | 3 / 319 / 0.63 s | 3 / 165 / **0.51 s** |
+| Follow a link into a new tab and act there | **4** / **298** / 1.01 s | 6 / 732 / 1.13 s | 6 / 334 / **0.64 s** |
+| Click a button under a cookie banner | **3** / **242** / **1.69 s** | 5 / 753 / 6.11 s | 5 / 305 / 5.59 s |
+| Use a button after the list was redrawn | **2** / **141** / **0.48 s** | 5 / 640 / 0.54 s | 5 / 409 / 5.39 s |
 
 **Tokens the model reads along the way.** A model remembers nothing between requests: its client sends the tool list, every
 call and every result again each time. So this row is
@@ -44,9 +44,14 @@ tool list × (calls + 1) + Σ (tokens of call i and its result) × (requests aft
 It leaves out the user's prompt and the model's own text, which are the same for all three. Prompt caching makes the repeats
 cheaper, but they still fill the context window.
 
-**Where the time goes.** Two of the tasks decide most of it. When something covers the target, or the target is gone, Vixi
-says so at once, while the others by default wait for about five seconds in case it comes free. (For the redrawn list, Playwright MCP
-answers at once too.) Without those two tasks the totals are 3.7 s, 4.7 s and 3.9 s.
+**Where the time goes.** Two of the tasks decide most of it. When something covers the target, or the target is gone, the
+others by default wait about five seconds in case it comes free. (For the redrawn list, Playwright MCP answers at once.) Vixi
+waits one second for a covered target and then names what covers it; an element that was redrawn it finds again by its name.
+Without those two tasks the totals are 4.5 s, 4.9 s and 4.1 s.
+
+**Where Vixi is slower.** Its drag takes a second, about twice as long as theirs: it moves the pointer in small steps, as a
+hand would, because many boards only react to that. On the new tab it is behind Chrome DevTools MCP, since after a click it
+waits a moment for a tab that may still open.
 
 ### Method
 
@@ -54,8 +59,9 @@ answers at once too.) Without those two tasks the totals are 3.7 s, 4.7 s and 3.
   model's luck. A real agent makes more calls than this with any of them.
 - **Each server uses the shortest route we found for it**, with what it does best: `browser_fill_form` and
   `browser_find` for Playwright MCP; `fill_form`, `evaluate_script` and `wait_for` for Chrome DevTools
-  MCP; `chrome_batch` and `find` for Vixi. If you know a shorter one, please open an issue.
-- **Only handles from the server's own earlier results are used**, as a model would have to.
+  MCP; `chrome_batch`, `fill`, names instead of refs, and opening with a snapshot for Vixi. If you know a shorter one,
+  please open an issue.
+- **Only refs and names from the server's own earlier results are used**, as a model would have to.
 - **The page decides whether a task is done**, not the server's answer.
 - Median of 3 runs, one Apple Silicon Mac, pages served from `localhost` ([`bench/pages/`](../bench/pages)).
 - **We wrote both the tasks and one of the tools.** The tasks are the everyday things that go wrong on real sites, but the
@@ -69,11 +75,11 @@ just asks for the page.
 | Page | Vixi default (compact) | Vixi full text | Playwright `browser_snapshot` | DevTools `take_snapshot` |
 | --- | ---: | ---: | ---: | ---: |
 | en.wikipedia.org/wiki/Web_browser | 6,052 † | 18,855 | 35,035 | 34,718 |
-| news.ycombinator.com | 4,809 | 5,821 | 12,331 | 8,768 |
-| github.com/microsoft/playwright-mcp | 6,981 † | 8,625 | 22,708 | 29,959 |
-| developer.mozilla.org (`<form>` reference) | 6,460 † | 16,435 | 41,520 | 22,666 |
-| www.bbc.com/news | 3,528 | 3,780 | 12,517 | 10,507 |
-| **Total** | 27,830 | 53,516 | 124,111 | 106,618 |
+| news.ycombinator.com | 4,661 | 5,636 | 12,028 | 8,557 |
+| github.com/microsoft/playwright-mcp | 6,981 † | 8,625 | 22,808 | 29,957 |
+| developer.mozilla.org (`<form>` reference) | 6,463 † | 16,439 | 41,514 | 22,669 |
+| www.bbc.com/news | 3,705 | 3,953 | 13,107 | 10,932 |
+| **Total** | 27,862 | 53,508 | 124,492 | 106,833 |
 
 † Vixi's default output reached its 20,000-character cap. The result says `truncated: true`, and the agent can read one part
 (`ref`, `selector`) or raise `max_chars`. The other tools have no cap, so compare them with "full text"
@@ -87,20 +93,22 @@ Open a local form, read it, type a name, click a button; median of 3 runs.
 
 | | Open | Snapshot | Type | Click | Tokens for all four results |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Vixi for Chrome | 46 ms | 14 ms | 6 ms | 390 ms | 162 |
-| Playwright MCP | 19 ms | 3 ms | 12 ms | 547 ms | 629 |
+| Vixi for Chrome | 93 ms | 5 ms | 8 ms | 395 ms | 162 |
+| Playwright MCP | 20 ms | 3 ms | 12 ms | 548 ms | 629 |
 
 Most of a click is deliberate waiting in both tools, for the page to settle and for a tab that the click might open. Between
-the steps of a `chrome_batch` Vixi leaves most of that out ([when it waits](ARCHITECTURE.md#batches-when-to-wait)).
+the steps of a `chrome_batch` Vixi leaves most of that out ([when it waits](ARCHITECTURE.md#when-to-wait)). Opening is slower
+by design as well: once the page has loaded, Vixi looks for 50 ms whether its scripts ask for data, and waits for the answers
+if they do, so that the first look at an app does not find it empty.
 
 ## The tools themselves
 
-| | Vixi for Chrome 1.2.2 | Playwright MCP 0.0.88 | Chrome DevTools MCP 1.17.0 | Browser MCP 2.5.0 |
+| | Vixi for Chrome 1.3.0 | Playwright MCP 0.0.88 | Chrome DevTools MCP 1.17.0 | Browser MCP 2.5.0 |
 | --- | --- | --- | --- | --- |
 | Browser it drives | Your running Chrome profile, through an extension | A browser it launches; or your Chrome with `--extension` / `--cdp-endpoint` | A Chrome it launches; or your Chrome with `--autoConnect` (Chrome 144+, remote debugging turned on) | Your browser, through an extension |
 | Where agent tabs live | Background tabs in one of your windows, in a red "Vixi" group | Pages it opens | Pages it opens | Not measured |
 | Tools in `tools/list` | 19 | 25 | 38 | 1 (`browser`, one multiplexed tool) |
-| Tool-list tokens, every request | 3,565 | 4,073 | 7,934 | 392 |
+| Tool-list tokens, every request | 3,962 | 4,073 | 7,934 | 392 |
 | Tools with MCP annotations | 19 / 19 | 25 / 25 | 38 / 38 | 1 / 1 |
 | Performance traces, Lighthouse, heap snapshots | No | No | Yes | No |
 

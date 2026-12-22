@@ -59,9 +59,9 @@ Security invariants:
 
 ### JSON-RPC 2.0 Frames
 
-Text frames only. Extension outbound traffic is rate-limited to `40 msg/s` and capped at `1,000,000` UTF-8 bytes per
-frame (oversized tool results are replaced with an `invalid` error; high-res screenshots auto-downscale to fit). The
-daemon accepts payloads up to `16 MiB` (accommodating base64-encoded uploads up to 10 MB).
+Text frames only. Extension outbound traffic is rate-limited to `40 msg/s` and capped at `8,000,000` UTF-8 bytes per
+frame (a longer tool result is replaced with an `invalid` error; screenshots are scaled down to fit). The daemon accepts frames of
+up to `16 MiB`, and `POST /mcp-rpc` bodies of up to `80 MiB` (files to upload: at most 10, together 50 MiB, base64-encoded).
 
 | Method | Direction | Params / Result |
 | --- | --- | --- |
@@ -81,8 +81,13 @@ When `ok: false`, `result` is `{ error: { code, message } }`:
 | `invalid` | Bad argument, script exception, or oversized payload |
 | `unknown_tool` | Extension does not expose the requested `browser.*` tool |
 | `no_tab` | Target tab does not exist, or no tab was given and this session has no open tab |
-| `no_element` | The `ref` is gone, or nothing matches the selector. In a batch, a selector is tried for 2 s first |
-| `covered` | Something is on top of the target (`force: true` acts anyway). In a batch, tried for 2 s first |
+| `no_element` | The `ref` is gone, or nothing has the name or matches the selector (tried for 2 s, up to 5 s while the page loads). Lists the closest names |
+| `ambiguous` | Several elements have the name. Lists a `ref` for each and what is around it: pass one, or `near` |
+| `hidden` | The element is on the page but not shown, or it does not stop moving |
+| `disabled` | The element or option is switched off, and stayed so for the wait |
+| `covered` | Something was on top of the target for 1 s (`force: true` acts anyway) |
+| `missed` | The page moved at the last moment, and the click landed on something else |
+| `page_busy` | The page does not answer; it may still be loading |
 | `dialog_open` | An open `alert`/`confirm`/`prompt` blocks the renderer; handle via `chrome_dialog` |
 | `page_load_failed` / `unreachable` | Chrome error page (DNS failure, refused connection, offline) |
 | `restricted_url` | Browser-protected scheme or Web Store page (`chrome://`, `file://`, etc.) |
@@ -102,3 +107,29 @@ When `ok: false`, `result` is `{ error: { code, message } }`:
 | `4409` | Replaced by a newer connection from the same `deviceId` (stops auto-reconnect) |
 | `4900` | Heartbeat timeout (half-open connection) or `auth.login` failure |
 | `4901` | Server failed `auth.hello` signature verification against the pinned P-256 key |
+
+## Naming an element
+
+`browser.*` tools that act on an element take one of these. All but a point wait until the element is ready.
+
+| Field | Meaning |
+| --- | --- |
+| `ref` | From an outline or an earlier answer: `e12`, or `f3:e12` for element 12 of frame 3 |
+| `selector` | A CSS selector; the first match |
+| `name` | The words on the element, its label or its placeholder, as whole words. `role` narrows it down (`button`, `link`, `textbox`) |
+| `near` | With `name`: whole words in the same row, entry or card, or in the heading over it |
+| `x`, `y` | A point of the viewport, in CSS pixels |
+
+An action answers with what it did, and with what is worth knowing beyond that: `matched` (it took a partial match), `checked`,
+`value` (the field holds something else than what was typed), `note`, `appeared` (dialogs and messages), `failed_requests` and
+`still_loading`, `new_tabs`, `dialog_open`, `user_activity`.
+
+`browser.fill` takes `fields: [{ name | ref | selector, near?, value }]`, where `value` is a text, or a list for a control that
+takes several. It fills every field it can. If some fail, the error names them, with the reason, and those that were filled.
+
+## Batches
+
+`browser.batch` takes `steps: [{ tool, args }]` (at most 50), `continueOnError`, `snapshot` and `interactiveOnly`. The server
+checks the arguments of every step against the schema of the tool it stands for before it sends anything. The extension
+answers with one result per step; the server shortens them for the model. Pictures of `screenshot` steps come after the
+text, in the order of the steps.

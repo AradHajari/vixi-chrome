@@ -15,9 +15,12 @@ on its own.
   on its own. Tabs it is not using get no script (only `localhost` pages get a small one, to find the pairing link).
 - **Shows what it does, and stops when told.** The tab in use has a red border, a cursor that says what it is doing, and a
   bar with **Take over** and **Stop**.
-- **Takes fewer calls, tokens and seconds.** On the same eight tasks an agent needs 30 calls and reads 142k tokens along the
+- **Takes fewer calls, tokens and seconds.** On the same eight tasks an agent needs 21 calls and reads 119k tokens along the
   way, against 38 and 204k with Playwright MCP and 37 and 366k with Chrome DevTools MCP. All three finish all eight; Vixi
-  takes 5.3 s, the others 11.4 s and 14.9 s ([method, limits and where the others win](docs/COMPARISON.md)).
+  takes 6.7 s, the others 11.6 s and 15.1 s ([method, limits and where the others win](docs/COMPARISON.md)).
+- **Does what was meant, or says why not.** An agent names a control by the words on it. Vixi waits until it is there and can
+  be clicked, never guesses between two, and answers with what came of it: the message that appeared, the request that
+  failed, the field that did not take the text.
 - **Treats pages and local programs as hostile.** The server proves its identity before it gets the browser's token,
   secrets are masked in what the agent reads, and uploads come only from folders you allow ([SECURITY.md](SECURITY.md)).
 - **Several agents, one browser.** Each has its own current tab. The browser stays connected when a session ends.
@@ -92,9 +95,11 @@ somewhere it can stay.
 3. **Pair, once.** Ask your agent to *"connect my Chrome"*. Open the link it gives you and click **Connect** in the Vixi
    popup. After that the browser reconnects by itself.
 
-**Update:** `git pull && npm ci && npm run build:all`, then press the reload arrow on the extension's card in
-`chrome://extensions`. **Remove:** `node dist-mcp/cli.mjs unpair all`, `node dist-mcp/cli.mjs stop`, then delete the extension,
-the server entry in your client and `~/.vixi/chrome-extension`.
+**Update:** `git pull && npm ci && npm run build:all`. The extension notices its new files and restarts within about a
+minute, once no agent is using a tab; the reload arrow on its card in `chrome://extensions` does it at once. Keep
+**Developer mode** on: without it, Chrome turns the extension off when it restarts. **Remove:** `node dist-mcp/cli.mjs
+unpair all`, `node dist-mcp/cli.mjs stop`, then delete the extension, the server entry in your client and
+`~/.vixi/chrome-extension`.
 
 ## Staying in control
 
@@ -120,13 +125,13 @@ The flag hides the bar for every extension that uses the debugger, so use it onl
 | Tool | What it does |
 | --- | --- |
 | `chrome_status`, `chrome_connect`, `chrome_set_default` | Show the paired browsers, pair one, choose the default |
-| `chrome_tabs`, `chrome_open`, `chrome_close`, `chrome_navigate` | List, open and close tabs; go to an address, back, forward, reload |
+| `chrome_tabs`, `chrome_open`, `chrome_close`, `chrome_navigate` | List, open and close tabs; go to an address, back, forward, reload. Opening and going can return the outline of the page in the same call |
 | `chrome_snapshot` | Read a page as an outline with a `ref` for each control; the whole page or one part of it |
 | `chrome_read` | Read the text (or just the article), find elements by words or description, get an element's HTML |
-| `chrome_act` | Click, type, press keys, hover, select, scroll, drag, upload, set a field; by `ref`, CSS selector or point |
-| `chrome_batch` | Run up to 50 steps in one call |
-| `chrome_wait` | Wait for text, an element, an address or a quiet network |
-| `chrome_screenshot` | Picture of the viewport whose pixels are click coordinates; full resolution or full page on request |
+| `chrome_act` | Click, type, press keys, hover, select, fill in a form, scroll, drag, upload; by the words on the element, `ref`, CSS selector or point |
+| `chrome_batch` | Run up to 50 steps in one call, each of which waits for what it needs |
+| `chrome_wait` | Wait for text, an element, an address or a quiet network, when that is not what the next step needs |
+| `chrome_screenshot` | Picture of the viewport whose pixels are click coordinates; smaller, full resolution or full page on request |
 | `chrome_devtools` | Console messages, network requests with bodies, errors |
 | `chrome_evaluate` | Run JavaScript in the page (can be turned off in the extension's options) |
 | `chrome_dialog`, `chrome_mouse`, `chrome_draw` | Answer alerts and prompts; move and press the mouse directly; draw strokes |
@@ -142,11 +147,12 @@ Every tool has a strict JSON schema and MCP annotations, so clients can tell rea
                   session           computer              and a script in the page
 ```
 
-The agent names a control by its `ref`. A script in the page finds that element and checks that nothing covers it, and the
-extension sends a real mouse event to it through the Chrome DevTools Protocol.
+The agent names a control by the words on it, or by its `ref` from an outline. A script in the page finds that element,
+waits until it can be used and checks that nothing covers it. The extension then sends a real mouse event to it through the
+Chrome DevTools Protocol, and looks at what came of it.
 
 - **[Architecture](docs/ARCHITECTURE.md)**: the design and its reasons. How two agents and a user share one browser, how a
-  popup is told from a tab you opened, how hidden tabs stay alive, when a batch waits.
+  popup is told from a tab you opened, how the right element is found, when to wait and for what.
 - **[Security](SECURITY.md)**: what is protected, how, and what is not.
 - **[Protocol](docs/PROTOCOL.md)**: the messages between the server and the extension.
 - **[Comparison](docs/COMPARISON.md)**: tokens and speed next to other browser MCP servers, with scripts to rerun.

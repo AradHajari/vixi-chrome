@@ -35,21 +35,22 @@ within a week.
 
 **Over-reach by the agent or a compromised MCP client.**
 - Arguments are checked against each tool's schema: unknown actions are refused, a close needs a tab id. Batches run
-  only plain page steps (no `evaluate`, no uploads).
+  only plain page steps (no `evaluate`, no uploads), and check the arguments of all steps before the first one runs.
 - Uploads read only from the working directory (unless it is or contains your home folder), the temp dir, `~/Downloads`
   or `VIXI_CHROME_UPLOAD_ROOTS`; never through dot-folders or dotfiles, after resolving symlinks; at most 10 files and
-  10 MB; read by the client's own process, not the shared daemon.
+  50 MB; read by the client's own process, not the shared daemon.
 - Secrets are kept out of the model's context, with two exceptions: `chrome_evaluate`, whose result is whatever the
   agent's own script returned, and screenshots, which show whatever is visible on the page.
   - Passwords, card numbers, one-time codes and token-like fields (by type, autocomplete, name, label or placeholder)
-    are masked in snapshots and reads, as are token-like attributes (`data-token`, a CSRF `<meta>`) in element HTML.
+    are masked in snapshots and reads, as are token-like attributes (`data-token`, a CSRF `<meta>`) in element HTML. The
+    content of a text field is also left out of element names, search results and error messages.
   - OAuth codes, signatures, SAML data, token-named and very long query values are redacted from every URL in every
     tool result: tab addresses, link targets and iframe sources in snapshots, attributes in HTML, URLs in page text and
     logs, relative links, the fragment and URLs nested in a redirect parameter.
   - DevTools data hides `Authorization`, `Cookie` and token-, key-, auth- or session-named headers, and redacts the URLs in
     `Location` and `Referer`. Bearer tokens, JWTs and well-known API keys are removed from console messages and
-    headers; secret-named JSON, form and HTML values from response bodies; and a request body that looks like it holds
-    credentials is not shown at all.
+    headers; secret-named JSON, form and HTML values from request and response bodies; and a request body that looks like it
+    holds credentials is not shown at all.
   - This is pattern matching: a secret shown as ordinary page text, or under a name nothing suggests is secret, can
     still be read.
 - Tools act on the agent's own current tab by default: never on the tab you are looking at, nor on another agent's. Your
@@ -57,7 +58,9 @@ within a week.
   yours.
 - **Pause** cancels the call that is running, a batch included, refuses new ones and lets go of every tab. **Stop** and
   **Take over** do the same for one tab, and closing the tab is refused too. The bar with both stays usable while a batch
-  runs.
+  runs. After either, nothing that the ended call had begun goes on: no key, no click, and the debugger is not attached again.
+- An iframe cannot have a click sent elsewhere: one that answers with the key of another is not placed at all, and each page
+  around a frame is asked whether that frame is on top before it is clicked in.
 - `chrome_handoff` shows the page's real hostname next to the agent's message, so a message cannot pretend to be
   another site.
 
