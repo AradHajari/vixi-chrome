@@ -178,7 +178,9 @@ describe("a real browser", () => {
   });
 
   it("draws a stroke in the time asked for, and a quick circle still comes out round", async () => {
-    const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/form` })));
+    const { tab } = JSON.parse(
+      textOf(await ok("chrome_open", { url: `${siteOrigin}/form`, foreground: true })),
+    );
     const evaluate = async (expression: string) =>
       JSON.parse(textOf(await ok("chrome_evaluate", { tab, expression }))).value;
     await evaluate(
@@ -187,7 +189,7 @@ describe("a real browser", () => {
     const line = [0, 1, 2, 3].map((i) => ({ x: 50 + i * 200, y: 100 }));
     const started = Date.now();
     await ok("chrome_draw", { tab, points: line, durationMs: 300 });
-    expect(Date.now() - started).toBeLessThan(1200); // a frame for each of its points would take 1.7 s
+    expect(Date.now() - started).toBeLessThan(1500); // a frame for each of its points would take 1.7 s, and the cursor glides first
 
     await evaluate("at.length = 0");
     const circle = Array.from({ length: 17 }, (_, i) => ({
