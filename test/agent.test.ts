@@ -439,6 +439,14 @@ describe("page agent", () => {
     expect(s).not.toContain("Just a tooltip");
   });
 
+  it("hover reports the menu that opened, not the closed dropdowns of a toolbar", () => {
+    install(`<div role="listbox" aria-expanded="false">Default (Arial)</div>
+      <div id="item" role="menuitem">Sort range</div><div role="menu">Sheet A to Z</div>`);
+    const r = call("hover_info", { selector: "#item" });
+    expect(r.popups.map((p: { text: string }) => p.text)).toEqual(["Sheet A to Z"]);
+    expect(r.tooltip).toBe("");
+  });
+
   it("hover fires the pointer-over events on the element and its ancestors and reads title / tooltip", () => {
     install(
       '<ul id="menu" title="Menu title"><li id="item" aria-describedby="tip">Products</li></ul><div id="tip" role="tooltip">Browse everything</div>',

@@ -2050,6 +2050,7 @@
       deepAll('[role="tooltip"],[role="menu"],[role="listbox"],[popover]').forEach(function (e) {
         var st = styleOf(e);
         if (isHidden(e, st) || (layoutAvailable() && zeroSize(e))) return;
+        if (e.getAttribute("aria-expanded") === "false") return; // a closed dropdown, always on the page
         tips.push({
           role: e.getAttribute("role") || "popover",
           ref: refOf(e),
@@ -2065,7 +2066,16 @@
       ref: refOf(el),
       name: clip(contentName(el), 100),
       title: title,
-      tooltip: tip || (tips[0] && tips[0].text) || "",
+      tooltip:
+        tip ||
+        tips
+          .filter(function (p) {
+            return p.role === "tooltip";
+          })
+          .map(function (p) {
+            return p.text;
+          })[0] ||
+        "",
       popups: tips.slice(0, 5),
       cursor: cs ? cs.cursor : "",
     };
