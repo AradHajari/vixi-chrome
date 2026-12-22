@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture widgets</title>
+    <style>
+      body {
+        font: 16px sans-serif;
+        margin: 20px;
+      }
+      .control {
+        position: relative;
+        width: 220px;
+        height: 32px;
+        border: 1px solid #888;
+      }
+      .popup {
+        position: absolute;
+        z-index: 2;
+        width: 220px;
+        background: #fff;
+        border: 1px solid #888;
+      }
+      .value {
+        position: absolute;
+        inset: 0;
+        padding: 6px;
+        background: #fff;
+      }
+      [contenteditable] {
+        padding: 0 2px;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Each control is built the way a widely used component library builds it. -->
+    <h2>Dot</h2>
+    <!-- The input itself is a dot; its value is text beside it. -->
+    <div class="control" id="dot">
+      <span>None</span>
+      <input
+        role="combobox"
+        aria-label="Colour"
+        readonly
+        style="width: 0; height: 0; padding: 0; border: 0; opacity: 0"
+      />
+    </div>
+    <h2>Covered</h2>
+    <!-- The value lies over the input, the rows have no role, and a hidden list for screen readers does. -->
+    <div class="control" id="covered">
+      <input
+        role="combobox"
+        aria-label="City"
+        aria-controls="cities"
+        readonly
+        style="position: absolute; inset: 0; opacity: 0"
+      />
+      <span class="value">None</span>
+    </div>
+    <h2>Inside</h2>
+    <!-- The open list is a part of the control. -->
+    <div
+      class="control"
+      id="inside"
+      role="combobox"
+      aria-label="Food"
+      aria-expanded="false"
+      tabindex="0"
+    >
+      <span>None</span>
+    </div>
+    <h2>Several</h2>
+    <div
+      class="control"
+      id="several"
+      role="combobox"
+      aria-label="Toppings"
+      aria-expanded="false"
+      tabindex="0"
+    >
+      <span>None</span>
+    </div>
+    <h2>Date</h2>
+    <div role="group" aria-label="Start" id="start">
+      <span role="spinbutton" contenteditable="true" aria-label="Month" aria-valuemax="12">MM</span
+      >/<span role="spinbutton" contenteditable="true" aria-label="Day" aria-valuemax="31">DD</span
+      >/<span role="spinbutton" contenteditable="true" aria-label="Year" aria-valuemax="9999"
+        >YYYY</span
+      >
+    </div>
+    <h2>Notes</h2>
+    <!-- The same words as an option: never what is meant by one. -->
+    <p><button type="button" id="decoy" onclick="document.title = 'decoy'">Kyoto 60</button></p>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const popup = (owner, html, parent = document.body) => {
+        document.querySelector(".popup")?.remove();
+        const box = document.createElement("div");
+        box.className = "popup";
+        box.innerHTML = html;
+        if (parent === document.body) {
+          const r = owner.getBoundingClientRect();
+          box.style.left = r.left + scrollX + "px";
+          box.style.top = r.bottom + scrollY + "px";
+        }
+        parent.append(box);
+        return box;
+      };
+      const options = (names) =>
+        `<div role="listbox">${names.map((n) => `<div role="option">${n}</div>`).join("")}</div>`;
+      const show = (owner, text) => (owner.querySelector("span").textContent = text);
+
+      $("dot").onclick = () => {
+        const box = popup($("dot"), options(["Red", "Green"]));
+        box.onclick = (e) => (show($("dot"), e.target.textContent), box.remove());
+      };
+
+      const ROW = 30;
+      const rows = Array.from({ length: 200 }, (_, i) => `Kyoto ${i}`);
+      $("covered").onclick = () =>
+        setTimeout(() => {
+          const box = popup(
+            $("covered"),
+            `<div id="cities" role="listbox" style="width: 0; height: 0; overflow: hidden"><div role="option">Kyoto 0</div></div>
+             <div class="pane" style="height: 150px; overflow: hidden"><div style="height: ${rows.length * ROW}px; position: relative"></div></div>`,
+          );
+          const pane = box.querySelector(".pane");
+          // Only the rows that can be seen are on the page.
+          const draw = () => {
+            const first = Math.floor(pane.scrollTop / ROW);
+            pane.firstElementChild.innerHTML = rows
+              .slice(first, first + 6)
+              .map(
+                (n, i) =>
+                  `<div title="${n}" style="position: absolute; top: ${(first + i) * ROW}px; height: ${ROW}px">${n}</div>`,
+              )
+              .join("");
+          };
+          pane.onscroll = draw;
+          draw();
+          pane.onclick = (e) => (show($("covered"), e.target.textContent), box.remove());
+        }, 300);
+
+      $("inside").onclick = (e) => {
+        if (e.target.role === "option") {
+          show($("inside"), e.target.textContent);
+          document.querySelector(".popup").remove();
+        } else popup($("inside"), options(["Steak", "Pizza"]), $("inside"));
+      };
+
+      const picked = new Set();
+      const several = $("several");
+      const closeSeveral = () => {
+        document.querySelector(".popup")?.remove();
+        several.ariaExpanded = "false";
+      };
+      several.onclick = () => {
+        if (several.ariaExpanded === "true") return closeSeveral();
+        several.ariaExpanded = "true";
+        popup(several, options(["Onion", "Olive", "Basil"])).onclick = (e) => {
+          picked.add(e.target.textContent);
+          show(several, [...picked].join(", "));
+        };
+      };
+      addEventListener("keydown", (e) => e.key === "Escape" && closeSeveral());
+
+      // Each part takes digits, as many as it needs, and hands on to the next.
+      for (const part of document.querySelectorAll("[role=spinbutton]")) {
+        let typed = "";
+        part.onfocus = () => (typed = "");
+        part.onbeforeinput = (e) => {
+          e.preventDefault();
+          if (!/^\d$/.test(e.data ?? "")) return;
+          typed += e.data;
+          const size = String(part.ariaValueMax).length;
+          part.textContent = typed.padStart(size, "0");
+          if (typed.length === size) part.nextElementSibling?.focus();
+        };
+      }
+    </script>
+  </body>
+</html>

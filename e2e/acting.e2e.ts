@@ -176,6 +176,45 @@ describe("filling in a form", () => {
   });
 });
 
+describe("controls that are drawn by the page", () => {
+  const shows = (id: string) => page.locator(`#${id} span`).first().textContent();
+  beforeEach(async () => {
+    await vixi.ok("chrome_navigate", { url: `${site.origin}/widgets` });
+  });
+
+  it("picks from lists however they are built, also a row that is not drawn yet", async () => {
+    await act({ kind: "select", name: "Colour", label: "Green" });
+    await act({ kind: "select", name: "City", label: "Kyoto 60" });
+    await act({ kind: "select", name: "Food", label: "Pizza" });
+    expect(await Promise.all(["dot", "covered", "inside"].map(shows))).toEqual([
+      "Green",
+      "Kyoto 60",
+      "Pizza",
+    ]);
+    expect(await page.title()).toBe("Fixture widgets"); // not the button with the same words
+  });
+
+  it("says what a list has when the option is not in it, and closes it without that being the user", async () => {
+    const error = await refusal({ kind: "select", name: "Toppings", label: "Ham" });
+    expect(error).toBe('no_element: no option "Ham". The list has: Onion, Olive, Basil');
+    expect(await page.locator(".popup").count()).toBe(0);
+    expect(textOf(await vixi.ok("chrome_snapshot"))).not.toContain("user_activity");
+  });
+
+  it("picks several, and fills in a date made of parts", async () => {
+    const fields = [
+      { name: "Toppings", values: ["Onion", "Basil"] },
+      { name: "Start", value: "2030-05-06" },
+    ];
+    expect((await act({ kind: "fill", fields })).notes).toBeUndefined();
+    expect(await shows("several")).toBe("Onion, Basil");
+    expect(await page.locator(".popup").count()).toBe(0);
+    expect((await page.locator("#start").textContent())!.replace(/\s/g, "")).toBe("05/06/2030");
+    const short = await refusal({ kind: "fill", fields: [{ name: "Start", value: "5/6" }] });
+    expect(short).toContain("it has the parts Month, Day, Year");
+  });
+});
+
 describe("what an action answers", () => {
   it("whether a checkbox or radio changed, also one that is hidden behind its label", async () => {
     expect(await act({ kind: "click", selector: "#large" })).toMatchObject({ checked: true });

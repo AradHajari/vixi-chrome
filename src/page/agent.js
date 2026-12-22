@@ -103,6 +103,7 @@
 
   function squash(s) {
     return String(s == null ? "" : s)
+      .replace(/\u200b/g, "") // where a long word may break, or what keeps an empty label open
       .replace(/\s+/g, " ")
       .trim();
   }
@@ -212,7 +213,10 @@
     return null;
   }
 
-  /** Element for {ref}, {selector} or {name}; with `allowFocused`, falls back to the focused element. */
+  /**
+   * Element for {ref}, {selector} or {name}; with `allowFocused`, falls back to the focused element. `prefix`: how the caller
+   * writes the refs of this frame, for the messages.
+   */
   function target(a, allowFocused) {
     if (a.ref != null && a.ref !== "") {
       var el = byRef(a.ref);
@@ -1210,6 +1214,24 @@
     );
   }
 
+  /** The control drawn around a text input: the smallest box that holds `other` too and is no higher than a field. */
+  function drawnAround(el, other) {
+    if (tagOf(el) !== "input" || !isTextControl(el)) return null;
+    for (var box = el.parentElement, i = 0; box && i < 5; box = box.parentElement, i++) {
+      var r = box.getBoundingClientRect();
+      if (r.height > 80 || box.querySelectorAll("input,select,textarea").length > 1) return null;
+      if (r.width >= 4 && r.height >= 4 && (!other || contains(box, other)))
+        return isShown(box) ? box : null;
+    }
+    return null;
+  }
+
+  /** An input that is a dot itself: a list whose value is drawn beside it. */
+  function isDot(el) {
+    var r = el.getBoundingClientRect();
+    return r.width < 4 || r.height < 4;
+  }
+
   /** Whether a click on `top` works on `el`: 2 for certain, 1 probably (nothing better was found), 0 no. */
   function reaches(el, top) {
     if (!top) return 0;
@@ -1220,6 +1242,7 @@
     // el is a part of a button, and so is what lies on it.
     var whole = clickableAround(el);
     if (whole && whole !== el && whole === owner) return 2;
+    if (drawnAround(el, top)) return 1; // its value or placeholder, drawn over the input
     // The drawn box or ripple of a styled checkbox, next to the real one in a small wrapper; not a panel over both.
     var p = el.parentElement;
     return isToggle(el) &&
@@ -1241,6 +1264,7 @@
   function shownParts(el) {
     var more = [];
     if (tagOf(el) === "input" && /^(checkbox|radio|file)$/i.test(el.type)) more = el.labels || [];
+    else if (isDot(el) && drawnAround(el)) more = [drawnAround(el)];
     else if (!isShown(el)) more = el.children;
     return [el].concat(Array.prototype.slice.call(more, 0, 5)).filter(isShown);
   }
@@ -1328,11 +1352,8 @@
     var layout = layoutAvailable();
     var parts = layout ? shownParts(el) : [el];
     var shown = parts[0] || el;
-    // A checkbox hidden behind its label is a dot somewhere near it: the label is what has to be on the screen.
-    if (parts.length > 1 && shown === el) {
-      var r = el.getBoundingClientRect();
-      if (r.width < 4 || r.height < 4) shown = parts[1];
-    }
+    // An input that stands for a drawn one is a dot somewhere near it: the drawn one is what has to be on the screen.
+    if (parts.length > 1 && shown === el && isDot(el)) shown = parts[1];
     if (a.scroll !== false) scrollIntoViewIfNeeded(shown);
     var c = centerOf(shown);
     var spot = layout && parts.length ? clickPoint(el, parts, a.middle) : { at: null };
@@ -1363,7 +1384,8 @@
     if (layout && isMoving(el)) res.moving = true;
     var checked = checkedState(el);
     if (checked !== undefined) res.checked = checked;
-    if (checked !== undefined || a.want) res.control = controlKind(el);
+    res.control = controlKind(el);
+    if (el.getAttribute("aria-expanded") === "true") res.open = true;
     var is = a.name && !a.ref && !a.selector ? roleAndName(el) : null;
     if (is && plain(is.name) !== plain(a.name)) res.matched = is.role + " " + q(is.name);
     return res;
@@ -1373,6 +1395,7 @@
   function controlKind(el) {
     var t = tagOf(el);
     if (isToggle(el)) return isRadio(el) ? "radio" : "checkbox";
+    if (sectionsOf(el).length) return "sections";
     if (t === "select") return "select";
     if (t === "input" && el.type === "file") return "file";
     if (/^(range|color|date|time|datetime-local|month|week)$/.test(t === "input" ? el.type : ""))
@@ -1383,6 +1406,26 @@
     if (isTextControl(el) && !el.readOnly) return suggests ? "suggest" : "text";
     if (isEditable(el)) return "text";
     return "list"; // a button or box that opens a list of options
+  }
+
+  /** The parts of a date or time field that is made of them: month, day, year. */
+  function sectionsOf(el) {
+    return el.getAttribute("role") === "group"
+      ? Array.prototype.filter.call(el.querySelectorAll("[role=spinbutton]"), isEditable)
+      : [];
+  }
+
+  /** The parts of such a field: the ref of each, its name and its highest value (12 for a month). */
+  function sections(a) {
+    return {
+      sections: sectionsOf(target(a, false)).map(function (el) {
+        return {
+          ref: refOf(el),
+          name: controlLabel(el),
+          max: Number(el.getAttribute("aria-valuemax")) || 0,
+        };
+      }),
+    };
   }
 
   function isRadio(el) {
@@ -1397,7 +1440,14 @@
     var res = {};
     var checked = checkedState(el);
     if (checked !== undefined) res.checked = checked;
-    if (!secretKind(el)) {
+    var parts = sectionsOf(el);
+    if (parts.length) {
+      res.value = parts
+        .map(function (part) {
+          return squash(part.textContent);
+        })
+        .join(" ");
+    } else if (!secretKind(el)) {
       if (isTextControl(el)) res.value = String(el.value || "");
       else if (isEditable(el)) {
         res.value = elementText(el);
@@ -2923,6 +2973,7 @@
 
   /** Role and name as the outline gives them; null for an element that is not there to be used. */
   function roleAndName(el) {
+    if (sectionsOf(el).length) return { role: "group", name: controlLabel(el) };
     var c = classify(el, styleOf(el));
     return c && c.kind === "action"
       ? { role: c.role, name: describeAction(el, c.role).name }
@@ -2934,9 +2985,10 @@
     if (want === "edit") return isTextControl(el) || isEditable(el);
     if (want === "select") return tagOf(el) === "select";
     if (want === "control")
-      return CONTROLS.test(role) || el.getAttribute("aria-haspopup") === "listbox";
+      return (
+        role === "group" || CONTROLS.test(role) || el.getAttribute("aria-haspopup") === "listbox"
+      );
     if (want === "toggle") return isToggle(el);
-    if (want === "option") return /^(option|menuitem|menuitemradio|treeitem)$/.test(role);
     return true;
   }
 
@@ -2983,7 +3035,21 @@
     return hits;
   }
 
-  /** Those of `list` with the words `near` closest by: the smallest part of the page that holds both is the smallest. */
+  /** The heading over each of `list`, "" when there is none. */
+  function headingsOver(list) {
+    var heads = deepAll("h1,h2,h3,h4,h5,h6,legend,[role=heading]").filter(isShown);
+    return list.map(function (el) {
+      var over = heads.filter(function (h) {
+        return h.compareDocumentPosition(el) & 4; // el comes after it
+      });
+      return over.length ? squash(over[over.length - 1].textContent) : "";
+    });
+  }
+
+  /**
+   * Those of `list` with the words `near` closest by: the smallest part of the page that holds both is the smallest. When that
+   * leaves several, those under a heading with these words.
+   */
   function closestTo(list, near) {
     var sizes = new Map();
     var want = flat(near);
@@ -3004,9 +3070,15 @@
       }
       return Infinity;
     });
-    return list.filter(function (_el, i) {
+    var closest = list.filter(function (_el, i) {
       return at[i] === best && best < Infinity;
     });
+    if (closest.length < 2) return closest;
+    var over = headingsOver(closest);
+    var under = closest.filter(function (_el, i) {
+      return hasWord(plain(over[i]), plain(near));
+    });
+    return under.length ? under : closest;
   }
 
   /** What is in front, when a dialog is open or something covers the others. */
@@ -3032,16 +3104,30 @@
     return free.length ? free : list;
   }
 
-  /** What tells one of several equal names from the next: its table row, or the text around it. */
-  function whereabouts(el) {
-    var row = rowText(el);
-    if (row) return clip(row, 60);
-    var own = squash(el.textContent).length;
-    for (var box = around(el), i = 0; box && i < 5; box = around(box), i++) {
-      var t = squash(box.textContent);
-      if (t.length > own + 2) return clip(t, 60);
-    }
-    return "";
+  /** What tells each of several equal names from the others: its table row, the heading over it, or the text around it. */
+  function whereabouts(list) {
+    var beside = list.map(function (el) {
+      var own = squash(el.textContent).length;
+      for (var box = around(el), i = 0; box && i < 5; box = around(box), i++) {
+        var t = squash(box.textContent);
+        if (t.length > own + 2) return t;
+      }
+      return "";
+    });
+    var ways = [
+      ["in", list.map(rowText)],
+      ["under", headingsOver(list)],
+      ["by", beside],
+    ].map(function (way) {
+      return way[1].map(function (text) {
+        return text ? " " + way[0] + " " + q(clip(text, 60)) : "";
+      });
+    });
+    // The way that tells most of them apart, or says anything at all.
+    var told = ways.map(function (way) {
+      return new Set(way).size + (way.join("") ? 0.5 : 0);
+    });
+    return ways[told.indexOf(Math.max.apply(null, told))];
   }
 
   function byName(a) {
@@ -3050,48 +3136,53 @@
     var role = a.role ? String(a.role).toLowerCase() : "";
     var roles = role ? [role].concat(FIND_ROLES[role] || []) : null;
     var asked = (role ? role + " " : "") + q(clip(a.name, 80));
+    var list = a.want === "option" ? optionsOf(a.opener) : deepAll(USABLE);
     var fits = [];
     var best = 0;
-    deepAll(USABLE).forEach(function (el) {
+    list.forEach(function (el) {
       if (!mayBeCalled(el, want)) return;
-      var is = roleAndName(el);
-      if (!is || (roles && roles.indexOf(is.role) < 0) || !suits(el, is.role, a.want)) return;
+      var is =
+        roleAndName(el) || (a.want === "option" && { role: "option", name: contentName(el) });
+      if (!is || !suits(el, is.role, a.want)) return;
+      if (roles && roles.indexOf(is.role) < 0 && roles.indexOf(el.getAttribute("role")) < 0) return;
       var fit = nameFit(el, is.name, want);
       if (!fit) return;
       fits.push({ el: el, fit: fit });
       best = Math.max(best, fit);
     });
-    var list = fits
+    list = fits
       .filter(function (f) {
         return f.fit === best;
       })
       .map(function (f) {
         return f.el;
       });
-    if (!list.length && !roles && (!a.want || a.want === "option")) list = byText(want);
-    if (a.outside) {
-      var box = byRef(a.outside);
-      list = list.filter(function (el) {
-        return !box || !contains(box, el);
-      });
-    }
-    var found = list.length;
-    list = list.filter(function (el) {
+    var there = function (el) {
       return (
         !el.closest("[hidden],[aria-hidden=true],[inert]") &&
         (!layoutAvailable() || shownParts(el).length > 0)
       );
-    });
-    // Of a menu item and the link inside it, both with the same words, the link.
+    };
+    var found = list.length;
+    list = list.filter(there);
+    if (!list.length && !roles && !a.want) {
+      list = byText(want);
+      found += list.length;
+      list = list.filter(there);
+    }
+    // Of a menu item and the link inside it, both with the same words, the link. Of a control and the list it opens, the control.
     list = list.filter(function (el) {
       return !list.some(function (other) {
-        return other !== el && contains(el, other);
+        return (
+          other !== el &&
+          (contains(el, other) || (el.id && other.getAttribute("aria-controls") === el.id))
+        );
       });
     });
     if (!list.length)
       throw new Fail(
         "no_element",
-        found
+        found && a.want !== "option"
           ? asked + " is on the page but hidden (in a closed menu or dialog?)"
           : missing(a, asked),
       );
@@ -3108,20 +3199,107 @@
           " elements match " +
           asked +
           ": " +
-          list
-            .slice(0, 6)
-            .map(function (el) {
-              var around = whereabouts(el);
-              return refOf(el) + (around ? " (" + around + ")" : "");
+          whereabouts(list.slice(0, 6))
+            .map(function (where, i) {
+              return (a.prefix || "") + refOf(list[i]) + where;
             })
             .join("; ") +
           (list.length > 6 ? "; …" : "") +
-          ". Pass one of these refs, or near: words next to the right one.",
+          ". Pass one of these refs, or near: words beside the right one, or in the heading over it",
       );
     return list[0];
   }
 
+  // ------------------------------------------------------------------ the options of an open list
+  /** What was on the page before a list opened: an option is never something that was there already. */
+  var beforeOpen = new WeakSet();
+  function will_open() {
+    beforeOpen = new WeakSet(openRows());
+    return {};
+  }
+
+  var ROWS = "li,[role=menuitem],[role=menuitemradio],[data-value],[title],[tabindex]";
+  function openRows() {
+    return deepAll(ROWS).filter(function (el) {
+      return isShown(el) && !el.closest("[aria-hidden=true]");
+    });
+  }
+
+  /** The list that a control says it opened, by id. */
+  function listOf(control) {
+    var ids =
+      control && (control.getAttribute("aria-controls") || control.getAttribute("aria-owns"));
+    var rootNode = control && control.getRootNode();
+    return ids
+      ? ids
+          .split(/\s+/)
+          .map(function (id) {
+            return (
+              (rootNode.getElementById && rootNode.getElementById(id)) ||
+              document.getElementById(id)
+            );
+          })
+          .filter(Boolean)[0]
+      : null;
+  }
+
+  /**
+   * The options that can be seen in the list `ref` opened. Those with the role of one, in the list it points to if it does so;
+   * else the rows that came up since `will_open`, or that lie next to a hidden list for screen readers.
+   */
+  function optionsOf(ref) {
+    var control = ref ? byRef(ref) : null;
+    var box = listOf(control);
+    var within = function (list, part) {
+      var inside = list.filter(function (el) {
+        return contains(part, el);
+      });
+      return inside.length ? inside : list;
+    };
+    var options = deepAll("[role=option],[role=treeitem]").filter(function (el) {
+      return isShown(el) && !el.closest("[aria-hidden=true]");
+    });
+    if (options.length) return box ? within(options, box) : options;
+    var rows = openRows().filter(function (el) {
+      return !beforeOpen.has(el) && el !== control;
+    });
+    return box && box.parentElement ? within(rows, box.parentElement) : rows;
+  }
+
+  /**
+   * Scrolls the open list on by most of what it shows, or back to its start: a long list has only the rows on the page that
+   * can be seen. `opener`: the control it belongs to.
+   */
+  function turn_list(a) {
+    // Not only what the user can scroll: some lists hide their scrollbar and draw their own.
+    var scrolls = function (el) {
+      return (
+        el.clientHeight > 40 &&
+        el.scrollHeight > el.clientHeight + 2 &&
+        (styleOf(el) || {}).overflowY !== "visible"
+      );
+    };
+    var pane = optionsOf(a.opener)[0] || null;
+    while (pane && !scrolls(pane)) pane = pane === document.body ? null : around(pane);
+    if (!pane || pane === document.documentElement) return { moved: false };
+    var from = pane.scrollTop;
+    pane.scrollTop = a.start ? 0 : from + Math.max(20, pane.clientHeight * 0.8);
+    return { moved: pane.scrollTop !== from };
+  }
+
   function missing(a, asked) {
+    if (a.want === "option") {
+      var names = optionsOf(a.opener).map(function (el) {
+        return clip(contentName(el), 40);
+      });
+      return names.length
+        ? "no option " +
+            asked +
+            ". The list has: " +
+            names.slice(0, 15).join(", ") +
+            (names.length > 15 ? ", …" : "")
+        : "no option " + asked + ": no list is open";
+    }
     var closest = [];
     try {
       closest = findByQuery({ query: a.name, limit: 3 }).matches;
@@ -3135,7 +3313,7 @@
         ? ". Closest: " +
           closest
             .map(function (m) {
-              return m.ref + " " + m.role + " " + q(clip(m.name, 60));
+              return (a.prefix || "") + m.ref + " " + m.role + " " + q(clip(m.name, 60));
             })
             .join(", ")
         : "")
@@ -3880,6 +4058,7 @@
     text: api(text),
     resolve: api(resolve),
     state: api(state),
+    sections: api(sections),
     focus: api(focus),
     click: api(click),
     type: api(type),
@@ -3902,6 +4081,8 @@
     scripted: api(scripted),
     top: api(top),
     focused: api(focused),
+    will_open: api(will_open),
+    turn_list: api(turn_list),
   };
   try {
     Object.defineProperty(root, "__vixiAgent", {

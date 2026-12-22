@@ -30,7 +30,10 @@ interface Resolved {
   off?: "disabled" | "aria-disabled" | "no-pointer";
   moving?: boolean;
   checked?: boolean;
-  control?: "text" | "suggest" | "select" | "list" | "checkbox" | "radio" | "value" | "file";
+  control?:
+    "text" | "suggest" | "select" | "list" | "checkbox" | "radio" | "value" | "sections" | "file";
+  /** Its list is open. */
+  open?: boolean;
   /** Role and name, when they are not quite the ones asked for. */
   matched?: string;
   name?: unknown;
@@ -41,8 +44,8 @@ interface Resolved {
 export type Spec = ToolArgs & {
   /** Something to type into, a control of a form, a checkbox or radio, an option of an open list. */
   want?: "edit" | "control" | "toggle" | "option";
-  /** Not inside the element with this ref. */
-  outside?: string;
+  /** For an option: the ref of the control whose list it is in. */
+  opener?: string;
 };
 
 /** An element, with its point in the pixels of the whole tab and its ref in its own frame. */
@@ -79,9 +82,14 @@ const isMissing = (e: unknown): e is ToolError =>
 async function locate(tabId: number, spec: Spec, need: Need): Promise<Found> {
   const { frameId, args } = frameOf(spec);
   const { ref, selector, name, role, near } = args;
-  const how = { want: spec.want ?? need.want, outside: spec.outside, middle: need.middle };
+  const how = { want: spec.want ?? need.want, opener: spec.opener, middle: need.middle };
   const ask = (at: number, what: ToolArgs, scroll = !need.still) =>
-    agentCall<Resolved>(tabId, "resolve", { ...what, ...how, scroll }, at);
+    agentCall<Resolved>(
+      tabId,
+      "resolve",
+      { ...what, ...how, scroll, ...(at ? { prefix: `f${at}:` } : {}) },
+      at,
+    );
   let at = frameId;
   let r: Resolved;
   try {
@@ -90,8 +98,16 @@ async function locate(tabId: number, spec: Spec, need: Need): Promise<Found> {
     if (!isMissing(e) || ref != null || frameId) throw e;
     // Not in the page itself: it may be in one of its frames.
     const what = { selector, name, role, near, ...how, scroll: false };
-    const inner = (await agentCallAll<Resolved>(tabId, "resolve", what)).filter((f) => f.frameId);
-    if (!inner.length) throw e;
+    const several: number[] = [];
+    const inner = (
+      await agentCallAll<Resolved>(tabId, "resolve", what, (id, error) => {
+        if (id && error.code === "ambiguous") several.push(id);
+      })
+    ).filter((f) => f.frameId);
+    if (!inner.length) {
+      if (several.length) await ask(several[0]!, { selector, name, role, near }, false);
+      throw e;
+    }
     if (inner.length > 1)
       throw new ToolError(
         "ambiguous",

@@ -61,9 +61,12 @@ export type AgentFn =
   | "busy"
   | "activity"
   | "state"
+  | "sections"
   | "scripted"
   | "top"
-  | "focused";
+  | "focused"
+  | "will_open"
+  | "turn_list";
 
 /** Splits `f3:e12` into {frameId: 3, ref: "e12"}; a plain ref is in the top frame. */
 export function splitRef(ref: unknown): { frameId: number; ref: string } | null {
@@ -156,11 +159,15 @@ export async function agentCall<T = Record<string, unknown>>(
   throw mapScriptingError(lastErr);
 }
 
-/** Runs one agent function in EVERY frame of the tab; returns each frame's parsed answer (frames that fail are left out). */
+/**
+ * Runs one agent function in EVERY frame of the tab; returns each frame's parsed answer. Frames that fail are left out;
+ * `failed` hears what they answered.
+ */
 export async function agentCallAll<T = Record<string, unknown>>(
   tabId: number,
   fn: AgentFn,
   args: Record<string, unknown> = {},
+  failed?: (frameId: number, error: ToolError) => void,
 ): Promise<Array<{ frameId: number; result: T }>> {
   const argsJson = JSON.stringify(args);
   const run = () =>
@@ -203,8 +210,10 @@ export async function agentCallAll<T = Record<string, unknown>>(
   for (const r of res) {
     if (typeof r.result !== "string") continue;
     try {
-      const v = JSON.parse(r.result) as T & { error?: unknown };
-      if (v && typeof v === "object" && !v.error) out.push({ frameId: r.frameId, result: v });
+      const v = JSON.parse(r.result) as T & { error?: { code: string; message: string } };
+      if (!v || typeof v !== "object") continue;
+      if (v.error) failed?.(r.frameId, new ToolError(v.error.code, v.error.message));
+      else out.push({ frameId: r.frameId, result: v });
     } catch {
       /* skip */
     }
