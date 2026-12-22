@@ -27,11 +27,15 @@ on its own.
 Three recordings of agents using Vixi for Chrome on their own. The full videos are at
 **[tavix.dev/chrome](https://tavix.dev/chrome)**; the recorder is [`scripts/demo.mjs`](scripts/demo.mjs).
 
-| Video                           | Model                         | Speed                 |
-| ------------------------------- | ----------------------------- | --------------------- |
-| Five cities, one spreadsheet    | Gemini Helium                 | Original speed        |
-| The Starry Night, by mouse      | Gemini Helium                 | Original speed        |
-| A CPU, rebuilt from its silicon | Five Claude Sonnet 5.6 agents | Time-lapse of 2 hours |
+| Video                           | Model                         | Speed                 | Tokens | API cost |
+| ------------------------------- | ----------------------------- | --------------------- | -----: | -------: |
+| Five cities, one spreadsheet    | Gemini Helium                 | Original speed        |  1.58M |    $0.41 |
+| The Starry Night, by mouse      | Gemini Helium                 | Original speed        |  2.86M |    $1.07 |
+| A CPU, rebuilt from its silicon | Five Claude Sonnet 5.6 agents | Time-lapse of 2 hours | 204.6M |   $50.65 |
+
+Costs are the list prices of December 22, 2026 ([Gemini](https://aistudio.google.com/docs/pricing),
+[Claude](https://platform.claude.com/docs/en/about-claude/pricing)). Most of the tokens are the conversation, which a model reads
+again with every call: 93% of the input came from the cache in the Gemini runs, and 98% in the Claude run.
 
 **Five cities, one spreadsheet** (preview above, at 4×). **Gemini Helium** reads population and area from five Wikipedia tabs, types them
 into Google Sheets, adds density formulas and totals, formats and sorts the table, inserts a titled chart, moves it beside the
