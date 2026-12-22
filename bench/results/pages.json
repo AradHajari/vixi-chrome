@@ -1,12 +1,12 @@
 {
-  "date": "2026-12-22T03:15:44.463Z",
+  "date": "2026-12-22T04:45:35.314Z",
   "settleMs": 2500,
   "rows": [
     {
       "tool": "vixi-chrome",
       "page": "https://en.wikipedia.org/wiki/Web_browser",
-      "tokens": 6143,
-      "fullTokens": 19552,
+      "tokens": 6065,
+      "fullTokens": 19304,
       "truncated": true
     },
     {
@@ -22,19 +22,19 @@
     {
       "tool": "vixi-chrome",
       "page": "https://news.ycombinator.com/",
-      "tokens": 4848,
-      "fullTokens": 5870,
+      "tokens": 4824,
+      "fullTokens": 5836,
       "truncated": false
     },
     {
       "tool": "@playwright/mcp@0.0.88",
       "page": "https://news.ycombinator.com/",
-      "tokens": 12410
+      "tokens": 12346
     },
     {
       "tool": "chrome-devtools-mcp@1.17.0",
       "page": "https://news.ycombinator.com/",
-      "tokens": 8825
+      "tokens": 8783
     },
     {
       "tool": "vixi-chrome",
@@ -46,7 +46,7 @@
     {
       "tool": "@playwright/mcp@0.0.88",
       "page": "https://github.com/microsoft/playwright-mcp",
-      "tokens": 22707
+      "tokens": 23272
     },
     {
       "tool": "chrome-devtools-mcp@1.17.0",
@@ -56,85 +56,85 @@
     {
       "tool": "vixi-chrome",
       "page": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/form",
-      "tokens": 5989,
-      "fullTokens": 17665,
+      "tokens": 6458,
+      "fullTokens": 16382,
       "truncated": true
     },
     {
       "tool": "@playwright/mcp@0.0.88",
       "page": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/form",
-      "tokens": 41701
+      "tokens": 41524
     },
     {
       "tool": "chrome-devtools-mcp@1.17.0",
       "page": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/form",
-      "tokens": 22636
+      "tokens": 22639
     },
     {
       "tool": "vixi-chrome",
       "page": "https://www.bbc.com/news",
-      "tokens": 3678,
-      "fullTokens": 3913,
+      "tokens": 3498,
+      "fullTokens": 3764,
       "truncated": false
     },
     {
       "tool": "@playwright/mcp@0.0.88",
       "page": "https://www.bbc.com/news",
-      "tokens": 13292
+      "tokens": 12624
     },
     {
       "tool": "chrome-devtools-mcp@1.17.0",
       "page": "https://www.bbc.com/news",
-      "tokens": 11078
+      "tokens": 10535
     }
   ],
   "speed": [
     {
       "tool": "vixi-chrome",
-      "openMs": 153,
-      "snapshotMs": 8,
-      "typeMs": 25,
-      "clickMs": 406,
-      "tokens": 159
+      "openMs": 70,
+      "snapshotMs": 19,
+      "typeMs": 42,
+      "clickMs": 424,
+      "tokens": 162
     },
     {
       "tool": "@playwright/mcp@0.0.88",
-      "openMs": 38,
-      "snapshotMs": 3,
-      "typeMs": 21,
-      "clickMs": 558,
+      "openMs": 52,
+      "snapshotMs": 5,
+      "typeMs": 34,
+      "clickMs": 555,
       "tokens": 631
     },
     {
       "tool": "vixi-chrome",
-      "openMs": 42,
-      "snapshotMs": 16,
-      "typeMs": 6,
-      "clickMs": 408,
-      "tokens": 159
+      "openMs": 37,
+      "snapshotMs": 14,
+      "typeMs": 7,
+      "clickMs": 413,
+      "tokens": 162
     },
     {
       "tool": "@playwright/mcp@0.0.88",
-      "openMs": 27,
-      "snapshotMs": 3,
-      "typeMs": 13,
-      "clickMs": 554,
+      "openMs": 37,
+      "snapshotMs": 4,
+      "typeMs": 21,
+      "clickMs": 541,
       "tokens": 629
     },
     {
       "tool": "vixi-chrome",
-      "openMs": 43,
-      "snapshotMs": 20,
-      "typeMs": 6,
-      "clickMs": 400,
-      "tokens": 159
+      "openMs": 47,
+      "snapshotMs": 22,
+      "typeMs": 8,
+      "clickMs": 413,
+      "tokens": 162
     },
     {
       "tool": "@playwright/mcp@0.0.88",
-      "openMs": 95,
-      "snapshotMs": 2,
-      "typeMs": 13,
-      "clickMs": 535,
+      "openMs": 26,
+      "snapshotMs": 3,
+      "typeMs": 20,
+      "clickMs": 537,
       "tokens": 629
     }
   ]

@@ -15,8 +15,8 @@ on its own.
   on its own. Tabs it is not using get no script (only `localhost` pages get a small one, to find the pairing link).
 - **Shows what it does, and stops when told.** The tab in use has a red border, a cursor that says what it is doing, and a
   bar with **Take over** and **Stop**.
-- **Costs few tokens.** Pages are read as a short outline with a handle for each control. Five public pages took 55,111
-  tokens in full, against 124,947 for Playwright MCP and 107,290 for Chrome DevTools MCP
+- **Costs few tokens.** Pages are read as a short outline with a handle for each control. Five public pages took 53,891
+  tokens in full, against 124,801 for Playwright MCP and 106,633 for Chrome DevTools MCP
   ([results and caveats](docs/COMPARISON.md)).
 - **Treats pages and local programs as hostile.** The server proves its identity before it gets the browser's token,
   secrets are masked in what the agent reads, and uploads come only from folders you allow ([SECURITY.md](SECURITY.md)).
@@ -27,13 +27,13 @@ on its own.
 Both videos are at **[tavix.dev/chrome](https://tavix.dev/chrome)**, uncut and at their original speed, so the time the model
 spends thinking is in them. The agent is Gemini Helium; the recorder is [`scripts/demo.mjs`](scripts/demo.mjs).
 
-**Five cities, one spreadsheet** (@SHEETS_TIME@; the preview above plays at @SHEETS_GIF@×). The agent reads population and area
+**Five cities, one spreadsheet** (2 min 35 s; the preview above plays at 6×). The agent reads population and area
 from five Wikipedia tabs, types them into Google Sheets, adds density formulas and totals, formats and sorts the table, inserts
 a titled chart, and reads the formulas back to check them. The grid of a sheet is one canvas, so it works from pictures and
 coordinates there.
 
-**The Starry Night, by mouse** (@PAINT_TIME@; the preview below plays at @PAINT_GIF@×). It looks at Van Gogh's painting and
-paints it in [jspaint](https://jspaint.app) with the palette, the fill bucket and @PAINT_STROKES@ brush strokes.
+**The Starry Night, by mouse** (10 min; the preview below plays at 24×). It looks at Van Gogh's painting and
+paints it in [jspaint](https://jspaint.app) with the palette, the fill bucket and 1,031 brush strokes.
 
 ![An agent paints The Starry Night in jspaint](docs/media/paint-demo.gif)
 

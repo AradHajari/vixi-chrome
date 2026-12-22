@@ -207,8 +207,8 @@ The page agent walks the DOM, including open shadow roots, and writes one line f
 - button "Place order" [ref=e9]
 ```
 
-On five public pages, the text of the whole page in this form took 55,111 tokens, where Playwright MCP's snapshot took
-124,947 ([method and results](COMPARISON.md)). The default leaves out what cannot be acted on, and is smaller again.
+On five public pages, the text of the whole page in this form took 53,891 tokens, where Playwright MCP's snapshot took
+124,801 ([method and results](COMPARISON.md)). The default leaves out what cannot be acted on, and is smaller again.
 
 **A ref is the element itself.** `e9` maps to a `WeakRef`, not to a selector. It still works when the page around the button
 changes, it cannot come to mean another button, and it does not keep a removed one in memory.

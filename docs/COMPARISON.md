@@ -3,12 +3,12 @@
 Measured on 2026-12-21 with the scripts in [`bench/`](../bench) (raw results in [`bench/results/`](../bench/results)).
 Rerun them with `npm run bench:schema` and `npm run bench:pages`. Competitor versions are pinned in the scripts.
 
-| | Vixi for Chrome 1.0.0 | Playwright MCP 0.0.88 | Chrome DevTools MCP 1.17.0 | Browser MCP 2.5.0 |
+| | Vixi for Chrome 1.2.0 | Playwright MCP 0.0.88 | Chrome DevTools MCP 1.17.0 | Browser MCP 2.5.0 |
 | --- | --- | --- | --- | --- |
 | Browser it drives | Your running Chrome profile, through an extension | A browser it launches; or your Chrome with `--extension` / `--cdp-endpoint` | A Chrome it launches; or your Chrome with `--autoConnect` (Chrome 144+, remote debugging turned on) | Your browser, through an extension |
-| Where agent tabs live | Background tabs in your window, red "Vixi" group | Pages it opens | Pages it opens | Not measured |
+| Where agent tabs live | Background tabs in one of your windows, in a red "Vixi" group | Pages it opens | Pages it opens | Not measured |
 | Tools in `tools/list` | 19 | 25 | 38 | 1 (`browser`, one multiplexed tool) |
-| Tool-list tokens, every request | 3,552 | 4,073 | 7,934 | 392 |
+| Tool-list tokens, every request | 3,565 | 4,073 | 7,934 | 392 |
 | Tools with MCP annotations | 19 / 19 | 25 / 25 | 38 / 38 | 1 / 1 |
 | Performance traces, Lighthouse, heap snapshots | No | No | Yes | No |
 
@@ -23,12 +23,12 @@ what each tool returns when an agent just asks for the page.
 
 | Page | Vixi default (compact) | Vixi full text | Playwright `browser_snapshot` | DevTools `take_snapshot` |
 | --- | ---: | ---: | ---: | ---: |
-| en.wikipedia.org/wiki/Web_browser | 6,125 † | 18,998 | 35,035 | 34,718 |
-| news.ycombinator.com | 4,865 | 5,885 | 12,428 | 8,849 |
-| github.com/microsoft/playwright-mcp | 6,976 † | 8,605 | 22,707 | 29,958 |
-| developer.mozilla.org (`<form>` reference) | 5,993 † | 17,665 | 41,530 | 22,652 |
-| www.bbc.com/news | 3,700 | 3,958 | 13,247 | 11,113 |
-| **Total** | 27,659 | 55,111 | 124,947 | 107,290 |
+| en.wikipedia.org/wiki/Web_browser | 6,065 † | 19,304 | 35,035 | 34,718 |
+| news.ycombinator.com | 4,824 | 5,836 | 12,346 | 8,783 |
+| github.com/microsoft/playwright-mcp | 6,976 † | 8,605 | 23,272 | 29,958 |
+| developer.mozilla.org (`<form>` reference) | 6,458 † | 16,382 | 41,524 | 22,639 |
+| www.bbc.com/news | 3,498 | 3,764 | 12,624 | 10,535 |
+| **Total** | 27,821 | 53,891 | 124,801 | 106,633 |
 
 † Vixi's default output reached its 20,000-character cap; the result says `truncated: true` and the agent can scope
 the read (`ref`, `selector`) or raise `max_chars`. The other tools have no cap, so on those pages they return
@@ -41,11 +41,12 @@ Open a local form, read it, type a name, click a button; median of 3 runs on the
 
 | | Open | Snapshot | Type | Click | Tokens for all four results |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Vixi for Chrome | 31 ms | 15 ms | 8 ms | 392 ms | 159 |
-| Playwright MCP | 17 ms | 3 ms | 13 ms | 542 ms | 629 |
+| Vixi for Chrome | 47 ms | 19 ms | 8 ms | 413 ms | 162 |
+| Playwright MCP | 37 ms | 4 ms | 21 ms | 541 ms | 629 |
 
-Most of a click is deliberate waiting in both tools, for the page to settle and for a tab the click might open. The other
-calls take a few milliseconds each, far less than a model's own thinking time. Vixi's results are smaller because it does
+Most of a click is deliberate waiting in both tools, for the page to settle and for a tab the click might open. Between the
+steps of a `chrome_batch` Vixi leaves most of that out: 20 steps on the same form (click, select all, type, Tab) take about
+0.5 s in a background tab. The other calls take a few milliseconds each, far less than a model's own thinking time. Vixi's results are smaller because it does
 not attach a page snapshot to every action.
 
 ## What Vixi adds

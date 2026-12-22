@@ -221,7 +221,10 @@ function director(shown) {
 // An opening card for the timelapse: what the agent was asked, how long it really took and how much it is sped up.
 async function titleCard(text, seconds) {
   const page = await ctx.newPage();
-  const took = seconds < 90 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`;
+  const whole = Math.round(seconds);
+  const took = [whole >= 60 && `${Math.floor(whole / 60)} min`, whole % 60 && `${whole % 60} s`]
+    .filter(Boolean)
+    .join(" ");
   const esc = (t) => t.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
   const rate = speed === 1 ? "original speed" : `${speed}× speed`;
   await page.setContent(`<body style="margin:0;height:100vh;display:grid;place-items:center;background:#0f1115;
