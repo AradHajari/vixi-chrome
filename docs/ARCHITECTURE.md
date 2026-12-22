@@ -182,6 +182,12 @@ moves are sent at the times they are due, and Vixi waits only for those that hol
 straight lines stay within one pixel of the path (Douglas-Peucker). A straight stroke needs two and takes the time asked
 for; a tight spiral needs many and takes a little longer.
 
+**A drag checks what it is about to pick up.** Google Sheets lays an empty element, a pane, over each chart. A chart moves only
+once it is selected, and only a click on that pane selects it, so a plain drag was sent, was reported as done, and moved
+nothing. Vixi looks at the element under the starting point. If it is empty and exactly covers the one beneath, it gets a
+click first, and the result says `selected_first`. Many pages also ignore the first few pixels of a drag, to tell it from a
+click, and count the distance from there. So the first move is a small nudge, and the object ends where it was asked to.
+
 ## Batches: when to wait
 
 A model takes seconds between calls. `chrome_batch` runs up to 50 steps in one call, so filling in a form takes one round

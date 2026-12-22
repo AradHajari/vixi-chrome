@@ -24,15 +24,15 @@ on its own.
 
 ## See it work
 
-Both videos are at **[tavix.dev/chrome](https://tavix.dev/chrome)**, uncut and at their original speed, so the time the model
-spends thinking is in them. The agent is Gemini Helium; the recorder is [`scripts/demo.mjs`](scripts/demo.mjs).
+Both videos are at **[tavix.dev/chrome](https://tavix.dev/chrome)**, at their original speed. The waits before the work starts
+are cut, and one before the last steps of the first video; the pauses in between are the model thinking. The agent is Gemini Helium; the recorder is [`scripts/demo.mjs`](scripts/demo.mjs).
 
-**Five cities, one spreadsheet** (2 min 35 s; the preview above plays at 6×). The agent reads population and area
+**Five cities, one spreadsheet** (1 min 37 s; the preview above plays at 4×). The agent reads population and area
 from five Wikipedia tabs, types them into Google Sheets, adds density formulas and totals, formats and sorts the table, inserts
-a titled chart, and reads the formulas back to check them. The grid of a sheet is one canvas, so it works from pictures and
+a titled chart, moves it beside the table, and reads the formulas back to check them. The grid of a sheet is one canvas, so it works from pictures and
 coordinates there.
 
-**The Starry Night, by mouse** (10 min; the preview below plays at 24×). It looks at Van Gogh's painting and
+**The Starry Night, by mouse** (8 min 20 s; the preview below plays at 20×). It looks at Van Gogh's painting and
 paints it in [jspaint](https://jspaint.app) with the palette, the fill bucket and 1,031 brush strokes.
 
 ![An agent paints The Starry Night in jspaint](docs/media/paint-demo.gif)
