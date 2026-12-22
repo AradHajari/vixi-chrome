@@ -319,6 +319,9 @@ describe("a real browser", () => {
     const names = textOf(await ok("chrome_snapshot", { tab }));
     expect(names).toContain('button "Rename"');
     expect(names).toContain('button "Inbox 3 new"');
+    // A drawn checkbox: what covers the control is its own ring, not something in the way.
+    await ok("chrome_act", { tab, kind: "click", selector: "#box" });
+    expect(textOf(await ok("chrome_snapshot", { tab }))).toMatch(/checkbox "Header row".* checked/);
     expect(names).toMatch(/- canvas \[ref=e\d+\] 300x200 at 40,120/);
     await ok("chrome_close", { tab });
   });

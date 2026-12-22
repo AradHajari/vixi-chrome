@@ -9,10 +9,27 @@
     <button type="button">
       <div>Inbox</div>
       <div>3 new</div>
+      <span hidden>i</span>
     </button>
+    <div style="position: relative">
+      <span
+        id="box"
+        role="checkbox"
+        aria-checked="false"
+        aria-label="Header row"
+        tabindex="0"
+        style="display: inline-block; width: 18px; height: 18px"
+      ></span>
+      <span
+        id="ring"
+        style="position: absolute; left: -4px; top: -4px; width: 28px; height: 28px"
+      ></span>
+    </div>
     <canvas width="300" height="200" style="position: absolute; left: 40px; top: 120px"></canvas>
     <p id="out"></p>
     <script>
+      document.getElementById("ring").onclick = () =>
+        document.getElementById("box").setAttribute("aria-checked", "true");
       // The menu takes a moment, as menus that load or animate do.
       document.getElementById("open").addEventListener("click", () => {
         setTimeout(() => {
