@@ -6,3 +6,4 @@ coverage/
 .DS_Store
 dist-zip/
 .playwright-mcp/
+bench/results/raw/

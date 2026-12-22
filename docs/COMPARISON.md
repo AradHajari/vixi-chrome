@@ -1,11 +1,12 @@
 # Vixi for Chrome compared with other browser MCP servers
 
 Measured on 2026-12-22 with the scripts in [`bench/`](../bench) (raw results in [`bench/results/`](../bench/results)).
-Rerun them with `npm run bench:tasks`, `npm run bench:pages` and `npm run bench:schema`. The other servers' versions are
-pinned in the scripts. Tokens are counted with the public `o200k_base` tokenizer for every server, so the numbers compare
-sizes, not any one model's bill.
+Rerun them with `npm run bench:tasks`, `bench:agents`, `bench:pages` and `bench:schema`. The other servers' versions are
+pinned in the scripts. Except where a real agent did the work, tokens are counted with the public `o200k_base` tokenizer for
+every server, so the numbers compare sizes, not any one model's bill.
 
 - [Eight tasks](#eight-tasks)
+- [With a real agent](#with-a-real-agent)
 - [Reading public pages](#reading-public-pages)
 - [Single actions](#single-actions)
 - [The tools themselves](#the-tools-themselves)
@@ -56,7 +57,7 @@ waits a moment for a tab that may still open.
 ### Method
 
 - **No model takes part.** A script makes the calls an agent would make, so the numbers describe the tools and not one
-  model's luck. A real agent makes more calls than this with any of them.
+  model's luck. [A real agent](#with-a-real-agent) makes more calls than this with any of them.
 - **Each server uses the shortest route we found for it**, with what it does best: `browser_fill_form` and
   `browser_find` for Playwright MCP; `fill_form`, `evaluate_script` and `wait_for` for Chrome DevTools
   MCP; `chrome_batch`, `fill`, names instead of refs, and opening with a snapshot for Vixi. If you know a shorter one,
@@ -66,6 +67,67 @@ waits a moment for a tab that may still open.
 - Median of 3 runs, one Apple Silicon Mac, pages served from `localhost` ([`bench/pages/`](../bench/pages)).
 - **We wrote both the tasks and one of the tools.** The tasks are the everyday things that go wrong on real sites, but the
   choice is ours. The script is short; add your own.
+
+## With a real agent
+
+The table above says what the tools cost if the model makes no mistake. So the same eight pages once more, now with a model
+that decides for itself: Gemini Helium, in Google's `agy` command-line agent. It got each job three times on its own, and three
+times all eight in one go. That is 27 trials and 48 jobs for each server. All three did all of them.
+
+| All eight in one go, median of 3 (range) | Vixi for Chrome 1.3.1 | Playwright MCP 0.0.88 | Chrome DevTools MCP 1.17.0 |
+| --- | ---: | ---: | ---: |
+| Jobs done | 24 of 24 | 24 of 24 | 24 of 24 |
+| Seconds | **87** (81–93) | 142 (118–146) | 143 (134–320) |
+| Tool calls | **25** (23–25) | 41 (41–45) | 42 (40–55) |
+| Calls that failed, all trials | **0** of 73 | 5 of 127 | 5 of 137 |
+| Tokens | **489k** | 1,073k | 935k |
+| API cost | **$0.17** | $0.30 | $0.30 |
+
+| One job at a time, median of 24 (range) | Vixi for Chrome 1.3.1 | Playwright MCP 0.0.88 | Chrome DevTools MCP 1.17.0 |
+| --- | ---: | ---: | ---: |
+| Jobs done | 24 of 24 | 24 of 24 | 24 of 24 |
+| Seconds | **25** (19–38) | 31 (21–62) | 30 (21–61) |
+| Tool calls | **5** (3–10) | 6 (3–8) | 6 (3–11) |
+| Calls that failed, all trials | **0** of 132 | 3 of 136 | 5 of 151 |
+| Tokens | **95k** | 101k | 106k |
+| API cost | **$0.055** | $0.058 | $0.059 |
+
+| One job (seconds / calls, median of 3) | Vixi for Chrome | Playwright MCP | Chrome DevTools MCP |
+| --- | ---: | ---: | ---: |
+| Fill in and send a form of 7 fields | **21** / **3** | 34 / 6 | 33 / 6 |
+| Rename a file through a menu that opens late | 32 / **7** | **31** / **7** | 42 / 8 |
+| Find one value on a long page | **26** / 8 | 27 / 4 | 27 / **3** |
+| Use a form inside another site's frame | **21** / **3** | 29 / 5 | 32 / 5 |
+| Drag a card to another column | 24 / **3** | 27 / 4 | **21** / 5 |
+| Follow a link into a new tab and act there | **27** / **5** | 32 / 6 | 30 / 6 |
+| Subscribe under a cookie banner | **26** / 6 | 32 / 6 | **26** / **5** |
+| Archive a mail in a list that keeps being redrawn | **25** / **5** | 43 / 7 | 47 / 10 |
+
+**For one small job there is little between them.** Most of the time goes to the model, and the cost is the same to within 8%.
+The more there is to do, the more a server's answers and its number of calls add up, as the model reads them all again each
+time.
+
+**Where Vixi is no better.** To find one value on a long page the agent made 8 calls with it, against 3 and 4. The drag was
+quicker with Chrome DevTools MCP, and the menu took as long as with Playwright MCP.
+
+### Method
+
+- **The agent has the server's tools and no others.** A hook turns its own tools down, so it can't reach a file, a shell or the
+  web. The prompt is the job and the address, the same for every server ([`bench/agents.bench.ts`](../bench/agents.bench.ts)).
+- **The page decides whether a job is done**, and for the questions, the answer.
+- Every trial has a new agent and a new headless Chromium. The order is random, with three trials at a time.
+- **Vixi's browser is running already**, as yours is. The others start theirs with their first call, which takes about 2 of the
+  5 to 6 seconds between them on a single job.
+- **We improved Vixi with this benchmark.** Two earlier rounds showed a bug and several ways of calling the tools that Vixi
+  turned down though it was clear what they meant. 1.3.1 fixes both, and the table is a new round for all three servers. The bug
+  was ours alone: with 1.3.0 the agent missed the job in the frame in all 4 trials that had it, as Vixi's own messages between
+  frames made that page forget the discount. The other two missed nothing in any round.
+- The Mac was busy with other work during the trials. That makes all of them slower, and the seconds less exact than the calls
+  and tokens.
+- Costs are the list prices of December 22, 2026: $1.50 for a million tokens of input, $0.075 from the cache, $7.50 for output.
+- One model and one agent. Another may do better or worse with any of the three.
+
+`npm run bench:agents` runs it again, and `node bench/agents.report.mjs` prints these tables.
 
 ## Reading public pages
 
@@ -103,12 +165,12 @@ if they do, so that the first look at an app does not find it empty.
 
 ## The tools themselves
 
-| | Vixi for Chrome 1.3.0 | Playwright MCP 0.0.88 | Chrome DevTools MCP 1.17.0 | Browser MCP 2.5.0 |
+| | Vixi for Chrome 1.3.1 | Playwright MCP 0.0.88 | Chrome DevTools MCP 1.17.0 | Browser MCP 2.5.0 |
 | --- | --- | --- | --- | --- |
 | Browser it drives | Your running Chrome profile, through an extension | A browser it launches; or your Chrome with `--extension` / `--cdp-endpoint` | A Chrome it launches; or your Chrome with `--autoConnect` (Chrome 144+, remote debugging turned on) | Your browser, through an extension |
 | Where agent tabs live | Background tabs in one of your windows, in a red "Vixi" group | Pages it opens | Pages it opens | Not measured |
 | Tools in `tools/list` | 19 | 25 | 38 | 1 (`browser`, one multiplexed tool) |
-| Tool-list tokens, every request | 3,962 | 4,073 | 7,934 | 392 |
+| Tool-list tokens, every request | 3,985 | 4,073 | 7,934 | 392 |
 | Tools with MCP annotations | 19 / 19 | 25 / 25 | 38 / 38 | 1 / 1 |
 | Performance traces, Lighthouse, heap snapshots | No | No | Yes | No |
 

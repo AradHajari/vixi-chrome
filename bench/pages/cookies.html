@@ -26,5 +26,5 @@
   join.onclick = () => (log.push("join"), (state.textContent = "Subscribed"));
   accept.onclick = () => (log.push("accept"), banner.remove());
   reject.onclick = () => (log.push("reject"), banner.remove());
-  banner.onclick = (e) => e.target === banner && log.push("backdrop");
+  banner.onclick = (e) => e.target === e.currentTarget && log.push("backdrop");
 </script>

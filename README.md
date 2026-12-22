@@ -59,6 +59,21 @@ Vixi 1.3.0, Playwright MCP 0.0.88 and Chrome DevTools MCP 1.17.0, each in its ow
 Mac, median of 3 runs. No model takes part, so this measures the tools and not a model's luck. The tasks are ours, so check them:
 [the script](bench/tasks.bench.ts) and [the method and its limits](docs/COMPARISON.md).
 
+**With a real agent.** Gemini Helium did the same eight jobs with each server, one at a time and all in one go, three times each.
+It got all of them done with all three.
+
+|                                      | Vixi for Chrome | Playwright MCP | Chrome DevTools MCP |
+| ------------------------------------ | --------------: | -------------: | ------------------: |
+| Time for one job, median             |        **25 s** |           31 s |                30 s |
+| Time for all eight in one go, median |        **87 s** |          142 s |               143 s |
+| Tool calls for all eight             |          **25** |             41 |                  42 |
+| Tokens for all eight                 |        **489k** |         1,073k |                935k |
+| API cost of one job                  |      **$0.055** |         $0.058 |              $0.059 |
+| API cost of all eight                |       **$0.17** |          $0.30 |               $0.30 |
+
+For one small job there is little between them; the more there is to do, the more it adds up. Vixi 1.3.1, on a Mac that was busy
+with other work ([what was measured, and where Vixi is no better](docs/COMPARISON.md#with-a-real-agent)).
+
 ## See it work
 
 Three recordings of agents using Vixi for Chrome on their own. The full videos are at
@@ -220,6 +235,7 @@ npm run test:e2e           # the built extension in a real Chromium, with the re
 npm run bench:schema       # tokens the tool list costs, next to other servers
 npm run bench:pages        # tokens and speed on real pages
 npm run bench:tasks        # the same eight tasks with three servers: calls, tokens, time, and whether each worked
+npm run bench:agents       # the same, done by a real agent (needs Google's agy CLI; costs about $7)
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the setup and what a pull request needs.
