@@ -74,7 +74,9 @@ The table above says what the tools cost if the model makes no mistake. So the s
 that decides for itself: Gemini Helium, in Google's `agy` command-line agent. It got each job three times on its own, and three
 times all eight in one go. That is 27 trials and 48 jobs for each server. All three did all of them.
 
-| All eight in one go, median of 3 (range) | Vixi for Chrome 1.3.1 | Playwright MCP 0.0.88 | Chrome DevTools MCP 1.17.0 |
+These are medians, with the range in brackets, of Vixi 1.3.1, Playwright MCP 0.0.88 and Chrome DevTools MCP 1.17.0.
+
+| All eight in one go | Vixi for Chrome | Playwright MCP | Chrome DevTools MCP |
 | --- | ---: | ---: | ---: |
 | Jobs done | 24 of 24 | 24 of 24 | 24 of 24 |
 | Seconds | **87** (81–93) | 142 (118–146) | 143 (134–320) |
@@ -83,7 +85,7 @@ times all eight in one go. That is 27 trials and 48 jobs for each server. All th
 | Tokens | **489k** | 1,073k | 935k |
 | API cost | **$0.17** | $0.30 | $0.30 |
 
-| One job at a time, median of 24 (range) | Vixi for Chrome 1.3.1 | Playwright MCP 0.0.88 | Chrome DevTools MCP 1.17.0 |
+| One job at a time | Vixi for Chrome | Playwright MCP | Chrome DevTools MCP |
 | --- | ---: | ---: | ---: |
 | Jobs done | 24 of 24 | 24 of 24 | 24 of 24 |
 | Seconds | **25** (19–38) | 31 (21–62) | 30 (21–61) |
@@ -92,7 +94,7 @@ times all eight in one go. That is 27 trials and 48 jobs for each server. All th
 | Tokens | **95k** | 101k | 106k |
 | API cost | **$0.055** | $0.058 | $0.059 |
 
-| One job (seconds / calls, median of 3) | Vixi for Chrome | Playwright MCP | Chrome DevTools MCP |
+| Seconds / calls | Vixi for Chrome | Playwright MCP | Chrome DevTools MCP |
 | --- | ---: | ---: | ---: |
 | Fill in and send a form of 7 fields | **21** / **3** | 34 / 6 | 33 / 6 |
 | Rename a file through a menu that opens late | 32 / **7** | **31** / **7** | 42 / 8 |
