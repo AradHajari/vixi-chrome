@@ -39,7 +39,13 @@ import {
 import { jpegSizeB64, pngSizeB64 } from "./jpeg";
 import { modMask, parseKey } from "./keymap";
 import { agentCall, agentCallAll, frameOf } from "./page";
-import { snapshotWithFrames, textWithFrames, toTopCoords } from "./frames";
+import {
+  focusedFrame,
+  frameUnder,
+  snapshotWithFrames,
+  textWithFrames,
+  toTopCoords,
+} from "./frames";
 import { aim, type Resolved } from "./cursor";
 import { devtoolsTools } from "./devtools";
 import { extraTools } from "./extra";
@@ -663,12 +669,18 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
                   const r = aimed ?? (await agentCall<Resolved>(id, "resolve", target, frameId));
                   assertNotCovered(r.covered, args.force);
                 }
-                const f = await agentCall<{ editable: boolean; tag: string }>(
-                  id,
-                  "focus",
-                  { ...target, clear },
-                  frameId,
-                );
+                const focus = (frame: number) =>
+                  agentCall<{ editable: boolean; tag: string }>(
+                    id,
+                    "focus",
+                    { ...target, clear },
+                    frame,
+                  );
+                let f = await focus(frameId);
+                if (!f.editable && !frameId && /^i?frame$/.test(f.tag)) {
+                  const inner = await focusedFrame(id);
+                  if (inner) f = await focus(inner);
+                }
                 if (!f.editable)
                   throw new ToolError("invalid", `the element (${f.tag}) does not accept text`);
                 if (text) await cdpType(cdp, id, text);
@@ -761,6 +773,9 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         fa.ref == null && !fa.selector && num(args.x) != null && num(args.y) != null
           ? { x: num(args.x)!, y: num(args.y)! }
           : null;
+      // The page an iframe shows scrolls on its own: what is under the point is asked there.
+      const under =
+        at && !frameId ? await frameUnder(id, at.x, at.y) : { frameId, x: at?.x, y: at?.y };
       const call = {
         direction: args.direction,
         to: args.to,
@@ -768,15 +783,16 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         dx: num(args.dx),
         ref: fa.ref,
         selector: fa.selector,
-        x: at?.x,
-        y: at?.y,
+        x: under.x,
+        y: under.y,
         amount: num(args.amount),
       };
       // A wheel at a point is a real wheel there (pages that listen to it, virtual lists, maps), then the pane's position is read back.
       const wheel = at ? wheelOf(args) : null;
       if (at && wheel) {
         type Pos = { scroll_x: number; scroll_y: number; moved?: boolean };
-        const position = () => agentCall<Pos>(id, "scroll", { x: at.x, y: at.y, dy: 0 }, frameId);
+        const position = () =>
+          agentCall<Pos>(id, "scroll", { x: under.x, y: under.y, dy: 0 }, under.frameId);
         const before = await withCdp(
           cdp,
           id,
@@ -798,7 +814,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           return { ...after, wheel: true };
         }
       }
-      return agentCall(id, "scroll", call, frameId);
+      return agentCall(id, "scroll", call, under.frameId);
     }),
 
     "browser.screenshot": tabTool(d, "browser.screenshot", {}, async (args, s) => {

@@ -2,7 +2,7 @@
 // Used wherever a URL leaves the browser (tab lists, tool results, captured network records) and again by the MCP server.
 
 const SECRET_PARAM =
-  /^(?:code|key|auth|authorization|sig|session|sessionid|sid|jwt|otp|pwd|ticket|samlrequest|samlresponse|relaystate|wctx|wresult|awsaccesskeyid)$|(?:token|secret|passw(?:or)?d|signature|credentials?|assertion|csrf|xsrf|api[-_]?key|(?:access|private|secret|signing|session|auth)[-_]?key)$|[_-](?:sig|otp|jwt|sid)$/i;
+  /^(?:code|key|auth|authorization|sig|hmac|session|sessionid|sid|jwt|otp|pwd|ticket|samlrequest|samlresponse|relaystate|wctx|wresult|awsaccesskeyid)$|(?:token|secret|passw(?:or)?d|signature|credentials?|assertion|csrf|xsrf|api[-_]?key|(?:access|private|secret|signing|session|auth)[-_]?key)$|[_-](?:sig|otp|jwt|sid)$/i;
 /** Pagination cursors end in "token" but open nothing: a model needs them to follow "next page" links. */
 const PAGE_TOKEN = /^(?:page|next|prev|previous|continuation|cursor|sync)[-_]?token$/i;
 /** OAuth's state and nonce are secrets only in a sign-in flow, not in ?state=CA. */

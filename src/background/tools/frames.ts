@@ -18,6 +18,8 @@ export interface ChildInfo {
   width: number;
   height: number;
   hidden: boolean;
+  /** The keyboard's focus is in it (or was, when its page last had the focus). */
+  focused: boolean;
 }
 export interface FrameInfo {
   frameId: number;
@@ -98,6 +100,48 @@ export function offsetOf(
     cur = link.parent.frameId;
   }
   return cur === 0 ? { x, y, chain } : null;
+}
+
+const isFrame = (tag: string | undefined) => tag === "iframe" || tag === "frame";
+
+/** The frame that gets what is typed: focus in an iframe shows from outside only as focus on the iframe itself. */
+export async function focusedFrame(tabId: number): Promise<number> {
+  const inner = links(await listFrames(tabId));
+  let at = 0;
+  for (let depth = 0; depth < 8; depth++) {
+    const next = [...inner].find(([, l]) => l.parent.frameId === at && l.child.focused);
+    if (!next) break;
+    at = next[0];
+  }
+  return at;
+}
+
+/** The innermost frame under a point of the top viewport, and where the point is in that frame. */
+export async function frameUnder(
+  tabId: number,
+  x: number,
+  y: number,
+): Promise<{ frameId: number; x: number; y: number }> {
+  const at = { frameId: 0, x, y };
+  let inner: ReturnType<typeof links> | null = null;
+  for (let depth = 0; depth < 8; depth++) {
+    const hit = await agentCall<{ ref?: string; tag?: string }>(
+      tabId,
+      "at",
+      { x: at.x, y: at.y, ref: true },
+      at.frameId,
+    );
+    if (!isFrame(hit.tag)) break;
+    inner ??= links(await listFrames(tabId));
+    const next = [...inner].find(
+      ([, l]) => l.parent.frameId === at.frameId && l.child.ref === hit.ref,
+    );
+    if (!next) break;
+    at.frameId = next[0];
+    at.x -= next[1].child.x;
+    at.y -= next[1].child.y;
+  }
+  return at;
 }
 
 /**

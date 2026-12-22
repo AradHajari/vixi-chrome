@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <title>Embed</title>
+    <style>
+      body {
+        margin: 0;
+      }
+      iframe {
+        position: absolute;
+        left: 100px;
+        top: 100px;
+        width: 400px;
+        height: 300px;
+        border: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <script>
+      if (window === top) {
+        // The same page from another site: Chrome runs it in a process of its own.
+        const other = document.createElement("iframe");
+        other.src = location.href.replace("localhost", "127.0.0.1");
+        document.body.append(other);
+        addEventListener("message", (e) => e.data.embedded && (window.inner = e.data));
+      } else {
+        document.body.style.height = "2000px";
+        document.body.innerHTML = '<input value="old" style="margin: 20px" />';
+        const tell = () =>
+          parent.postMessage(
+            { embedded: true, value: document.querySelector("input").value, y: scrollY },
+            "*",
+          );
+        addEventListener("input", tell);
+        addEventListener("scroll", tell);
+        tell();
+      }
+    </script>
+  </body>
+</html>

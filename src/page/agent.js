@@ -22,7 +22,7 @@
  */
 (function () {
   "use strict";
-  var VERSION = "16";
+  var VERSION = "17";
   var root = typeof window !== "undefined" ? window : globalThis;
   if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
@@ -1089,12 +1089,29 @@
   }
 
   // ------------------------------------------------------------------ geometry
+  /** Its middle lies outside a pane that it scrolls in: within the window, and still not on the screen. */
+  function scrolledAway(el, r) {
+    var x = r.left + r.width / 2;
+    var y = r.top + r.height / 2;
+    for (var p = el; p && p !== document.body && p !== document.documentElement;) {
+      var s = getComputedStyle(p);
+      if (p !== el && /auto|scroll|hidden/.test(s.overflowX + s.overflowY)) {
+        var b = p.getBoundingClientRect();
+        if (x < b.left || x > b.right || y < b.top || y > b.bottom) return true;
+      }
+      if (s.position === "fixed") return false; // no pane around it clips it
+      p = p.assignedSlot || p.parentElement || (p.getRootNode() && p.getRootNode().host);
+    }
+    return false;
+  }
+
   function scrollIntoViewIfNeeded(el) {
     if (!layoutAvailable()) return;
     var r = el.getBoundingClientRect();
     var vw = root.innerWidth || document.documentElement.clientWidth;
     var vh = root.innerHeight || document.documentElement.clientHeight;
-    if (r.top >= 0 && r.left >= 0 && r.bottom <= vh && r.right <= vw) return;
+    if (r.top >= 0 && r.left >= 0 && r.bottom <= vh && r.right <= vw && !scrolledAway(el, r))
+      return;
     try {
       el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
     } catch (e) {
@@ -1332,6 +1349,9 @@
 
   function focus(a) {
     var el = target(a, true);
+    // The focus is inside this frame: focusing the frame itself would take it away from there.
+    if (el === deepActive() && /^i?frame$/.test(tagOf(el)))
+      return { focused: true, tag: tagOf(el), editable: false };
     scrollIntoViewIfNeeded(el);
     focusEl(el);
     if (a.clear) clearEl(el);
@@ -3209,6 +3229,7 @@
             y: r.top + (f.clientTop || 0) + padT,
             width: f.clientWidth,
             height: f.clientHeight,
+            focused: f === deepActive(),
             hidden: isHidden(f, cs) || (r.width === 0 && r.height === 0),
           };
         }),
@@ -3240,7 +3261,9 @@
   var act = { n: 0, kinds: {}, ts: 0, target: "", busyUntil: 0 };
   var ACT_EVENTS = ["pointerdown", "keydown", "input", "wheel", "dragstart", "drop"];
   function onUser(e) {
-    if (!e.isTrusted || Date.now() < act.busyUntil) return;
+    // When the input was made, not when a busy page got round to it: by then Vixi's own may look like the user's.
+    var late = Math.max(0, performance.now() - e.timeStamp) || 0;
+    if (!e.isTrusted || Date.now() - late < act.busyUntil) return;
     // The Vixi indicator's own buttons are the user using Vixi, not the user changing the page.
     if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-vixi-overlay")) return;
     act.n++;

@@ -325,6 +325,23 @@ describe("a real browser", () => {
     await ok("chrome_close", { tab });
   });
 
+  it("types and scrolls inside an iframe from another site by where it is on the screen", async () => {
+    const { tab } = JSON.parse(textOf(await ok("chrome_open", { url: `${siteOrigin}/embed` }))) as {
+      tab: string;
+    };
+    const inner = async () =>
+      JSON.parse(textOf(await ok("chrome_evaluate", { tab, expression: "window.inner" }))).value;
+    await until(async () => (await inner())?.value === "old");
+    await ok("chrome_act", { tab, kind: "click", x: 150, y: 130 });
+    await ok("chrome_act", { tab, kind: "type", text: "new" });
+    const scrolled = JSON.parse(
+      textOf(await ok("chrome_act", { tab, kind: "scroll", x: 300, y: 250, dy: 400 })),
+    );
+    expect(scrolled).toMatchObject({ moved: true, scroll_y: 400 });
+    expect(await inner()).toMatchObject({ value: "new", y: 400 });
+    await ok("chrome_close", { tab });
+  });
+
   it("says when a drag moved nothing, finds split menu items, and reads one iframe", async () => {
     const { tab } = JSON.parse(
       textOf(await ok("chrome_open", { url: `${siteOrigin}/objects` })),
@@ -354,6 +371,12 @@ describe("a real browser", () => {
     expect(chart.source_moved).toBeUndefined();
     const [left, top] = await evaluate("[chart.offsetLeft, chart.offsetTop]");
     expect(Math.hypot(left - 400, top - 480)).toBeLessThan(6);
+    // Drawing on a canvas moves no element: that says nothing about the drag.
+    const drawn = await ok("chrome_act", { tab, kind: "drag", x: 450, y: 150, dx: 50, dy: 50 });
+    expect(JSON.parse(textOf(drawn)).source_moved).toBeUndefined();
+    // In the window, but scrolled out of the pane it is in.
+    await ok("chrome_act", { tab, kind: "click", selector: "#list button:last-child" });
+    expect(await evaluate("list.dataset.clicked")).toBe("Item 9");
     // A list drawn again after the drop, with another card where this one was: dragged once, not twice.
     await ok("chrome_act", { tab, kind: "drag", x: 800, y: 120, dx: 0, dy: 120 });
     expect(await evaluate("[drops, cards.join('')]")).toEqual([1, "BCA"]);
@@ -473,7 +496,7 @@ describe("a real browser", () => {
     ];
     const batch = JSON.parse(textOf(await ok("chrome_batch", { tab, steps })));
     expect(batch.ok).toBe(true);
-    expect(batch.results[2].result.found).toBe(true);
+    expect(batch.results[2]).toBe("wait"); // done, and nothing more to say
     // Names read as they look: an underlined letter does not split a word, separate boxes do.
     const names = textOf(await ok("chrome_snapshot", { tab }));
     expect(names).toContain('button "Rename"');

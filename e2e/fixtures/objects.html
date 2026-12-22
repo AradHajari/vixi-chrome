@@ -58,6 +58,18 @@
         left: 100px;
         top: 300px;
       }
+      #list {
+        position: absolute;
+        left: 760px;
+        top: 300px;
+        width: 160px;
+        height: 60px;
+        overflow: auto;
+      }
+      #list button {
+        display: block;
+        height: 30px;
+      }
       iframe {
         position: absolute;
         left: 400px;
@@ -70,7 +82,8 @@
   <body>
     <!-- The first press selects it; only a press on a selected box drags it. -->
     <div id="box"></div>
-    <div id="pad"></div>
+    <canvas id="pad"></canvas>
+    <div id="list"></div>
     <div id="chart"></div>
     <div id="pane"></div>
     <div id="cards"></div>
@@ -103,6 +116,12 @@
         grab.el.style.top = `${e.clientY - grab.y}px`;
       });
       addEventListener("pointerup", () => (grab = null));
+
+      const list = document.getElementById("list");
+      list.innerHTML = Array.from({ length: 9 }, (_, i) => `<button>Item ${i + 1}</button>`).join(
+        "",
+      );
+      list.onclick = (e) => (list.dataset.clicked = e.target.textContent);
 
       // A list that draws itself again after every drop: another card then lies exactly where the dragged one was.
       let cards = ["A", "B", "C"];

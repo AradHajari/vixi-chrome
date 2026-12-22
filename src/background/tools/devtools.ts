@@ -38,6 +38,7 @@ interface Spot extends Point {
   ref: string;
   width: number;
   height: number;
+  tag: string;
   /** An empty box over an object that has to be clicked before it can be dragged (page/agent.js, isPane). */
   pane: boolean;
 }
@@ -451,6 +452,7 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
               await sleep(SELECT_MS, s.signal);
               start = await spotAt(id, from).catch(() => null);
             }
+            if (start?.tag === "canvas") start = null; // what it draws, and so what moved, cannot be seen from here
             return {
               dragged: true,
               mode: await withKeysHeld(cdp, id, modifiers, () => drag(from, to)),
