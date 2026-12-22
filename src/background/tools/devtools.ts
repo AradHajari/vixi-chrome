@@ -5,6 +5,7 @@ import { CdpDialogOpen } from "./cdp";
 import {
   type Scope,
   type ToolDeps,
+  cdpClick,
   needsDebugger,
   num,
   str,
@@ -33,23 +34,24 @@ interface Point {
 /** An element and its place: the middle and the size of its box. */
 interface Spot extends Point {
   ref: string;
-  name: string;
   width: number;
   height: number;
+  /** An empty box over an object that has to be clicked before it can be dragged (page/agent.js, isPane). */
+  pane: boolean;
 }
 
 const placeOf = (tabId: number, ref: string) =>
-  agentCall<Omit<Spot, "ref">>(tabId, "resolve", { ref, scroll: false });
+  agentCall<Omit<Spot, "ref" | "pane">>(tabId, "resolve", { ref, scroll: false });
 
 /** What is under a point of the page. */
 async function spotAt(tabId: number, p: Point): Promise<Spot | null> {
-  const hit = await agentCall<{ ref?: string; tag?: string }>(tabId, "at", {
+  const hit = await agentCall<{ ref?: string; tag?: string; pane?: boolean }>(tabId, "at", {
     x: p.x,
     y: p.y,
     ref: true,
   });
   if (!hit.ref || /^(iframe|frame|html|body)$/.test(hit.tag ?? "")) return null;
-  return { ...(await placeOf(tabId, hit.ref)), ref: hit.ref };
+  return { ...(await placeOf(tabId, hit.ref)), ref: hit.ref, pane: hit.pane === true };
 }
 
 const near = (a: number, b: number) => Math.abs(a - b) < 1;
@@ -59,25 +61,6 @@ async function movedSince(tabId: number, was: Spot): Promise<boolean | null> {
   const now = await placeOf(tabId, was.ref).catch(() => null);
   if (!now || (!now.width && !now.height)) return null;
   return !near(now.x, was.x) || !near(now.y, was.y);
-}
-
-/**
- * The object a press uncovered: `was` was an empty pane over it (no text, no label) that the page has since hidden, and what
- * is at that point now has the same box. That is how a spreadsheet's chart looks after its first press, which selects it and
- * ignores the rest of the drag.
- */
-async function uncovered(tabId: number, was: Spot, at: Point): Promise<Spot | null> {
-  if (was.name) return null;
-  const pane = await placeOf(tabId, was.ref).catch(() => null);
-  if (!pane || pane.width || pane.height) return null;
-  const now = await spotAt(tabId, at).catch(() => null);
-  return now &&
-    near(now.x, was.x) &&
-    near(now.y, was.y) &&
-    near(now.width, was.width) &&
-    near(now.height, was.height)
-    ? now
-    : null;
 }
 
 /** Viewport coordinates of an element or point (top-frame pixels, even for an element inside an iframe). */
@@ -107,6 +90,11 @@ async function pointFor(
     return { x: sp.x, y: sp.y, width: 0, height: 0 };
   throw new ToolError("invalid", `${what} needs a ref, a selector or x and y`);
 }
+
+/** How long an editor gets to select what was clicked. */
+const SELECT_MS = 200;
+/** Enough to get past the few pixels most pages ignore before they take a press for a drag. */
+const NUDGE_PX = 5;
 
 export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, ToolFn> {
   const { cdp } = d;
@@ -406,11 +394,14 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
             // Apps read pointer moves once a frame and start a drag only past a threshold held over time (charts,
             // canvases): a frame between moves, and a pause on the press and before the release.
             await sleep(60, s.signal);
-            for (let i = 1; i <= steps; i++) {
-              at = { x: a.x + ((b.x - a.x) * i) / steps, y: a.y + ((b.y - a.y) * i) / steps };
+            // Many measure from the move that starts the drag: a nudge first, or the object ends short by a whole step.
+            const nudge = Math.min(1, NUDGE_PX / Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)));
+            for (let i = 0; i <= steps; i++) {
+              const t = nudge + ((1 - nudge) * i) / steps;
+              at = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
               await button("mouseMoved", at, 1);
               follow(at, i === steps);
-              await sleep(i === 1 ? 40 : 16, s.signal); // the first: let dragIntercepted arrive
+              await sleep(i === 0 ? 40 : 16, s.signal); // the first: let dragIntercepted arrive
             }
             await sleep(60, s.signal);
             for (const type of dragData ? ["dragEnter", "dragOver", "drop"] : [])
@@ -445,17 +436,16 @@ export function devtoolsTools(d: ToolDeps, afterAction: After): Record<string, T
             else
               throw new ToolError("invalid", "pass to ({ref}, {selector} or {x, y}), or dx / dy");
             start = await spotAt(id, from).catch(() => null);
-            const mode = await drag(from, to);
-            // The first press only selected it: drag it now, as a person would.
-            const object = mode === "pointer" && start ? await uncovered(id, start, from) : null;
-            if (object) {
-              start = object;
-              await drag(from, to);
+            const select = start?.pane === true;
+            if (select) {
+              await cdpClick(cdp, id, from.x, from.y, "left", false);
+              await sleep(SELECT_MS, s.signal);
+              start = await spotAt(id, from).catch(() => null);
             }
             return {
               dragged: true,
-              mode,
-              ...(object ? { selected_first: true } : {}),
+              mode: await drag(from, to),
+              ...(select ? { selected_first: true } : {}),
               from: { x: Math.round(from.x), y: Math.round(from.y) },
               to: { x: Math.round(to.x), y: Math.round(to.y) },
             };

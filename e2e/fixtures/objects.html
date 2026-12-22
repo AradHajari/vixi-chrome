@@ -26,7 +26,7 @@
         height: 150px;
         background: #eee;
       }
-      /* A chart in a spreadsheet: an empty pane lies over it until a first press has selected it. */
+      /* A chart in a spreadsheet: an empty pane lies over it until a click has selected it. */
       #chart,
       #pane {
         position: absolute;
@@ -90,10 +90,11 @@
         if (!box.classList.contains("selected")) return void box.classList.add("selected");
         grabs(box, e);
       });
-      chart.addEventListener("pointerdown", (e) => grabs(chart, e));
-      pane.addEventListener("pointerdown", () =>
-        addEventListener("pointerup", () => (pane.style.display = "none"), { once: true }),
+      // Measured from the move that starts the drag, as many editors do.
+      chart.addEventListener("pointerdown", () =>
+        addEventListener("pointermove", (e) => grabs(chart, e), { once: true, capture: true }),
       );
+      pane.addEventListener("click", () => (pane.style.display = "none"));
       addEventListener("pointermove", (e) => {
         if (!grab) return;
         grab.el.style.left = `${e.clientX - grab.x}px`;

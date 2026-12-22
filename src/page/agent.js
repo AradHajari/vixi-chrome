@@ -22,7 +22,7 @@
  */
 (function () {
   "use strict";
-  var VERSION = "14";
+  var VERSION = "15";
   var root = typeof window !== "undefined" ? window : globalThis;
   if (root.__vixiAgent && root.__vixiAgent.version === VERSION) return VERSION;
   // A previous version (a tab that was open before an update) hands over: its listeners go, its refs are gone.
@@ -2112,8 +2112,34 @@
     var el = deepElementFromPoint(Number(a.x), Number(a.y));
     if (!el) return { hit: "" };
     return a.ref
-      ? { hit: describeEl(el), ref: refOf(el), tag: tagOf(el) }
+      ? {
+          hit: describeEl(el),
+          ref: refOf(el),
+          tag: tagOf(el),
+          pane: isPane(el, Number(a.x), Number(a.y)),
+        }
       : { hit: describeEl(el) };
+  }
+
+  /**
+   * An empty box over an object of exactly the same size: an editor's way to have the object selected by a click before it can
+   * be dragged (Google Sheets does it with charts). A pane with a move or grab cursor is itself what one drags.
+   */
+  function isPane(el, x, y) {
+    if (!/^(div|span)$/.test(tagOf(el)) || el.childElementCount || squash(el.textContent))
+      return false;
+    if (/move|grab|resize/.test((styleOf(el) || {}).cursor || "")) return false;
+    var under = document.elementsFromPoint(x, y);
+    under = under[under.indexOf(el) + 1];
+    if (!under || under === el) return false;
+    var a = el.getBoundingClientRect();
+    var b = under.getBoundingClientRect();
+    return (
+      Math.abs(a.x - b.x) < 1 &&
+      Math.abs(a.y - b.y) < 1 &&
+      Math.abs(a.width - b.width) < 1 &&
+      Math.abs(a.height - b.height) < 1
+    );
   }
 
   function hover_info(a) {
