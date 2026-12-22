@@ -3,7 +3,7 @@
 // moving, to be switched on, and to come out from under whatever covers it.
 import { type ToolArgs, ToolError } from "../dispatcher";
 import type { Scope } from "./common";
-import { toTopCoords } from "./frames";
+import { outward } from "./frames";
 import { agentCall, agentCallAll, frameOf } from "./page";
 import { isUsable } from "./settle";
 import { sleep } from "./tabs";
@@ -36,13 +36,18 @@ interface Resolved {
     "text" | "suggest" | "select" | "list" | "checkbox" | "radio" | "value" | "sections" | "file";
   /** Its list is open. */
   open?: boolean;
+  /** An option of a list for several that is picked already: a click would take it out. */
+  chosen?: boolean;
   /** Role and name, when they are not quite the ones asked for. */
   matched?: string;
   name?: unknown;
   secret?: unknown;
 }
 
-/** What names an element: `ref`, `selector`, or `name` with `role` and `near`; `frame`; and for a name, what it has to suit. */
+/**
+ * What names an element: `ref`, `selector`, or `name` with `role` and `near` (all of them, if it is a list); `frame`, to look
+ * nowhere else; and for a name, what it has to suit.
+ */
 export type Spec = ToolArgs & {
   /** Something to type into, a control of a form, a checkbox or radio, an option of an open list. */
   want?: "edit" | "control" | "toggle" | "option";
@@ -53,7 +58,7 @@ export type Spec = ToolArgs & {
 /** An element, with its point in the pixels of the whole tab and its ref in its own frame. */
 export interface Found extends Resolved {
   frameId: number;
-  /** The one of the specs that found it. */
+  /** The one of the specs that found it, to find it again: a page may draw it anew. */
   by: Spec;
 }
 
@@ -81,10 +86,13 @@ export const refOf = (el: { ref: string; frameId: number }) =>
 const isMissing = (e: unknown): e is ToolError =>
   e instanceof ToolError && (e.code === "no_element" || e.code === "page_busy");
 
-async function locate(tabId: number, spec: Spec, need: Need): Promise<Found> {
+/** `quiet`: only whether it is there, without what to say to the model if not. */
+async function locate(tabId: number, spec: Spec, need: Need, quiet: boolean): Promise<Found> {
   const { frameId, args } = frameOf(spec);
   const { ref, selector, name, role, near } = args;
-  const how = { want: spec.want ?? need.want, opener: spec.opener, middle: need.middle };
+  const want = spec.want ?? need.want;
+  const how = { want, opener: spec.opener, middle: need.middle, quiet };
+  const by = { ...spec, ...(want ? { want } : {}) };
   const ask = (at: number, what: ToolArgs, scroll = !need.still) =>
     agentCall<Resolved>(
       tabId,
@@ -97,33 +105,40 @@ async function locate(tabId: number, spec: Spec, need: Need): Promise<Found> {
   try {
     r = await ask(frameId, { ref, selector, name, role, near });
   } catch (e) {
-    if (!isMissing(e) || ref != null || frameId) throw e;
+    if (!isMissing(e) || ref != null || spec.frame != null) throw e;
     // Not in the page itself: it may be in one of its frames.
-    const what = { selector, name, role, near, ...how, scroll: false };
+    const what = { selector, name, role, near, ...how, scroll: false, inner: true };
     const several: number[] = [];
-    const inner = (
-      await agentCallAll<Resolved>(tabId, "resolve", what, (id, error) => {
-        if (id && error.code === "ambiguous") several.push(id);
-      })
-    ).filter((f) => f.frameId);
-    if (!inner.length) {
-      if (several.length) await ask(several[0]!, { selector, name, role, near }, false);
-      throw e;
-    }
-    if (inner.length > 1)
+    const one = await agentCallAll<Resolved>(tabId, "resolve", what, (id, error) => {
+      if (error.code === "ambiguous") several.push(id);
+    });
+    if (!one.length && several.length === 1)
+      await ask(several[0]!, { selector, name, role, near }, false); // throws, naming them
+    if (one.length + several.length > 1)
       throw new ToolError(
         "ambiguous",
-        `it is in several frames of the page: pass one of the refs ${inner.map((f) => `f${f.frameId}:${f.result.ref}`).join(", ")}`,
+        `it is in several frames of the page: pass a ref${one.length ? ` (${one.map((f) => `f${f.frameId}:${f.result.ref}`).join(", ")})` : ""}${several.length ? `; there are more than one in ${several.map((id) => `f${id}`).join(", ")}` : ""}`,
       );
-    at = inner[0]!.frameId;
-    r = await ask(at, { ref: inner[0]!.result.ref });
+    if (!one.length) throw e;
+    at = one[0]!.frameId;
+    r = await ask(at, { ref: one[0]!.result.ref });
   }
-  if (!at) return { ...r, frameId: 0, by: spec };
-  const p = await toTopCoords(tabId, at, r.x, r.y);
-  // Nothing of the frame's own covers it; something of the page around it still may.
-  const over = await agentCall<{ hit: string; tag?: string }>(tabId, "at", { ...p, ref: true });
-  const covered = r.covered ?? (/^i?frame$/.test(over.tag ?? "iframe") ? null : over.hit);
-  return { ...r, ...p, covered, frameId: at, by: spec };
+  if (!at) return { ...r, frameId: 0, by };
+  // Nothing of the frame's own covers it; something of the pages around it still may, or it is scrolled away there.
+  const points = await outward(tabId, at, r);
+  const { x, y } = points.at(-1)!;
+  const el: Found = { ...r, x, y, frameId: at, by };
+  for (const p of points) {
+    const { hit, ref } = await agentCall<{ hit: string; ref?: string }>(
+      tabId,
+      "at",
+      { x: p.x, y: p.y, ref: true },
+      p.frameId,
+    );
+    if (!hit) el.in_viewport = false;
+    else if (ref !== p.iframe) el.covered ??= hit;
+  }
+  return el;
 }
 
 /** Why the element cannot take an action now; null when it can. */
@@ -173,12 +188,14 @@ async function pageBusy({ d, t }: Scope): Promise<boolean> {
 export async function ready(s: Scope, spec: Spec | Spec[], need: Need = {}): Promise<Found> {
   const specs = Array.isArray(spec) ? spec : [spec];
   const started = Date.now();
+  let quiet = need.waitMs !== 0;
   for (;;) {
+    s.signal.throwIfAborted();
     let found: Found | null = null;
     let why: ToolError | null = null;
     for (const one of specs) {
       try {
-        found = await locate(s.t.id, one, need);
+        found = await locate(s.t.id, one, need, quiet);
         why = problem(found, need);
         break;
       } catch (e) {
@@ -191,7 +208,9 @@ export async function ready(s: Scope, spec: Spec | Spec[], need: Need = {}): Pro
     const limit = need.waitMs ?? (why?.code === "covered" ? COVERED_WAIT_MS : TARGET_WAIT_MS);
     if (waited >= limit && (!limit || waited >= BUSY_WAIT_MS || !(await pageBusy(s)))) {
       if (found && willDo(found)) return found;
-      throw why!;
+      if (found || !quiet) throw why!;
+      quiet = false; // once more, for what to tell the model
+      continue;
     }
     await sleep(POLL_MS, s.signal);
   }

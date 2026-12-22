@@ -388,8 +388,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
       if (arrive && (await isShown(id))) await sleep(Math.min(arrive, MAX_GLIDE_MS), s.signal);
       const follow = await follower(d, id, "drawing");
       await trusted(
-        d,
-        id,
+        s,
         (duration + STROKE_GAP_MS) * paths.length + 3000,
         () =>
           withCdp(
@@ -478,8 +477,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
         )
         .catch(() => 0);
       await trusted(
-        d,
-        id,
+        s,
         1500,
         () =>
           withCdp(

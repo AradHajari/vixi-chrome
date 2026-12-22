@@ -262,13 +262,155 @@ describe("what an action answers", () => {
   });
 });
 
+describe("what only looks right", () => {
+  beforeEach(async () => {
+    await vixi.ok("chrome_navigate", { url: `${site.origin}/traps` });
+  });
+
+  it("does not click a button of another row, or one whose name merely contains the words", async () => {
+    expect(await refusal({ kind: "click", name: "Delete", near: "Staging" })).toMatch(
+      /^no_element: "Delete" is on the page, but not with "Staging": e\d+ by "Production Delete"/,
+    );
+    expect(await refusal({ kind: "click", name: "Delete", near: "Nowhere" })).toContain(
+      'the words "Nowhere" are not on the page',
+    );
+    for (const name of ["Subscribe", "Approve"])
+      expect(await refusal({ kind: "click", name })).toMatch(/^no_element: .*Closest: e\d+ button/);
+    expect(await said()).toBe("");
+    // It waits for the right one.
+    await page.evaluate(() => {
+      setTimeout(() => {
+        const b = document.createElement("button");
+        b.textContent = "Delete";
+        b.onclick = () => (document.title = "deleted staging");
+        document.getElementById("staging")!.append(b);
+      }, 500);
+    });
+    expect(await act({ kind: "click", name: "Delete", near: "Staging" })).toMatchObject({
+      title: "deleted staging",
+    });
+  });
+
+  it("takes an option from the list that opened, not what is called the same elsewhere", async () => {
+    await act({ kind: "select", name: "Land", label: "Canada" });
+    expect(await page.locator("#land").textContent()).toBe("Canada (list)");
+    expect(await said()).toBe("Canada (list)");
+  });
+
+  it("does not call it done when the page puts the old value back, and waits for one that is slow", async () => {
+    expect(await refusal({ kind: "select", name: "Plan", label: "Pro" })).toContain(
+      'the page put it back to "Free"',
+    );
+    expect(await refusal({ kind: "select", name: "Plan", label: "Gone" })).toMatch(/^disabled/);
+    await act({ kind: "fill", fields: [{ name: "Region", value: "West" }] });
+    expect(await page.locator("#late").inputValue()).toBe("West");
+    expect(
+      await refusal({ kind: "fill", fields: [{ name: "Meeting", value: "2030-05-06" }] }),
+    ).toContain("it has the parts Month, Day, Year, Hour, Minute");
+  });
+
+  it("types into an editor that keeps its own copy, and says when one took nothing", async () => {
+    expect(await act({ kind: "type", name: "Story", text: "New text" })).toEqual({ typed: true });
+    expect(await page.locator("#editor").innerText()).toBe("New text");
+    await act({ kind: "type", name: "Story", text: "!", clear: false });
+    expect(await page.locator("#editor").innerText()).toBe("New text!");
+    expect(await act({ kind: "type", name: "Refusing", text: "Hello" })).toMatchObject({
+      value: "",
+      note: expect.stringContaining("stays empty"),
+    });
+    expect(await refusal({ kind: "type", name: "Serial", text: "x" })).toContain("read-only");
+    expect(await page.locator("#serial").inputValue()).toBe("immutable-42");
+  });
+
+  it("clicks the label of a checkbox that is parked off the page", async () => {
+    expect(await act({ kind: "click", name: "Terms" })).toMatchObject({ checked: true });
+    expect(await page.locator("#parked").isChecked()).toBe(true);
+  });
+
+  it("never gives away what a password field holds", async () => {
+    const answers = await Promise.all([
+      vixi.ok("chrome_snapshot"),
+      vixi.ok("chrome_act", { kind: "hover", name: "Password" }),
+      vixi.ok("chrome_read", { kind: "dom", selector: "#password", mode: "attributes" }),
+      vixi.ok("chrome_read", { kind: "dom", selector: "#password" }),
+      vixi.ok("chrome_read", { kind: "find", query: "password field" }),
+    ]);
+    for (const a of answers) expect(textOf(a)).not.toContain("hunter2");
+  });
+
+  it("clicks in an iframe only where that iframe is in front", async () => {
+    await page.evaluate(() => {
+      const box = document.createElement("div");
+      box.style.cssText = "position: relative; margin-top: 2000px";
+      const frame = (words: string, css = "") => {
+        const f = document.createElement("iframe");
+        f.srcdoc = `<button style="width: 280px; height: 40px" onclick="this.textContent = 'did ${words}'">${words}</button>`;
+        f.style.cssText = css;
+        f.title = words;
+        box.append(f);
+      };
+      frame("Pay");
+      frame("Refund", "position: absolute; left: 0; top: 0");
+      document.body.append(box);
+    });
+    expect(await refusal({ kind: "click", name: "Pay" })).toMatch(/^covered: .*iframe/);
+    await act({ kind: "click", name: "Refund" }); // scrolled to first: it is far down the page
+    expect(textOf(await vixi.ok("chrome_snapshot"))).toContain("did Refund");
+  });
+
+  it("ends at once when the user presses Stop, with nothing more typed", async () => {
+    const running = vixi.call("chrome_act", {
+      kind: "fill",
+      fields: [
+        { name: "Name", value: "Ada Lovelace of London" },
+        { name: "Street", value: "St James's Square" },
+        { name: "Town", value: "London" },
+      ],
+    });
+    await page.waitForFunction(() => !!(document.getElementById("name") as HTMLInputElement).value);
+    await vixi.worker.evaluate(
+      (id) =>
+        chrome.scripting.executeScript({
+          target: { tabId: id },
+          func: () => void chrome.runtime.sendMessage({ type: "vixi:ui", action: "stop" }),
+        }),
+      Number(tab),
+    );
+    expect(textOf(await running)).toContain("user_stopped");
+    const values = () =>
+      page.evaluate(() =>
+        ["name", "street", "town"].map(
+          (id) => (document.getElementById(id) as HTMLInputElement).value,
+        ),
+      );
+    const then = await values();
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(await values()).toEqual(then);
+    expect(then[2]).toBe("");
+    // The user gives the tab back.
+    await vixi.worker.evaluate(
+      (id) =>
+        chrome.scripting.executeScript({
+          target: { tabId: id },
+          func: () => void chrome.runtime.sendMessage({ type: "vixi:ui", action: "handback" }),
+        }),
+      Number(tab),
+    );
+    await until(async () => !(await vixi.call("chrome_snapshot")).isError, 5000);
+  });
+});
+
 describe("reading", () => {
   it("comes with opening a page, in one call, and says what is there once", async () => {
     const opened = textOf(
       await vixi.ok("chrome_navigate", { url: `${site.origin}/order`, snapshot: true }),
     );
     const [head, outline] = opened.split("\n\n");
-    expect(JSON.parse(head!)).toMatchObject({ tab, url: `${site.origin}/order`, title: "Order" });
+    expect(JSON.parse(head!)).toMatchObject({
+      tab,
+      url: `${site.origin}/order`,
+      title: "Fixture order",
+    });
     expect(head).not.toContain("snapshot");
     expect(outline).toMatch(/- textbox "Customer" \[ref=e\d+\]/);
   });

@@ -5,6 +5,7 @@
 // ping from its parent with a random key (frames()), and the parent matches `event.source` with each iframe's
 // contentWindow. Each frame reports its own key and its children's (key, ref, rect), which gives the tree and offsets.
 import { redactUrl } from "../../shared/redact";
+import { ToolError } from "../dispatcher";
 import { agentCall, agentCallAll } from "./page";
 
 export interface ChildInfo {
@@ -52,9 +53,13 @@ function links(frames: FrameInfo[]): Map<number, Link> {
   const byKey = new Map(frames.map((f) => [f.key, f]));
   const out = new Map<number, Link>();
   const taken = new Set<number>();
+  // A page can have one of its frames repeat the key of another. Then neither is placed: a click must not go to the wrong one.
+  const claims = new Map<string, number>();
+  for (const { key } of frames.flatMap((p) => p.children))
+    if (key) claims.set(key, (claims.get(key) ?? 0) + 1);
   for (const p of frames) {
     for (const c of p.children) {
-      const f = c.key ? byKey.get(c.key) : undefined;
+      const f = c.key && claims.get(c.key) === 1 ? byKey.get(c.key) : undefined;
       if (f) {
         out.set(f.frameId, { parent: p, child: c, frame: f });
         taken.add(f.frameId);
@@ -80,26 +85,16 @@ function links(frames: FrameInfo[]): Map<number, Link> {
   return out;
 }
 
-/** Top-viewport position of a frame's content origin; null when the frame cannot be placed. */
-export function offsetOf(
-  frames: FrameInfo[],
-  frameId: number,
-): { x: number; y: number; chain: Link[] } | null {
-  if (frameId === 0) return { x: 0, y: 0, chain: [] };
-  const l = links(frames);
-  let x = 0;
-  let y = 0;
+/** The iframes around a frame, the innermost first; null when the frame cannot be placed. */
+function iframesAround(frames: FrameInfo[], frameId: number): Link[] | null {
+  const placed = links(frames);
   const chain: Link[] = [];
-  let cur = frameId;
-  for (let guard = 0; guard < 8 && cur !== 0; guard++) {
-    const link = l.get(cur);
-    if (!link) return null;
-    x += link.child.x;
-    y += link.child.y;
+  for (let at = frameId; at !== 0; at = chain.at(-1)!.parent.frameId) {
+    const link = placed.get(at);
+    if (!link || chain.length === 8) return null;
     chain.push(link);
-    cur = link.parent.frameId;
   }
-  return cur === 0 ? { x, y, chain } : null;
+  return chain;
 }
 
 const isFrame = (tag: string | undefined) => tag === "iframe" || tag === "frame";
@@ -144,30 +139,36 @@ export async function frameUnder(
   return at;
 }
 
+/** A point of a sub-frame as seen from each document around it, up to the page itself, with the iframe it should be in there. */
+export type Outward = Array<{ frameId: number; iframe: string; x: number; y: number }>;
+
 /**
- * Coordinates for a trusted click on an element of a sub-frame: scroll the iframe(s) into view in their parents, then add
- * the frame offsets to the element's frame-relative centre.
+ * Where a point of a sub-frame is in the pages around it, the page itself last: scrolls the iframe(s) into view in their
+ * parents, then adds the frame offsets.
  */
-export async function toTopCoords(
+export async function outward(
   tabId: number,
   frameId: number,
-  x: number,
-  y: number,
-): Promise<{ x: number; y: number }> {
-  let frames = await listFrames(tabId);
-  let off = offsetOf(frames, frameId);
-  if (!off) throw new Error(`frame f${frameId} is not reachable from the top page`);
+  at: { x: number; y: number },
+): Promise<Outward> {
+  const place = async () => {
+    const chain = iframesAround(await listFrames(tabId), frameId);
+    if (!chain)
+      throw new ToolError(
+        "no_element",
+        `frame f${frameId} is gone, or cannot be placed on the page`,
+      );
+    return chain;
+  };
   // Bring each iframe into its parent's viewport, outermost last, then measure again.
-  for (const link of off.chain) {
-    await agentCall(tabId, "scroll", { ref: link.child.ref }, link.parent.frameId).catch(
-      () => undefined,
-    );
-  }
-  if (off.chain.length) {
-    frames = await listFrames(tabId);
-    off = offsetOf(frames, frameId) ?? off;
-  }
-  return { x: Math.round((off.x + x) * 100) / 100, y: Math.round((off.y + y) * 100) / 100 };
+  for (const { parent, child } of await place())
+    await agentCall(tabId, "scroll", { ref: child.ref }, parent.frameId).catch(() => undefined);
+  let { x, y } = at;
+  return (await place()).map(({ parent, child }) => {
+    x = Math.round((x + child.x) * 100) / 100;
+    y = Math.round((y + child.y) * 100) / 100;
+    return { frameId: parent.frameId, iframe: child.ref, x, y };
+  });
 }
 
 const IFRAME_LINE = /^(\s*)- iframe\b.*\[ref=(e\d+)\] \(contents not included\)\s*$/;

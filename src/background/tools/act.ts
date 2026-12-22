@@ -22,7 +22,7 @@ import {
 import { type CursorKind, type Target, aim } from "./cursor";
 import { focusedFrame } from "./frames";
 import { modMask, parseKey } from "./keymap";
-import { agentCall, frameOf } from "./page";
+import { type AgentFn, agentCall, frameOf } from "./page";
 import { REACT_MS, settled } from "./settle";
 import { sleep, tabUrl } from "./tabs";
 import { type Found, type Need, type Spec, hasTarget, ready, refOf } from "./target";
@@ -38,7 +38,7 @@ const LIST_OPENS_MS = 400;
 /** How many times a long list is scrolled on to find an option, and how long it takes to draw the next rows. */
 const LIST_TURNS = 40;
 const LIST_DRAW_MS = 60;
-/** How long a checkbox gets to change after a click on it. */
+/** How long a checkbox or list gets to show what it was set to. */
 const MARK_MS = 500;
 const NEW_TAB_NOTE =
   "The click opened a new tab; it is now in the Vixi group. Use that tab id to continue there.";
@@ -99,13 +99,15 @@ export async function reach(
   spec: Spec | Spec[],
   need: Need = {},
 ): Promise<Found> {
-  for (let tries = 0; ; tries++) {
-    const el = await ready(s, spec, need);
-    if (!(await aim(s, kind, args, el))) return el;
-    // The page may have moved while the cursor was on its way.
+  let el = await ready(s, spec, need);
+  // The page may move while the cursor is on its way: then after it.
+  for (let tries = 0; (await aim(s, kind, args, el)) && tries < 3; tries++) {
     const now = await ready(s, spec, need);
-    if (tries > 1 || (Math.abs(now.x - el.x) < 2 && Math.abs(now.y - el.y) < 2)) return now;
+    const moved = Math.abs(now.x - el.x) >= 2 || Math.abs(now.y - el.y) >= 2;
+    el = now;
+    if (!moved) break;
   }
+  return el;
 }
 
 /** The point {x, y} of a call that names no element. */
@@ -125,13 +127,23 @@ interface Clicking {
 }
 const PLAIN_CLICK: Clicking = { button: "left", double: false, clicks: 1, modifiers: undefined };
 
+/** Has the page agent do something to an element, without real input. */
+async function byScript<T = unknown>(
+  s: Scope,
+  fn: AgentFn,
+  el: { ref?: string; frameId: number },
+  args: ToolArgs = {},
+): Promise<T> {
+  s.signal.throwIfAborted();
+  return agentCall<T>(s.t.id, fn, { ...args, ref: el.ref }, el.frameId);
+}
+
 /** A real click at a point; by script when there is no debugger. */
 function clickAt(s: Scope, at: { x: number; y: number }, el: Found | null, how: Clicking) {
   const id = s.t.id;
   const mask = modMask(how.modifiers);
   return trusted(
-    s.d,
-    id,
+    s,
     2500,
     () =>
       withCdp(
@@ -149,21 +161,38 @@ function clickAt(s: Scope, at: { x: number; y: number }, el: Found | null, how: 
 
 const clickByScript = (
   s: Scope,
-  at: { x: number; y: number },
+  { x, y }: { x: number; y: number },
   el: Found | null,
   how: Clicking,
 ): Promise<void> =>
-  agentCall(s.t.id, "click", { ...how, ...(el ? { ref: el.ref } : at) }, el?.frameId).then(
+  byScript(s, "click", el ?? { frameId: 0 }, el ? { ...how } : { ...how, x, y }).then(
     () => undefined,
   );
 
 interface State {
   checked?: boolean;
+  /** What it holds; not said of a secret. */
   value?: string;
+  /** What it held before something was typed into it. */
+  before?: string;
+  /** An editor (contenteditable), not an input. */
   editable?: boolean;
 }
-const stateOf = (s: Scope, el: { ref?: string; frameId: number }): Promise<State> =>
-  agentCall<State>(s.t.id, "state", { ref: el.ref }, el.frameId).catch(() => ({}));
+
+/** What an element holds now; {} when that is not known. A page may have drawn it anew: then it is looked for by its name. */
+async function stateOf(s: Scope, el: { ref?: string; frameId: number; by?: Spec }): Promise<State> {
+  const of = (it: { ref?: string; frameId: number }) =>
+    agentCall<State>(s.t.id, "state", { ref: it.ref }, it.frameId);
+  try {
+    return await of(el);
+  } catch {
+    if (!el.by?.name) return {};
+    return again(s, el.by)
+      .then(of)
+      .catch(() => ({}));
+  }
+}
+const again = (s: Scope, by: Spec) => ready(s, by, { exists: true, still: true, waitMs: 0 });
 
 /** A checkbox's mark, once it is what it should be: some pages ask their server first. */
 async function markOf(s: Scope, el: Found, should: boolean): Promise<boolean | undefined> {
@@ -175,14 +204,16 @@ async function markOf(s: Scope, el: Found, should: boolean): Promise<boolean | u
 
 /** What typing left in a field, when that is not the text: a mask, a length limit, a field that refused it. */
 function notAsTyped(is: State, text: string, clear: boolean): string | undefined {
-  const flat = (v: string) => v.replace(/\s+/g, "");
   if (is.value === undefined) return undefined;
-  if (is.editable && !is.value) return undefined; // an editor that takes the text away and draws it itself
-  const fine = clear ? flat(is.value) === flat(text) : flat(is.value).includes(flat(text));
+  const flat = (v = "") => v.replace(/\s+/g, "");
+  const holds = flat(is.value);
+  const fine = clear
+    ? holds === flat(text)
+    : holds.includes(flat(text)) && (!text || holds !== flat(is.before));
   return fine ? undefined : is.value.slice(0, 200);
 }
 
-/** Gives an element the focus and types into it; without one, into what has the focus. Answers what the field holds then. */
+/** Gives an element the focus and types into it; without one, into what has the focus. Answers what it holds before Enter. */
 async function typeInto(
   s: Scope,
   el: Found | null,
@@ -191,12 +222,9 @@ async function typeInto(
   const { cdp } = s.d;
   const id = s.t.id;
   const { text, clear, submit } = o;
-  let frameId = el?.frameId ?? o.frameId ?? 0;
-  const what = el ? { ref: el.ref } : {};
-  const read = () => (submit ? Promise.resolve({}) : stateOf(s, { ...what, frameId }));
+  const at = { ref: el?.ref, frameId: el?.frameId ?? o.frameId ?? 0 };
   const typed = trusted(
-    s.d,
-    id,
+    s,
     4600,
     () =>
       withCdp(
@@ -204,25 +232,26 @@ async function typeInto(
         id,
         async () => {
           const focus = () =>
-            agentCall<{ editable: boolean; tag: string }>(id, "focus", { ...what, clear }, frameId);
+            byScript<State & { tag: string; selected?: boolean }>(s, "focus", at, { clear });
           let f = await focus();
-          if (!f.editable && !frameId && /^i?frame$/.test(f.tag)) {
+          if (!f.editable && !at.frameId && /^i?frame$/.test(f.tag)) {
             const inner = await focusedFrame(id);
             if (inner) {
-              frameId = inner;
+              at.frameId = inner;
               f = await focus();
             }
           }
           if (!f.editable)
             throw new ToolError("invalid", `the element (${f.tag}) does not accept text`);
-          if (text) await cdpType(cdp, id, text);
-          const is = await read();
+          if (f.selected) await cdpPress(cdp, id, "Backspace");
+          if (text) await cdpType(cdp, id, text, s.signal);
+          const is = el ? await stateOf(s, at) : {};
           if (submit) await cdpPress(cdp, id, "Enter");
-          return is;
+          return { ...is, before: f.before };
         },
         async () => {
-          await agentCall(id, "type", { ...what, text, clear, submit }, frameId);
-          return read();
+          const is = await byScript<State>(s, "type", at, { text, clear, submit });
+          return el ? is : {};
         },
       ),
     [],
@@ -230,18 +259,47 @@ async function typeInto(
   return (await allowDialog(typed)) ?? {};
 }
 
-/** Sets a checkbox, switch or radio with a click, and by script when a click does not do it. */
-async function toggle(s: Scope, el: Found, on: boolean): Promise<void> {
-  if (el.checked === on) return;
-  await clickAt(s, el, el, PLAIN_CLICK);
-  if ((await markOf(s, el, on)) === on) return;
-  await setByScript(s, el, on);
-  if ((await markOf(s, el, on)) !== on)
+/** Sets a checkbox, switch or radio: with a click, and by script when it is hidden or a click does not do it. */
+async function mark(s: Scope, el: Found, on: boolean): Promise<void> {
+  if (el.hidden || el.behind) await aim(s, "click", {}, el);
+  else {
+    const at = await reach(s, "click", {}, el.by);
+    if (at.checked === on) return;
+    await clickAt(s, at, at, PLAIN_CLICK);
+    if ((await markOf(s, at, on)) === on) return;
+  }
+  const now = await again(s, el.by);
+  await byScript(s, "form_input", now, { value: on });
+  if ((await markOf(s, now, on)) !== on)
     throw new ToolError("invalid", `it stays ${on ? "unchecked" : "checked"}`);
 }
 
-const setByScript = (s: Scope, el: Found, value: unknown) =>
-  agentCall(s.t.id, "form_input", { ref: el.ref, value }, el.frameId);
+/** The page agent's `form_input` answer. */
+interface Input {
+  set: boolean;
+  note?: string;
+  value?: string | string[];
+  label?: string[];
+}
+
+/** Picks in a <select>. `picked`: the option, if it is not called quite what was asked for. */
+async function pickNative(
+  s: Scope,
+  el: Found,
+  value: unknown,
+): Promise<Input & { picked?: string }> {
+  const r = await byScript<Input>(s, "form_input", el, { value });
+  const label = (r.label ?? []).join(", ");
+  // Some pages ask their server first, and show the old one meanwhile.
+  for (const until = Date.now() + MARK_MS; !r.set; await sleep(STEP_MS, s.signal)) {
+    const { value: holds } = await stateOf(s, el);
+    r.set = holds === undefined || holds === label;
+    if (!r.set && Date.now() > until)
+      throw new ToolError("invalid", `the page put it back to ${JSON.stringify(holds)}`);
+  }
+  const same = (a: unknown) => str(a).trim().toLowerCase() === str(value).trim().toLowerCase();
+  return Array.isArray(value) || same(r.value) || same(label) ? r : { ...r, picked: label };
+}
 
 const isMissing = (e: unknown) => e instanceof ToolError && e.code === "no_element";
 
@@ -250,18 +308,14 @@ async function choose(s: Scope, list: Found, value: string): Promise<string | un
   const option: Spec = { name: value, frame: `f${list.frameId}`, opener: list.ref };
   const pick = async (waitMs: number) => {
     const el = await reach(s, "select", {}, option, { want: "option", waitMs });
-    await clickAt(s, el, el, PLAIN_CLICK);
+    if (!el.chosen) await clickAt(s, el, el, PLAIN_CLICK);
     await sleep(STEP_MS, s.signal);
     return el.matched;
   };
   const turn = async (start: boolean) => {
-    const how = { opener: list.ref, start };
-    const { moved } = await agentCall<{ moved: boolean }>(
-      s.t.id,
-      "turn_list",
-      how,
-      list.frameId,
-    ).catch(() => ({ moved: false }));
+    const { moved } = await byScript<{ moved: boolean }>(s, "turn_list", list, { start }).catch(
+      () => ({ moved: false }),
+    );
     if (moved) await sleep(LIST_DRAW_MS, s.signal);
     return moved;
   };
@@ -287,8 +341,8 @@ async function choose(s: Scope, list: Found, value: string): Promise<string | un
 
 /** Opens a list and picks an option; one that is not in it is typed, if the list takes that, for lists that search. */
 async function openAndChoose(s: Scope, list: Found, value: string): Promise<string | undefined> {
-  if (!list.open) {
-    await agentCall(s.t.id, "will_open", {}, list.frameId);
+  if (!list.open && !(await listOpen(s, list))) {
+    await byScript(s, "will_open", list);
     await clickAt(s, list, list, PLAIN_CLICK);
   }
   try {
@@ -298,58 +352,66 @@ async function openAndChoose(s: Scope, list: Found, value: string): Promise<stri
       return choose(s, list, value);
     });
   } catch (e) {
-    await closeList(s);
+    await closeList(s, list);
     throw e;
   }
 }
 
-const closeList = (s: Scope) =>
-  trusted(s.d, s.t.id, 1000, () => cdpPress(s.d.cdp, s.t.id, "Escape"), []).catch(() => undefined);
+const listOpen = (s: Scope, list: Found) =>
+  byScript<{ open: boolean }>(s, "list_open", list).then(
+    (r) => r.open,
+    () => false,
+  );
+
+/** Closes a list that stayed open. Only then: Escape would close the dialog that the field is in. */
+async function closeList(s: Scope, list: Found): Promise<void> {
+  if (await listOpen(s, list))
+    await trusted(s, 1000, () => cdpPress(s.d.cdp, s.t.id, "Escape"), []).catch(() => undefined);
+}
 
 /** Picks several options. Some lists stay open for the next one, others close after each. */
 async function chooseAll(s: Scope, list: Found, values: string[]): Promise<void> {
-  const spec: Spec = { ref: refOf(list) };
-  for (const v of values) await openAndChoose(s, await ready(s, spec, { exists: true }), v);
-  if ((await ready(s, spec, { exists: true })).open) await closeList(s);
+  for (const v of values) await openAndChoose(s, await again(s, list.by), v);
+  await closeList(s, await again(s, list.by));
 }
 
 /** Types a date or time into a field made of parts (month, day, year), each into its own. A date may be given as 2030-05-06. */
 async function fillSections(s: Scope, el: Found, value: string): Promise<string | undefined> {
-  const { sections } = await agentCall<{
+  const { sections } = await byScript<{
     sections: Array<{ ref: string; name: string; max: number }>;
-  }>(s.t.id, "sections", { ref: el.ref }, el.frameId);
+  }>(s, "sections", el);
   let parts = value.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   const iso = /^(\d{4})-(\d\d)-(\d\d)$/.exec(value);
-  if (iso) parts = sections.map(({ max }) => (max > 31 ? iso[1]! : max === 12 ? iso[2]! : iso[3]!));
+  const kinds = sections.map(({ max }) => (max > 31 ? 1 : max === 12 ? 2 : 3)); // year, month, day
+  if (iso && [...kinds].sort().join() === "1,2,3") parts = kinds.map((k) => iso[k]!);
   if (parts.length !== sections.length)
     throw new ToolError(
       "invalid",
       `it has the parts ${sections.map((p) => p.name).join(", ")}: pass a value for each, in this order`,
     );
-  await aim(s, "type", {}, el);
   const id = s.t.id;
   for (const [i, { ref }] of sections.entries()) {
     // Clicked as a user does: such a field keeps track of the part by itself, and setting the focus or the caret confuses it.
-    const part = await ready(s, { ref: refOf({ ref, frameId: el.frameId }) }, { exists: true });
+    const part = await ready(s, { ref: refOf({ ref, frameId: el.frameId }) });
     await clickAt(s, part, part, PLAIN_CLICK);
     const text = parts[i]!;
     await trusted(
-      s.d,
-      id,
+      s,
       1000,
       () =>
         withCdp(
           s.d.cdp,
           id,
-          () => cdpType(s.d.cdp, id, text),
-          async () => void (await agentCall(id, "type", { ref, text, clear: false }, el.frameId)),
+          () => cdpType(s.d.cdp, id, text, s.signal),
+          async () => void (await byScript(s, "type", part, { text })),
         ),
       [],
     );
   }
   const { value: holds = "" } = await stateOf(s, el);
+  const now = holds.split(" ");
   const same = (a: string, b = "") => a === b || (/^\d+$/.test(a) && Number(a) === Number(b)); // "05" and "5"
-  return holds.split(" ").every((part, i) => same(part, parts[i]))
+  return now.length === parts.length && now.every((part, i) => same(part, parts[i]))
     ? undefined
     : `holds ${JSON.stringify(holds)}`;
 }
@@ -357,74 +419,77 @@ async function fillSections(s: Scope, el: Found, value: string): Promise<string 
 const ON = /^(true|yes|on|checked|1)$/i;
 const OFF = /^(false|no|off|unchecked|0|)$/i;
 
-/** Fills in one field of a form, the way its kind takes it. Answers what is worth knowing about it. */
+/** Fills in one field of a form, the way its kind takes it. Answers what is worth knowing about it. `more`: others follow. */
 async function fillIn(
   s: Scope,
   field: Spec,
   value: string | string[],
+  more: boolean,
 ): Promise<string | undefined> {
   const text = str(value);
   // The label may be that of a group: "Size" over the radio buttons Small and Large.
-  const choice = (name: string): Spec => ({ name, near: field.name, want: "toggle" });
-  if (Array.isArray(value)) {
-    const list = await ready(s, field, { want: "control", exists: true, waitMs: 0 }).catch(
-      () => null,
-    );
-    if (list?.control === "list" || list?.control === "suggest") {
-      await chooseAll(s, await reach(s, "select", {}, { ref: refOf(list) }), value);
-      return undefined;
-    }
-    if (list?.control !== "select") {
-      if (!field.name) throw new ToolError("invalid", "it does not take several values");
-      for (const v of value) await toggle(s, await reach(s, "click", {}, choice(v)), true);
-      return undefined;
-    }
-  }
-  const el = await ready(s, field.name && !Array.isArray(value) ? [field, choice(value)] : field, {
+  const choice = (name: string): Spec => ({
+    name,
+    near: [field.name, field.near].filter(Boolean),
+    want: "toggle",
+  });
+  const first = Array.isArray(value) ? value[0] : value;
+  const el = await ready(s, field.name && first ? [field, choice(first)] : field, {
     want: "control",
     exists: true,
   });
-  const it: Spec = { ref: refOf(el) };
+  const ofGroup = el.by.want === "toggle";
+  if (Array.isArray(value) && ofGroup) {
+    for (const v of value) await mark(s, await ready(s, choice(v), { exists: true }), true);
+    return undefined;
+  }
+  if (Array.isArray(value) && el.control !== "select") {
+    if (el.control !== "list" && el.control !== "suggest")
+      throw new ToolError("invalid", "it does not take several values");
+    await chooseAll(s, await reach(s, "select", {}, el.by), value);
+    return undefined;
+  }
   switch (el.control) {
     case "file":
       throw new ToolError("invalid", "it takes a file: use chrome_upload");
     case "checkbox":
-    case "radio": {
-      const on = el.by !== field || ON.test(text);
-      if (!on && !OFF.test(text))
+    case "radio":
+      if (!ofGroup && !ON.test(text) && !OFF.test(text))
         throw new ToolError("invalid", "it is a checkbox: pass true or false");
-      if (!el.hidden && !el.behind) {
-        await toggle(s, await reach(s, "click", {}, it), on);
-        return undefined;
-      }
-      await aim(s, "click", {}, el);
-      await setByScript(s, el, on);
+      await mark(s, el, ofGroup || ON.test(text));
       return undefined;
-    }
-    case "select":
-    case "value":
+    case "select": {
       await aim(s, "select", {}, el);
-      await setByScript(s, el, value);
-      return undefined;
+      const { picked } = await pickNative(s, el, value);
+      return picked && `picked ${JSON.stringify(picked)}`;
+    }
+    case "value": {
+      await aim(s, "select", {}, el);
+      const { set, note } = await byScript<Input>(s, "form_input", el, { value });
+      if (!set) throw new ToolError("invalid", note ?? "the page did not take the value");
+      return note;
+    }
     case "sections":
-      return fillSections(s, await reach(s, "type", {}, it), text);
+      return fillSections(s, await reach(s, "type", {}, el.by), text);
     case "list": {
-      const picked = await openAndChoose(s, await reach(s, "select", {}, it), text);
+      const picked = await openAndChoose(s, await reach(s, "select", {}, el.by), text);
       return picked && `picked ${picked}`;
     }
     default: {
-      const at = await reach(s, "type", {}, it);
-      if (el.control === "suggest") await agentCall(s.t.id, "will_open", {}, el.frameId);
+      const at = await reach(s, "type", {}, el.by);
+      if (at.control === "suggest") await byScript(s, "will_open", at);
       const is = await typeInto(s, at, { text, clear: true, submit: false });
-      if (el.control !== "suggest") {
+      if (at.control !== "suggest" || !text) {
         const holds = notAsTyped(is, text, true);
         return holds === undefined ? undefined : `holds ${JSON.stringify(holds)}`;
       }
       return choose(s, at, text).then(
         (picked) => picked && `picked ${picked}`,
-        (e: unknown) => {
-          if (isMissing(e)) return "typed, but no suggestion with these words came up";
-          throw e;
+        async (e: unknown) => {
+          if (!isMissing(e)) throw e;
+          // What it suggests instead is there to look at, unless it would lie over the next field.
+          if (more) await byScript(s, "blur", at);
+          return "typed, but no suggestion with these words came up";
         },
       );
     }
@@ -490,13 +555,16 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
       } else {
         await aim(s, "type", args, await focusPoint(s));
       }
-      const holds = notAsTyped(await typeInto(s, el, o), o.text, o.clear);
+      const is = await typeInto(s, el, o);
+      const holds = notAsTyped(is, o.text, o.clear);
+      const note =
+        is.editable && !holds
+          ? "the field itself stays empty: its editor shows the text elsewhere, or refused it"
+          : "the field does not hold exactly what was typed";
       return {
         typed: true,
         ...(el?.matched ? { matched: el.matched } : {}),
-        ...(holds !== undefined
-          ? { value: holds, note: "the field does not hold exactly what was typed" }
-          : {}),
+        ...(holds !== undefined ? { value: holds, note } : {}),
         ...(o.submit ? await afterAction(s) : {}),
       };
     }),
@@ -510,15 +578,17 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
       await aim(s, "press", args, await focusPoint(s));
       const press = () =>
         trusted(
-          d,
-          id,
+          s,
           2500,
           () =>
             withCdp(
               cdp,
               id,
               async () => {
-                for (let r = 0; r < repeat; r++) for (const k of keys) await cdpPress(cdp, id, k);
+                for (let i = 0; i < repeat * keys.length; i++) {
+                  s.signal.throwIfAborted();
+                  await cdpPress(cdp, id, keys[i % keys.length]!);
+                }
               },
               async () => void (await agentCall(id, "press", { key, repeat })),
             ),
@@ -538,7 +608,7 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
         throw new ToolError("invalid", "pass value or label");
       const el = await ready(s, args, { want: "control", exists: true });
       if (el.control === "list" || el.control === "suggest") {
-        const list = await reach(s, "select", args, { ref: refOf(el) });
+        const list = await reach(s, "select", args, el.by);
         if (Array.isArray(args.value)) {
           await chooseAll(s, list, args.value.map(str));
           return { selected: args.value.length, ...(await afterAction(s)) };
@@ -551,14 +621,11 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
           ...(await afterAction(s)),
         };
       }
+      if (el.control !== "select")
+        throw new ToolError("invalid", "it is not a list: click it, or set it with form_input");
       await aim(s, "select", args, el);
-      const { selected } = await agentCall<{ selected: string }>(
-        s.t.id,
-        "select",
-        { ref: el.ref, value: args.value, label: args.label },
-        el.frameId,
-      );
-      return { selected, ...(el.matched ? { matched: el.matched } : {}) };
+      const { value, picked = el.matched } = await pickNative(s, el, args.value ?? args.label);
+      return { selected: value, ...(picked ? { matched: picked } : {}) };
     }),
 
     "browser.form_input": tabTool(d, "browser.form_input", {}, async (args, s) => {
@@ -571,7 +638,9 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
       const el = await ready(s, args, { want: "control", exists: true });
       const text = typeof args.value === "string" || typeof args.value === "number";
       await aim(s, text ? "type" : "click", args, el);
-      return setByScript(s, el, args.value);
+      return el.control === "select"
+        ? pickNative(s, el, args.value)
+        : byScript(s, "form_input", el, { value: args.value });
     }),
 
     "browser.fill": tabTool(d, "browser.fill", {}, async (args, s) => {
@@ -582,7 +651,7 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
       const filled: string[] = [];
       const notes: Record<string, string> = {};
       const failed: string[] = [];
-      for (const { value, ...field } of fields) {
+      for (const [i, { value, ...field }] of fields.entries()) {
         const name = str(field.name ?? field.ref ?? field.selector);
         try {
           if (!hasTarget(field)) throw new ToolError("invalid", "pass name, ref or selector");
@@ -591,6 +660,7 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
             steps,
             field,
             Array.isArray(value) ? value.map(str) : str(value),
+            i < fields.length - 1,
           );
           filled.push(name);
           if (note) notes[name] = note;
@@ -628,8 +698,7 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
           buttons: 0,
         });
       return trusted(
-        d,
-        id,
+        s,
         2500 + ms,
         () =>
           withCdp(

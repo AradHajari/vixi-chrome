@@ -34,8 +34,9 @@ export function mapScriptingError(e: unknown): ToolError {
   return new ToolError("invalid", msg);
 }
 
+const FRAME_GONE = /Frame with ID \d+ was removed|frame was removed|No frame with id/i;
 const TRANSIENT =
-  /Frame with ID \d+ was removed|frame was removed|No frame with id|Execution context was destroyed|The page has been unloaded|back\/forward cache|Cannot access contents of the page.*document/i;
+  /Execution context was destroyed|The page has been unloaded|back\/forward cache|Cannot access contents of the page.*document/i;
 
 export type AgentFn =
   | "at"
@@ -46,7 +47,6 @@ export type AgentFn =
   | "click"
   | "type"
   | "press"
-  | "select"
   | "scroll"
   | "check"
   | "dom"
@@ -63,11 +63,23 @@ export type AgentFn =
   | "activity"
   | "state"
   | "sections"
+  | "blur"
   | "scripted"
   | "top"
   | "focused"
   | "will_open"
+  | "list_open"
   | "turn_list";
+
+/** Not to be done a second time when the page goes away before it has answered. */
+const ACTS: ReadonlySet<AgentFn> = new Set<AgentFn>([
+  "click",
+  "type",
+  "press",
+  "form_input",
+  "drag",
+  "upload",
+]);
 
 /** Splits `f3:e12` into {frameId: 3, ref: "e12"}; a plain ref is in the top frame. */
 export function splitRef(ref: unknown): { frameId: number; ref: string } | null {
@@ -82,7 +94,7 @@ export function frameOf(args: Record<string, unknown>): {
   args: Record<string, unknown>;
 } {
   const sp = splitRef(args.ref);
-  if (sp && sp.frameId !== 0) return { frameId: sp.frameId, args: { ...args, ref: sp.ref } };
+  if (sp && sp.ref !== args.ref) return { frameId: sp.frameId, args: { ...args, ref: sp.ref } };
   const f = args.frame;
   if (typeof f === "string" && f && f !== "top") {
     const m = /^f?(\d+)$/.exec(f.trim());
@@ -140,33 +152,41 @@ export async function agentCall<T = Record<string, unknown>>(
   frameId = 0,
 ): Promise<T> {
   const argsJson = JSON.stringify(args);
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      let r = await exec(tabId, frameId, fn, argsJson);
-      if (r && typeof r === "object" && (r as { __blocked?: boolean }).__blocked)
-        throw blockedError();
-      if (r && typeof r === "object" && (r as { __noagent?: boolean }).__noagent) {
-        await inject(tabId, frameId);
-        r = await exec(tabId, frameId, fn, argsJson);
-      }
-      if (typeof r !== "string")
-        throw new ToolError(
-          "invalid",
-          "the page agent did not answer (the page may still be loading)",
-        );
+  for (let attempt = 0; ; attempt++) {
+    const r = await ask(tabId, frameId, fn, argsJson);
+    if (typeof r === "string") {
       const v = JSON.parse(r) as T & { error?: { code: string; message: string } };
       if (v && typeof v === "object" && v.error) throw new ToolError(v.error.code, v.error.message);
       return v;
-    } catch (e) {
-      if (e instanceof ToolError) throw e;
-      lastErr = e;
-      const msg = (e as Error)?.message ?? String(e);
-      if (!TRANSIENT.test(msg)) throw mapScriptingError(e);
-      await new Promise((r) => setTimeout(r, 300)); // the page navigated mid-call: try again on the new document
     }
+    // The page went to another address meanwhile: ask the new document, unless that would do something twice.
+    if (ACTS.has(fn))
+      throw new ToolError("invalid", "the page changed before it answered: look at it first");
+    if (attempt === 2)
+      throw new ToolError("page_busy", "the page does not answer (it may still be loading)");
+    await new Promise((resolve) => setTimeout(resolve, 300));
   }
-  throw mapScriptingError(lastErr);
+}
+
+/** The agent's answer, or undefined when the document went away before it gave one. */
+async function ask(tabId: number, frameId: number, fn: AgentFn, args: string): Promise<unknown> {
+  type Refusal = { __blocked?: boolean; __noagent?: boolean } | null | undefined;
+  try {
+    let r = await exec(tabId, frameId, fn, args);
+    if ((r as Refusal)?.__blocked) throw blockedError();
+    if ((r as Refusal)?.__noagent) {
+      await inject(tabId, frameId);
+      r = await exec(tabId, frameId, fn, args);
+    }
+    return r;
+  } catch (e) {
+    if (e instanceof ToolError) throw e;
+    const msg = (e as Error)?.message ?? String(e);
+    if (frameId && FRAME_GONE.test(msg))
+      throw new ToolError("no_element", `frame f${frameId} is gone: take a new snapshot`);
+    if (FRAME_GONE.test(msg) || TRANSIENT.test(msg)) return undefined;
+    throw mapScriptingError(e);
+  }
 }
 
 /**

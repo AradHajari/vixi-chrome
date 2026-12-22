@@ -212,10 +212,14 @@ describe("page agent", () => {
       submitted++;
     });
     const ref = refFor(call("snapshot").snapshot, "name=q");
-    expect(call("type", { ref, text: "hello" })).toEqual({ typed: true });
+    expect(call("type", { ref, text: "hello" })).toEqual({
+      typed: true,
+      before: "",
+      value: "hello",
+    });
     expect(q.value).toBe("hello");
     expect(seen).toEqual(["input:", "input:hello", "change"]);
-    expect(call("type", { ref, text: " world", clear: false })).toEqual({ typed: true });
+    expect(call("type", { ref, text: " world", clear: false })).toMatchObject({ before: "hello" });
     expect(q.value).toBe("hello world");
     call("type", { ref, text: "x", submit: true });
     expect(submitted).toBe(1);
@@ -231,23 +235,35 @@ describe("page agent", () => {
       focused: true,
       tag: "input",
       editable: true,
+      before: "",
     });
     expect((document.getElementById("q") as HTMLInputElement).value).toBe("");
     expect(document.activeElement?.id).toBe("q");
   });
 
-  it("selects options by value or label", () => {
-    install(
-      '<select id="s"><option value="a">Apple</option><option value="b">Banana</option></select>',
-    );
+  it("picks an option by its value, its words or whole words of it, and says when that is not clear", () => {
+    install(`<select id="s"><option value="au">Australia</option><option value="us">United States</option>
+      <option value="uk">United Kingdom</option><option value="fr" disabled>France</option></select>`);
     const s = document.getElementById("s") as HTMLSelectElement;
     let changes = 0;
     s.addEventListener("change", () => changes++);
-    expect(call("select", { selector: "#s", value: "b" })).toEqual({ selected: "b" });
-    expect(s.value).toBe("b");
-    expect(call("select", { selector: "#s", label: "apple" })).toEqual({ selected: "a" });
-    expect(changes).toBe(2);
-    expect(call("select", { selector: "#s", label: "Cherry" }).error.code).toBe("no_element");
+    const set = (value: string) => call("form_input", { selector: "#s", value });
+    expect(set("uk")).toMatchObject({ set: true, value: "uk", label: ["United Kingdom"] });
+    expect(set("united states")).toMatchObject({ value: "us" });
+    expect(set("Kingdom")).toMatchObject({ value: "uk" });
+    expect(set("US")).toMatchObject({ error: { code: "no_element" } }); // not "Australia"
+    expect(set("United")).toMatchObject({
+      error: {
+        code: "ambiguous",
+        message: expect.stringContaining("United States | United Kingdom"),
+      },
+    });
+    expect(set("France")).toMatchObject({ error: { code: "disabled" } });
+    expect([s.value, changes]).toEqual(["uk", 3]);
+    // A page that keeps the value itself puts the old one back.
+    s.addEventListener("change", () => (s.value = "au"));
+    expect(set("us")).toMatchObject({ set: false });
+    expect(call("state", { selector: "#s" })).toEqual({ value: "Australia" });
   });
 
   it("presses keys synthetically", () => {

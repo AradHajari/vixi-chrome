@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture traps</title>
+    <style>
+      body {
+        font: 16px sans-serif;
+        margin: 20px;
+      }
+      .editor {
+        min-height: 24px;
+        border: 1px solid #888;
+      }
+      #parked {
+        position: absolute;
+        left: -9999px;
+      }
+      iframe {
+        width: 300px;
+        height: 60px;
+        border: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- What looks nearly like what was asked for, or takes an action only in part. -->
+    <ul id="servers">
+      <li>Production <button type="button">Delete</button></li>
+      <li id="staging">Staging</li>
+    </ul>
+    <p><button type="button">Unsubscribe</button> <button type="button">Disapprove</button></p>
+
+    <ul role="tree" aria-label="Places">
+      <li role="treeitem" tabindex="0">Canada</li>
+    </ul>
+    <p>
+      <label for="land">Land</label>
+      <button
+        type="button"
+        id="land"
+        role="combobox"
+        aria-controls="lands"
+        aria-expanded="false"
+        aria-label="Land"
+      >
+        None
+      </button>
+    </p>
+    <div id="lands" role="listbox" hidden style="width: 200px; min-height: 20px"></div>
+
+    <p>
+      <label for="stuck">Plan</label>
+      <select id="stuck">
+        <option>Free</option>
+        <option>Pro</option>
+        <option disabled>Gone</option>
+      </select>
+      <label for="late">Region</label>
+      <select id="late">
+        <option>East</option>
+        <option>West</option>
+      </select>
+    </p>
+    <p>
+      <label>Serial <input id="serial" readonly value="immutable-42" /></label>
+    </p>
+    <p>
+      <label>Password <input id="password" type="password" value="hunter2-secret" /></label>
+    </p>
+    <p>
+      <label>Name <input id="name" /></label>
+    </p>
+    <p>
+      <label>Street <input id="street" /></label>
+    </p>
+    <p>
+      <label>Town <input id="town" /></label>
+    </p>
+    <p><input id="parked" type="checkbox" /><label for="parked">Terms</label></p>
+    <div class="editor" id="editor" role="textbox" aria-label="Story" contenteditable="true">
+      <p>Old text</p>
+    </div>
+    <div
+      class="editor"
+      id="refusing"
+      role="textbox"
+      aria-label="Refusing"
+      contenteditable="true"
+    ></div>
+    <div role="group" aria-label="Meeting" id="meeting">
+      <span role="spinbutton" contenteditable="true" aria-label="Month" aria-valuemax="12">MM</span
+      >/<span role="spinbutton" contenteditable="true" aria-label="Day" aria-valuemax="31">DD</span
+      >/<span role="spinbutton" contenteditable="true" aria-label="Year" aria-valuemax="9999"
+        >YYYY</span
+      >
+      <span role="spinbutton" contenteditable="true" aria-label="Hour" aria-valuemax="23">hh</span
+      >:<span role="spinbutton" contenteditable="true" aria-label="Minute" aria-valuemax="59"
+        >mm</span
+      >
+    </div>
+    <p id="out"></p>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const out = (text) => ($("out").textContent = text);
+      document.addEventListener("click", (e) => {
+        const b = e.target.closest("button, [role=treeitem], [role=option]");
+        if (b && b.id !== "land") out(b.textContent.trim());
+      });
+
+      // Its options come from a server, after the list is there.
+      $("land").onclick = () => {
+        $("lands").hidden = false;
+        $("land").setAttribute("aria-expanded", "true");
+        setTimeout(() => {
+          $("lands").innerHTML = '<div role="option">Canada (list)</div>';
+        }, 500);
+      };
+      $("lands").onclick = (e) => {
+        $("land").textContent = e.target.textContent;
+        $("lands").hidden = true;
+        $("land").setAttribute("aria-expanded", "false");
+      };
+
+      // One that keeps its own value, and one that asks its server before it shows the new one.
+      $("stuck").onchange = () => ($("stuck").value = "Free");
+      $("late").onchange = () => {
+        const next = $("late").value;
+        $("late").value = "East";
+        setTimeout(() => ($("late").value = next), 200);
+      };
+
+      // An editor with its own copy of the text: only what it sees being typed or deleted gets into it.
+      let copy = "Old text";
+      $("editor").addEventListener("beforeinput", (e) => {
+        if (!e.isTrusted) return;
+        e.preventDefault();
+        const all = getSelection().toString().trim() === copy.trim();
+        if (e.inputType.startsWith("delete")) copy = all ? "" : copy.slice(0, -1);
+        else copy += e.data ?? "";
+        $("editor").innerHTML = `<p>${copy || "<br>"}</p>`;
+        getSelection().selectAllChildren($("editor").firstElementChild);
+        getSelection().collapseToEnd();
+      });
+      $("refusing").addEventListener("beforeinput", (e) => e.preventDefault());
+    </script>
+  </body>
+</html>

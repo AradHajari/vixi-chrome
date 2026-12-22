@@ -77,11 +77,10 @@ export const strokeArea = (points: { x: number; y: number }[]): Area => ({
 /**
  * Runs `fn`, which sends real input: meanwhile the page agent does not count that input as the user's, and Vixi's bar lets
  * clicks through to the page. `areas`: where the input goes, when known, so that the bar stays usable if it is elsewhere
- * (none: the keyboard).
+ * (none: the keyboard). Sends nothing any more once the call was stopped.
  */
 export async function trusted<T>(
-  d: ToolDeps,
-  tabId: number,
+  { d, t: { id: tabId }, signal }: Scope,
   ms: number,
   fn: () => Promise<T>,
   areas?: Area[],
@@ -97,6 +96,7 @@ export async function trusted<T>(
       void agentCall(tabId, "busy", { ms: KEEP_BUSY_MS * 2 }).catch(() => undefined);
   }, KEEP_BUSY_MS);
   try {
+    signal.throwIfAborted();
     return await fn();
   } finally {
     clearInterval(keep);
@@ -218,12 +218,18 @@ export async function cdpPress(cdp: CdpManager, tabId: number, spec: string): Pr
   await cdp.send(tabId, "Input.dispatchKeyEvent", k.up);
 }
 
-export async function cdpType(cdp: CdpManager, tabId: number, text: string): Promise<void> {
+export async function cdpType(
+  cdp: CdpManager,
+  tabId: number,
+  text: string,
+  signal: AbortSignal,
+): Promise<void> {
   if (text.length > 64) {
     await cdp.send(tabId, "Input.insertText", { text });
     return;
   }
   for (const ch of text) {
+    signal.throwIfAborted();
     if (ch === "\n") {
       await cdpPress(cdp, tabId, "Enter");
       continue;

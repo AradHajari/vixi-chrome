@@ -379,7 +379,7 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
       if (hasTarget(args.from))
         from = await ready(s, args.from, { middle: true, still: true, waitMs: 0 });
       let start: Spot | null = null;
-      const res = await trusted<Record<string, unknown>>(d, id, 5000, () =>
+      const res = await trusted<Record<string, unknown>>(s, 5000, () =>
         withCdp(
           cdp,
           id,

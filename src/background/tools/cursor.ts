@@ -62,6 +62,8 @@ export function hostLabel(url: unknown): string {
   }
 }
 
+const isDouble = (args: ToolArgs) => args.double === true || args.clicks === 2;
+
 /** What an action is for: its point in the tab, if it has one, and its name. */
 export interface Target {
   x?: number;
@@ -77,7 +79,7 @@ export function cursorLabel(kind: CursorKind, args: ToolArgs, target: Target = {
     name ? { labelKey: key, labelArg: name } : { labelKey: anyKey };
   switch (kind) {
     case "click":
-      if (args.double === true) return arg("dblclick", "dblclickAny");
+      if (isDouble(args)) return arg("dblclick", "dblclickAny");
       if (args.button === "right") return arg("rightclick", "rightclickAny");
       return arg("click", "clickAny");
     case "select":
@@ -135,7 +137,7 @@ const ACTION: Record<CursorKind, CursorAction> = {
   upload: "move",
 };
 function mouseAction(kind: CursorKind, args: ToolArgs): CursorAction {
-  if (kind === "click" && args.double === true) return "dblclick";
+  if (kind === "click" && isDouble(args)) return "dblclick";
   if (kind === "click" && args.button === "right") return "rightclick";
   return ACTION[kind];
 }
