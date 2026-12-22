@@ -117,6 +117,9 @@ const status = await setup.evaluate(
 // The extension's status names the tab each tool call works in: the timelapse follows it (pages repaint on their own,
 // so "the tab that changed last" would flick between them). The setup page stays open to ask.
 const focus = [];
+// A tab whose page hangs never answers, and must not stop the others from being followed.
+const soon = (answer, otherwise) =>
+  Promise.race([answer, new Promise((r) => setTimeout(r, 500, otherwise))]).catch(() => otherwise);
 let polling = false;
 const follow = setInterval(async () => {
   if (polling) return;
@@ -129,12 +132,18 @@ async function poll() {
     .catch(() => null);
   const title = st?.activity?.tabTitle;
   if (!title) return;
-  for (const rec of recordings) rec.title = await rec.page.title().catch(() => rec.title);
-  const rec = recordings.find((r) => r.title === title);
+  await Promise.all(
+    recordings.map(async (rec) => (rec.title = await soon(rec.page.title(), rec.title))),
+  );
+  // Two tabs can have the same title: the one that drew last is the one something happens in.
+  const drew = (rec) => rec.shots.at(-1)?.t ?? 0;
+  const rec = recordings
+    .filter((r) => r.title === title && !r.page.isClosed())
+    .reduce((a, b) => (a && drew(a) >= drew(b) ? a : b), undefined);
   if (!rec || focus.at(-1)?.rec === rec) return;
   focus.push({ t: Date.now() / 1000, rec });
   // As if someone watched the agent: the tab it works in is the selected one, so Vixi shows its cursor there.
-  await rec.page.bringToFront().catch(() => undefined);
+  await soon(rec.page.bringToFront());
 }
 if (status?.error) {
   console.error(`pairing failed: ${status.error}`);
