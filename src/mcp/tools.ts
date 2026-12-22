@@ -188,8 +188,13 @@ const extArgs = (kind: string, a: Args): Args => {
     case "select":
     case "form_input":
       return oneValue(a);
-    case "fill":
-      return Array.isArray(a.fields) ? { ...a, fields: a.fields.map(oneValue) } : a;
+    case "fill": {
+      if (Array.isArray(a.fields)) return { ...a, fields: a.fields.map(oneValue) };
+      // One field, written the way the other kinds are.
+      const { name, near, ref, selector, value, values, ...rest } = a;
+      if (value === undefined && values === undefined) return a;
+      return { ...rest, fields: [oneValue({ name, near, ref, selector, value, values })] };
+    }
     default:
       return a;
   }
@@ -207,6 +212,28 @@ const STEP_TOOL: Record<string, string> = {
   mouse: "chrome_mouse",
   draw: "chrome_draw",
 };
+
+const REF = /^(f\d+:)?e\d+$/;
+
+/** `action` for `kind`, and only the ref of where to drop. */
+const actArgs = ({ action, ...args }: Args): Args => ({
+  ...args,
+  ...(action === undefined ? {} : args.kind === undefined ? { kind: action } : { action }),
+  ...(typeof args.to === "string" && REF.test(args.to) ? { to: { ref: args.to } } : {}),
+});
+
+/** A step whose arguments are not in `args`, or that names the tool it is of and leaves the rest to `kind`. */
+function stepOf(step: unknown): unknown {
+  if (!isRecord(step) || !isRecord(step.args ?? {})) return step;
+  const { tool, args, ...flat } = step;
+  const name = String(tool ?? "").replace(/^(browser\.|chrome_)/, "");
+  const given: Args = { ...flat, ...(args as Args | undefined) };
+  // In the steps of other tools `action` is an argument.
+  if (STEP_TOOL[name]) return { tool: name, args: given };
+  if (name !== "" && name !== "act" && name !== "read") return { tool: name, args: actArgs(given) };
+  const { kind = name === "read" ? "text" : "", ...rest } = actArgs(given);
+  return { tool: kind, args: rest };
+}
 
 /** Two ways models write a step that mean the same as what the schema says: `kind` again, and a drag's `from`. */
 function stepArgs(name: string, { kind, from, ...args }: Args): Args {
@@ -647,7 +674,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       name: "chrome_read",
       title: "Read page content",
       description:
-        "Reads content: text (the page's readable text, main:true for just the article; paginate with offset), find (elements matching words, or a description like \"search box\"), dom (an element's html, text, attributes or box).",
+        "Reads content: text (the default: the page's readable text, main:true for just the article; paginate with offset), find (elements matching words, or a description like \"search box\"), dom (an element's html, text, attributes or box).",
       inputSchema: schema(
         {
           ...withTab,
@@ -666,11 +693,11 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             description: "dom: what to return (default outer_html).",
           },
         },
-        ["kind"],
+        [],
       ),
       annotations: READ,
       run: (args, signal, sessionId) => {
-        const kind = String(args.kind ?? "");
+        const kind = String(args.kind ?? "text");
         if (kind === "text")
           return call(
             "browser.text",
@@ -791,10 +818,12 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             type: "boolean",
             description: "Act even if the element looks covered or hidden.",
           },
+          snapshot: { type: "boolean", description: "Return a snapshot afterwards." },
         },
         ["kind"],
       ),
       annotations: ACT,
+      understand: actArgs,
       prepare: (args) => {
         if (args.kind !== "upload") return args;
         const { paths, ...rest } = args;
@@ -836,6 +865,15 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           if (!Array.isArray(args.files) || !args.files.length)
             return text("upload needs paths: absolute paths of local files.", true);
           ext.files = args.files;
+        } else if (args.snapshot === true) {
+          const steps = [{ tool, args: ext }];
+          return call(
+            "browser.batch",
+            args,
+            signal,
+            { steps, snapshot: true, interactiveOnly: true },
+            { timeoutMs: toolTimeoutMs("chrome_batch", args), sessionId },
+          );
         }
         return call(tool, args, signal, ext, { sessionId });
       },
@@ -875,11 +913,17 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ["steps"],
       ),
       annotations: ACT,
+      understand: (args) =>
+        Array.isArray(args.steps) ? { ...args, steps: args.steps.map(stepOf) } : args,
       run: (args, signal, sessionId) => {
         const steps = Array.isArray(args.steps) ? (args.steps as Args[]) : [];
-        const names = steps.map((st) => String(st?.tool ?? "").replace(/^browser\./, ""));
+        const names = steps.map((st) => String(st?.tool ?? ""));
         const bad = names.filter((n) => !BATCH_STEPS.has(n));
         if (!steps.length) return Promise.resolve(text("steps must be a non-empty array.", true));
+        if (bad.includes(""))
+          return Promise.resolve(
+            text(`Every step needs its tool, one of: ${[...BATCH_STEPS].join(", ")}`, true),
+          );
         if (bad.length)
           return Promise.resolve(
             text(

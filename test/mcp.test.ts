@@ -283,6 +283,7 @@ describe("vixi-chrome MCP bridge", () => {
         { tool: "snapshot", args: {} },
         { tool: "find", args: { query: "Sign in" } },
         { tool: "fill", args: { fields: [{ name: "Tags", values: ["A", "B"] }] } },
+        { tool: "fill", args: { ref: "f6:e1", value: "SAVE20" } },
       ],
     });
     const typo = await callTool("chrome_batch", {
@@ -307,7 +308,35 @@ describe("vixi-chrome MCP bridge", () => {
       { tool: "browser.snapshot", args: { interactiveOnly: true } },
       { tool: "browser.find", args: { text: "Sign in" } },
       { tool: "browser.fill", args: { fields: [{ name: "Tags", value: ["A", "B"] }] } },
+      { tool: "browser.fill", args: { fields: [{ ref: "f6:e1", value: "SAVE20" }] } },
     ]);
+
+    // Models also write steps like these.
+    await callTool("chrome_batch", {
+      steps: [
+        { kind: "type", ref: "e2", text: "Byron" },
+        { tool: "chrome_act", args: { action: "click", ref: "e3" } },
+        { tool: "drag", args: { ref: "e1", to: "f2:e2" } },
+        { tool: "chrome_navigate", args: { action: "reload" } },
+        { tool: "read" },
+      ],
+    });
+    expect(ext.invokes[2]!.args.steps).toEqual([
+      { tool: "browser.type", args: { ref: "e2", text: "Byron" } },
+      { tool: "browser.click", args: { ref: "e3" } },
+      { tool: "browser.drag", args: { from: { ref: "e1" }, to: { ref: "f2:e2" } } },
+      { tool: "browser.navigate", args: { action: "reload" } },
+      { tool: "browser.text", args: {} },
+    ]);
+    const nameless = await callTool("chrome_batch", { steps: [{ args: { ref: "e1" } }] });
+    expect(nameless.content[0]!.text).toMatch(
+      /^Every step needs its tool, one of: navigate, click/,
+    );
+    await callTool("chrome_act", { action: "click", ref: "e1", snapshot: true });
+    expect(ext.invokes[3]).toMatchObject({
+      tool: "browser.batch",
+      args: { steps: [{ tool: "browser.click", args: { ref: "e1" } }], snapshot: true },
+    });
 
     const listed = (await srv.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" }))!.result as {
       tools: Json[];

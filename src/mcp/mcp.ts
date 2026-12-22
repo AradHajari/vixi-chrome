@@ -25,6 +25,8 @@ export interface ToolDef {
   description: string;
   inputSchema: Record<string, unknown>;
   annotations?: ToolAnnotations;
+  /** Puts other ways in which models write the arguments the way the schema says, before that is checked. */
+  understand?: (args: Record<string, unknown>) => Record<string, unknown>;
   /** Runs in the process the MCP client started, before the call may be forwarded to the shared daemon: work that
    * depends on this client (its working directory, its files) happens here. Throws an Error to refuse the call. */
   prepare?: (args: Record<string, unknown>) => Record<string, unknown>;
@@ -97,9 +99,10 @@ export function createMcpHandler(o: {
         const tool = typeof params.name === "string" ? byName.get(params.name) : undefined;
         if (!tool)
           return isNote ? null : rpcError(m.id, -32602, `Unknown tool: ${String(params.name)}`);
-        const args = (
+        const given = (
           params.arguments && typeof params.arguments === "object" ? params.arguments : {}
         ) as Json;
+        const args = tool.understand?.(given) ?? given;
         // The schema is the contract: a missing required argument or a value outside an enum is an error, never a
         // silent default (a close without `tab` must not pick one; `kind` must not reach a tool the schema leaves out).
         const problem = checkArgs(tool.inputSchema, args);
