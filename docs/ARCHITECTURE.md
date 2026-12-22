@@ -175,6 +175,11 @@ alone for a minute instead of ending the call; Stop is in the tab's own bar. Mea
 fails with the same "already attached" as for someone else's. Vixi then sends a harmless command. Only the owner's commands
 go through, so the answer tells which it is.
 
+**Drawing goes by the clock.** Chrome answers a mouse move only when the page has drawn a frame. Sending a stroke point by
+point, each after the answer to the last, costs a sixtieth of a second per point, so a stroke meant to take 150 ms took three
+seconds. The moves are therefore sent at the times they are due, and the answers collected before the button is released.
+A page that falls behind merges a few points, as it does with a fast hand on a real mouse.
+
 ## Batches: when to wait
 
 A model takes seconds between calls. `chrome_batch` runs up to 50 steps in one call, so filling in a form takes one round

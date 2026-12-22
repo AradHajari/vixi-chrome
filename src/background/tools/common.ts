@@ -65,7 +65,8 @@ export const strokeArea = (points: { x: number; y: number }[]): Area => ({
 
 /**
  * Runs `fn`, which sends real input: meanwhile the page agent does not count that input as the user's, and Vixi's bar lets
- * clicks through to the page. `areas`: where the input goes, when known, so that the bar stays usable if it is elsewhere.
+ * clicks through to the page. `areas`: where the input goes, when known, so that the bar stays usable if it is elsewhere
+ * (none: the keyboard).
  */
 export async function trusted<T>(
   d: ToolDeps,
@@ -91,7 +92,7 @@ export async function trusted<T>(
     if (!dialogOpen()) {
       await Promise.all([
         agentCall(tabId, "busy", { ms: INPUT_SETTLE_MS }).catch(() => undefined),
-        d.workspace.lock(tabId, false),
+        d.workspace.lock(tabId, false, areas),
       ]);
     }
   }

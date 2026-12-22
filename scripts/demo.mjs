@@ -93,14 +93,14 @@ async function record(page) {
       quality: 90,
       maxWidth: viewport.width,
       maxHeight: viewport.height,
+      everyNthFrame: Math.max(1, Math.round(60 / fps)), // Chrome draws 60 a second
     })
     .catch(() => undefined);
 }
-ctx.on("page", (p) => void record(p));
-for (const p of ctx.pages()) void record(p);
 
 // ------------------------------------------------------------------ pairing, under its own name
-const setup = await ctx.newPage();
+const setup = await ctx.newPage(); // not recorded: only the tabs opened from here on are
+ctx.on("page", (p) => void record(p));
 await setup.goto(`${extOrigin}/popup.html`);
 await setup.evaluate(async (label) => {
   await chrome.storage.local.set({ settings: { deviceName: label } });

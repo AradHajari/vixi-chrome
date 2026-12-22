@@ -811,9 +811,11 @@ export class Workspace {
 
   /**
    * While trusted input is dispatched, a click under the bar must reach the page, so the bar lets it through. With `areas`
-   * (where the input will go), only when they touch the bar: Stop keeps working during a long drawing elsewhere on the page.
+   * (where the input will go), only when they touch the bar: Stop keeps working during a long drawing elsewhere on the page,
+   * and while Vixi types (no areas at all).
    */
   async lock(tabId: number, locked: boolean, areas?: Area[]): Promise<void> {
+    if (areas && !areas.length) return;
     await this.load();
     if (locked && !this.recs.get(tabId)?.attached) return;
     await this.sendOverlay(tabId, {

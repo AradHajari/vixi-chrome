@@ -626,32 +626,38 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const { frameId, args: fa } = frameOf(args);
       const target = fa.ref != null || fa.selector ? { ref: fa.ref, selector: fa.selector } : {};
       await allowDialog(
-        trusted(d, id, 4600, async () => {
-          const aimed = await aim(d, id, "type", args, { wait: false, signal: s.signal });
-          return withCdp(
-            cdp,
-            id,
-            async () => {
-              if (target.ref != null || target.selector) {
-                const r = aimed ?? (await agentCall<Resolved>(id, "resolve", target, frameId));
-                assertNotCovered(r.covered, args.force);
-              }
-              const f = await agentCall<{ editable: boolean; tag: string }>(
-                id,
-                "focus",
-                { ...target, clear },
-                frameId,
-              );
-              if (!f.editable)
-                throw new ToolError("invalid", `the element (${f.tag}) does not accept text`);
-              if (text) await cdpType(cdp, id, text);
-              if (submit) await cdpPress(cdp, id, "Enter");
-            },
-            async () => {
-              await agentCall(id, "type", { ...target, text, clear, submit }, frameId);
-            },
-          );
-        }),
+        trusted(
+          d,
+          id,
+          4600,
+          async () => {
+            const aimed = await aim(d, id, "type", args, { wait: false, signal: s.signal });
+            return withCdp(
+              cdp,
+              id,
+              async () => {
+                if (target.ref != null || target.selector) {
+                  const r = aimed ?? (await agentCall<Resolved>(id, "resolve", target, frameId));
+                  assertNotCovered(r.covered, args.force);
+                }
+                const f = await agentCall<{ editable: boolean; tag: string }>(
+                  id,
+                  "focus",
+                  { ...target, clear },
+                  frameId,
+                );
+                if (!f.editable)
+                  throw new ToolError("invalid", `the element (${f.tag}) does not accept text`);
+                if (text) await cdpType(cdp, id, text);
+                if (submit) await cdpPress(cdp, id, "Enter");
+              },
+              async () => {
+                await agentCall(id, "type", { ...target, text, clear, submit }, frameId);
+              },
+            );
+          },
+          [],
+        ),
       );
       return {
         typed: true,
@@ -669,19 +675,25 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       await watch?.ready;
       try {
         await allowDialog(
-          trusted(d, id, 2500, async () => {
-            await aim(d, id, "press", args, { wait: false });
-            return withCdp(
-              cdp,
-              id,
-              async () => {
-                for (let r = 0; r < repeat; r++) for (const k of keys) await cdpPress(cdp, id, k);
-              },
-              async () => {
-                await agentCall(id, "press", { key, repeat });
-              },
-            );
-          }),
+          trusted(
+            d,
+            id,
+            2500,
+            async () => {
+              await aim(d, id, "press", args, { wait: false });
+              return withCdp(
+                cdp,
+                id,
+                async () => {
+                  for (let r = 0; r < repeat; r++) for (const k of keys) await cdpPress(cdp, id, k);
+                },
+                async () => {
+                  await agentCall(id, "press", { key, repeat });
+                },
+              );
+            },
+            [],
+          ),
         );
       } catch (e) {
         await watch?.collect(POPUP_MS, s.signal).catch(() => []);
