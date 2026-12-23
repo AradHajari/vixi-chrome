@@ -1,4 +1,4 @@
-// Packs dist/ into dist-zip/vixi-chrome-<version>.zip (Chrome Web Store upload / manual install).
+// Packs a release into dist-zip/vixi-chrome-<version>.zip: the extension and the server, laid out as in the Quick start.
 // Minimal ZIP writer (deflate via node:zlib) so no extra dependency or `zip` binary is needed.
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const dist = join(root, "dist");
+const PACKED = ["LICENSE", "NOTICE", "README.md", "SECURITY.md", "dist", "dist-mcp"];
 const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 
 const CRC_TABLE = new Uint32Array(256).map((_, n) => {
@@ -20,14 +20,10 @@ const crc32 = (buf) => {
   return (c ^ 0xffffffff) >>> 0;
 };
 
-async function files(dir) {
-  const out = [];
-  for (const e of (await readdir(dir)).sort()) {
-    const p = join(dir, e);
-    if ((await stat(p)).isDirectory()) out.push(...(await files(p)));
-    else out.push(p);
-  }
-  return out;
+async function files(path) {
+  if (!(await stat(path)).isDirectory()) return [path];
+  const entries = (await readdir(path)).sort();
+  return (await Promise.all(entries.map((e) => files(join(path, e))))).flat();
 }
 
 const DOS_TIME = 0; // 00:00:00
@@ -36,8 +32,8 @@ const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1; // fixed date → reproduc
 const locals = [];
 const centrals = [];
 let offset = 0;
-for (const p of await files(dist)) {
-  const name = Buffer.from(relative(dist, p).split(sep).join("/"));
+for (const p of (await Promise.all(PACKED.map((e) => files(join(root, e))))).flat()) {
+  const name = Buffer.from(["vixi-chrome", ...relative(root, p).split(sep)].join("/"));
   const data = await readFile(p);
   const comp = deflateRawSync(data, { level: 9 });
   const useDeflate = comp.length < data.length;

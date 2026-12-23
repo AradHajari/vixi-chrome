@@ -10,7 +10,7 @@
     "build:mcp": "node scripts/build-mcp.mjs",
     "build:all": "node scripts/build.mjs && node scripts/build-mcp.mjs",
     "watch": "node scripts/build.mjs --watch",
-    "zip": "npm run build && node scripts/zip.mjs",
+    "zip": "npm run build:all && node scripts/zip.mjs",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
