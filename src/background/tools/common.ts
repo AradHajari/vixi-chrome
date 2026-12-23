@@ -9,7 +9,7 @@ import { charKey, heldKeys, parseKey } from "./keymap";
 import { type AgentFn, PAGE_LOAD_FAILED_RE, agentCall, pageLoadFailed } from "./page";
 import { blockReason, blockedError } from "./policy";
 import { DRAW_MS, settled } from "./settle";
-import { assertAllowedTab, assertScriptable, tabUrl } from "./tabs";
+import { assertAllowedTab, assertScriptable, afterDrag, tabUrl } from "./tabs";
 
 export const MAX_SCREENSHOT_B64 = 700_000;
 export const MAX_EVAL_BYTES = 64 * 1024;
@@ -473,8 +473,8 @@ export async function decorate(
 }
 
 /** Closes a tab and forgets it now: the result of this call must not still list it. */
-export async function closeTab(d: ToolDeps, tabId: number): Promise<void> {
-  await chrome.tabs.remove(tabId);
+export async function closeTab(d: ToolDeps, tabId: number, signal?: AbortSignal): Promise<void> {
+  await afterDrag(() => chrome.tabs.remove(tabId), signal);
   await d.workspace.onTabRemoved(tabId);
   d.cdp.forget(tabId);
 }

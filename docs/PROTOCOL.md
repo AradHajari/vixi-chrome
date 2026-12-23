@@ -90,6 +90,7 @@ When `ok: false`, `result` is `{ error: { code, message } }`:
 | `page_busy` | The page does not answer; it may still be loading |
 | `dialog_open` | An open `alert`/`confirm`/`prompt` blocks the renderer; handle via `chrome_dialog` |
 | `page_load_failed` / `unreachable` | Chrome error page (DNS failure, refused connection, offline) |
+| `tabs_locked` | The user has been dragging a tab for 10 s, and Chrome changes no tabs until they let go. Nothing was done |
 | `restricted_url` | Browser-protected scheme or Web Store page (`chrome://`, `file://`, etc.) |
 | `blocked_url` | Extension policy refusal (paired daemon origin or cloud metadata / link-local address) |
 | `not_allowed` | Turned off in the options (page scripts), or it needs the debugger while that is detached; the message says for how long |

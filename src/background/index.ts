@@ -10,6 +10,7 @@ import { createChromeTools } from "./tools";
 import { CdpManager } from "./tools/cdp";
 import { handoffs, heldButtons } from "./tools/extra";
 import { setOwnOrigins } from "./tools/policy";
+import { afterDrag } from "./tools/tabs";
 import { Workspace } from "./workspace";
 
 const WATCHDOG = "vixi-watchdog";
@@ -72,9 +73,9 @@ const offerSurface = createOfferSurface({
       ?.tabs?.[0],
   focus: async (t) => {
     if (t.windowId != null) await chrome.windows.update(t.windowId, { focused: true });
-    if (t.id != null) await chrome.tabs.update(t.id, { active: true });
+    if (t.id != null) await afterDrag(() => chrome.tabs.update(t.id!, { active: true }));
   },
-  closeTab: (tabId) => chrome.tabs.remove(tabId),
+  closeTab: (tabId) => afterDrag(() => chrome.tabs.remove(tabId)),
 });
 let hadOffer = true;
 

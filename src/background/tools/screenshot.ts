@@ -6,7 +6,7 @@ import type { CdpManager } from "./cdp";
 import { MAX_SCREENSHOT_B64, type ToolDeps, num, tabTool, withCdp } from "./common";
 import { jpegSizeB64, pngSizeB64 } from "./jpeg";
 import { agentCall } from "./page";
-import { sleep } from "./tabs";
+import { afterDrag, sleep } from "./tabs";
 
 interface LayoutMetrics {
   cssVisualViewport?: {
@@ -172,19 +172,24 @@ async function blobToB64(blob: Blob): Promise<string> {
 
 /** Fallback without the debugger: only the visible tab of a window can be captured. */
 async function visibleTabScreenshot(
-  t: chrome.tabs.Tab,
+  tabId: number,
   highRes: boolean,
   out: { scale: number },
+  signal: AbortSignal,
 ): Promise<string> {
-  if (!t.active)
-    throw new ToolError(
-      "invalid",
-      "without the debugger only the selected tab can be captured, and Vixi does not select tabs on the user's screen: read it with chrome_snapshot / chrome_read instead (or ask the user to close DevTools on that tab)",
-    );
-  const url = await chrome.tabs.captureVisibleTab(t.windowId, {
-    format: highRes ? "png" : "jpeg",
-    ...(!highRes ? { quality: 75 } : {}),
-  });
+  const { t, url } = await afterDrag(async () => {
+    const t = await chrome.tabs.get(tabId);
+    if (!t.active)
+      throw new ToolError(
+        "invalid",
+        "without the debugger only the selected tab can be captured, and Vixi does not select tabs on the user's screen: read it with chrome_snapshot / chrome_read instead (or ask the user to close DevTools on that tab)",
+      );
+    const url = await chrome.tabs.captureVisibleTab(t.windowId, {
+      format: highRes ? "png" : "jpeg",
+      ...(!highRes ? { quality: 75 } : {}),
+    });
+    return { t, url };
+  }, signal);
   let b64 = url.slice(url.indexOf(",") + 1);
   const cap = highRes ? HIGH_RES_B64 : MAX_SCREENSHOT_B64;
   let width = ((highRes ? pngSizeB64(b64) : jpegSizeB64(b64)) ?? { width: 0 }).width;
@@ -270,7 +275,7 @@ export function screenshotTools(d: ToolDeps): Record<string, ToolFn> {
             ),
           async () => {
             if (indicator.edge) await indicator.clear();
-            return visibleTabScreenshot(s.t, args.highRes === true, scaleOut);
+            return visibleTabScreenshot(s.t.id, args.highRes === true, scaleOut, s.signal);
           },
         );
         const { width, height } = (args.highRes === true ? pngSizeB64 : jpegSizeB64)(data) ?? {

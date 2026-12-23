@@ -120,7 +120,11 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       let createdId = -1;
       const t = await navigateAndWait(
         async () => {
-          const created = await workspace.openTab(url, { foreground, anchorTabId });
+          const created = await workspace.openTab(url, {
+            foreground,
+            anchorTabId,
+            signal: ctx.signal,
+          });
           createdId = created.id!;
           return createdId;
         },
@@ -151,7 +155,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       "browser.close",
       { restricted: true, noAttach: true, noActivity: true, dialogOk: true, closeOwn: true },
       async (_a, s) => {
-        await closeTab(d, s.t.id);
+        await closeTab(d, s.t.id, s.signal);
         return { closed: true, tab_closed: true };
       },
     ),

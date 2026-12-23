@@ -76,6 +76,34 @@ export const sleep = (ms: number, signal?: AbortSignal) =>
     );
   });
 
+/** Longer than a drag of a tab takes, and well inside the time a call may take. */
+export const TABS_LOCKED_MS = 10_000;
+
+export const isTabsLocked = (e: unknown) =>
+  (e instanceof ToolError && e.code === "tabs_locked") ||
+  /tabs cannot be edited right now/i.test((e as Error)?.message ?? "");
+
+/**
+ * While the user drags a tab, in any window, Chrome refuses to create, close, select, group or capture tabs, before it has
+ * done anything. So this tries again until they let go. `fn` runs anew each time: it looks up what the drag may have changed.
+ */
+export async function afterDrag<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const until = Date.now() + TABS_LOCKED_MS;
+  for (;;) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!isTabsLocked(e)) throw e;
+      if (Date.now() >= until)
+        throw new ToolError(
+          "tabs_locked",
+          "The user is dragging a tab, and Chrome changes no tabs until they let go. Nothing was done; call again in a moment.",
+        );
+      await sleep(100, signal);
+    }
+  }
+}
+
 export const LOAD_TIMEOUT_MS = 30_000;
 
 /**

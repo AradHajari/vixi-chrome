@@ -133,6 +133,11 @@ one with the user's tab the agent was asked to use; the window the user focused 
 the agent's tabs do not follow. Incognito, popup and app windows are never used. A tab that was not used for 30 minutes leaves
 the Vixi group, because Chrome keeps a group that is still there when its window closes in the bookmarks bar.
 
+**While the user drags a tab**, in any window, Chrome refuses to create, close, select or group tabs. It does so before it has
+done anything, so `afterDrag` in [`tabs.ts`](../src/background/tools/tabs.ts) tries again until they let go, for up to 10
+seconds. Every change a call makes to tabs goes through it. Each try looks up the windows and groups anew, because the drag
+may have moved or closed them.
+
 **What the page shows.** The border, the cursor and the bar with **Take over** and **Stop** are one script, injected into
 the tabs in the list and into no other tab. It draws in a closed shadow root on `<html>`, outside `<body>`, so page styles do
 not reach it and page reads do not see it. A page that comes back from the back/forward cache, or that outlived a reload of the

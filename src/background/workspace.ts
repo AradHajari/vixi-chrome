@@ -10,7 +10,7 @@ import { ToolError } from "./dispatcher";
 import type { KV } from "./store";
 import type { CdpManager } from "./tools/cdp";
 import { isBlockedUrl } from "./tools/policy";
-import { parseTabId, sleep, tabUrl } from "./tools/tabs";
+import { afterDrag, isTabsLocked, parseTabId, sleep, tabUrl } from "./tools/tabs";
 import type { Area, OverlayMsg, OverlayState } from "../page/overlay";
 import type { Edge } from "../shared/edge";
 
@@ -41,7 +41,7 @@ export interface TabRecord {
   lastCall: number;
   /** Expiry timestamp (ms) for "stopped" or "takeover". */
   until?: number;
-  /** It has left the group (UNGROUP_MS). The next call puts it back. */
+  /** Not in the group: it has left it (UNGROUP_MS), or the user was dragging a tab. The next call puts it there. */
   loose?: boolean;
 }
 
@@ -110,6 +110,17 @@ export function pickWorkspaceWindow(input: {
   if (inActive.length) return pickFrom(inActive);
 
   return normal.find((w) => w.id === input.lastFocusedId) ?? normal[0];
+}
+
+/** Selects the user's tab `prev` again after a page put the new tab `opened` in front of it. */
+async function showInstead(prev: number, opened: number): Promise<void> {
+  let waited = false;
+  await afterDrag(async () => {
+    // After a wait the user may be looking at something else.
+    if (waited && !(await chrome.tabs.get(opened)).active) return;
+    waited = true;
+    await chrome.tabs.update(prev, { active: true });
+  }).catch(() => undefined);
 }
 
 export class Workspace {
@@ -235,7 +246,7 @@ export class Workspace {
   /** Opens a tab in the workspace window. One at a time: parallel opens would each find no window or group and make one. */
   openTab(
     url: string,
-    opts: { foreground?: boolean; anchorTabId?: number } = {},
+    opts: { foreground?: boolean; anchorTabId?: number; signal?: AbortSignal } = {},
   ): Promise<chrome.tabs.Tab> {
     const run = this.opening.then(() => this.openTabNow(url, opts));
     this.opening = run.catch(() => undefined);
@@ -244,11 +255,30 @@ export class Workspace {
 
   private async openTabNow(
     url: string,
-    opts: { foreground?: boolean; anchorTabId?: number } = {},
+    opts: { foreground?: boolean; anchorTabId?: number; signal?: AbortSignal },
   ): Promise<chrome.tabs.Tab> {
     await this.load();
     const foreground = opts.foreground === true;
     const anchorId = opts.anchorTabId ?? this.currentTabId ?? undefined;
+    // Each try looks for the window again: what the user drags may be one of them.
+    const created = await afterDrag(
+      () => this.createTab(url, foreground, anchorId),
+      opts.signal,
+    ).catch((e: Error) => {
+      if (e instanceof ToolError) throw e;
+      throw new ToolError("invalid", `could not open ${url}: ${e.message}`);
+    });
+    const id = created.id!;
+    await this.enter(id, { owned: true, focus: foreground });
+    await this.setCurrent(id);
+    return created;
+  }
+
+  private async createTab(
+    url: string,
+    foreground: boolean,
+    anchorId: number | undefined,
+  ): Promise<chrome.tabs.Tab> {
     const [windows, focused, groups, anchorTab] = await Promise.all([
       chrome.windows.getAll({ populate: true }).catch(() => [] as chrome.windows.Window[]),
       chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null),
@@ -278,38 +308,28 @@ export class Workspace {
       anchorWindowId: anchorTab?.windowId,
     });
 
-    let created: chrome.tabs.Tab | null = null;
-    try {
-      if (targetWindow?.id == null) {
-        const w = await chrome.windows.create({ url, focused: foreground });
-        created = w?.tabs?.[0] ?? null;
-        if (created?.id == null) throw new Error("Chrome did not return the new window tab");
-      } else {
-        // Right after the group's last tab. Chrome's default place is next to the selected tab, among the user's own.
-        const groupId = groups.find((g) => g.windowId === targetWindow.id)?.id;
-        let insertIndex: number | undefined;
-        if (groupId != null && targetWindow.tabs) {
-          const lastInGroup = targetWindow.tabs.reduce(
-            (acc, t) => (t.groupId === groupId ? Math.max(acc, t.index) : acc),
-            -1,
-          );
-          if (lastInGroup >= 0) insertIndex = lastInGroup + 1;
-        }
-        created = await chrome.tabs.create({
-          url,
-          windowId: targetWindow.id,
-          active: foreground,
-          ...(insertIndex != null ? { index: insertIndex } : {}),
-        });
-      }
-    } catch (e) {
-      throw new ToolError("invalid", `could not open ${url}: ${(e as Error).message}`);
+    if (targetWindow?.id == null) {
+      const w = await chrome.windows.create({ url, focused: foreground });
+      const created = w?.tabs?.[0];
+      if (created?.id == null) throw new Error("Chrome did not return the new window tab");
+      return created;
     }
-
-    const id = created.id!;
-    await this.enter(id, { owned: true, focus: foreground });
-    await this.setCurrent(id);
-    return created;
+    // Right after the group's last tab. Chrome's default place is next to the selected tab, among the user's own.
+    const groupId = groups.find((g) => g.windowId === targetWindow.id)?.id;
+    let insertIndex: number | undefined;
+    if (groupId != null && targetWindow.tabs) {
+      const lastInGroup = targetWindow.tabs.reduce(
+        (acc, t) => (t.groupId === groupId ? Math.max(acc, t.index) : acc),
+        -1,
+      );
+      if (lastInGroup >= 0) insertIndex = lastInGroup + 1;
+    }
+    return chrome.tabs.create({
+      url,
+      windowId: targetWindow.id,
+      active: foreground,
+      ...(insertIndex != null ? { index: insertIndex } : {}),
+    });
   }
 
   // ------------------------------------------------------------------ entering and leaving a tool call
@@ -558,7 +578,7 @@ export class Workspace {
     if (isBlockedUrl(tab.url) || isBlockedUrl(tab.pendingUrl)) return;
     const prev = this.selectedTab.get(tab.windowId);
     if (tab.active && prev != null && prev !== tab.id) {
-      void chrome.tabs.update(prev, { active: true }).catch(() => undefined);
+      void showInstead(prev, tab.id);
     }
     await this.enter(tab.id, { owned: true }).catch(() => undefined);
   }
@@ -641,7 +661,7 @@ export class Workspace {
       void ready.then(() => {
         const prev = shown.get(t.windowId);
         if (t.active && prev != null && prev !== t.id) {
-          void chrome.tabs.update(prev, { active: true }).catch(() => undefined);
+          void showInstead(prev, t.id!);
         } else if (
           t.windowId !== openerWindow &&
           focusedWindow != null &&
@@ -776,7 +796,7 @@ export class Workspace {
     const winId = tab.windowId;
     const prev = this.groupingByWindow.get(winId) ?? Promise.resolve();
     const next = prev
-      .then(() => this.groupNow(tab.id!, winId))
+      .then(() => this.groupNow(tab.id!))
       .catch(() => undefined)
       .finally(() => {
         if (this.groupingByWindow.get(winId) === next) this.groupingByWindow.delete(winId);
@@ -785,25 +805,30 @@ export class Workspace {
     return next;
   }
 
-  private async groupNow(tabId: number, windowId: number): Promise<void> {
+  private async groupNow(tabId: number): Promise<void> {
     try {
-      const current = await chrome.tabs.get(tabId);
-      const existing = await chrome.tabGroups.query({ windowId, title: GROUP_TITLE });
-      const gid = existing[0]?.id;
-      if (gid != null && current.groupId === gid) return;
-      const groupId =
-        gid != null
-          ? await chrome.tabs.group({ tabIds: [tabId], groupId: gid })
-          : await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } });
-      if (gid == null) {
-        await chrome.tabGroups.update(groupId, {
-          title: GROUP_TITLE,
-          color: GROUP_COLOR,
-          collapsed: false,
-        });
+      const made = await afterDrag(async () => {
+        const tab = await chrome.tabs.get(tabId);
+        const { windowId } = tab;
+        const [group] = await chrome.tabGroups.query({ windowId, title: GROUP_TITLE });
+        if (!group) return chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } });
+        if (tab.groupId !== group.id)
+          await chrome.tabs.group({ tabIds: [tabId], groupId: group.id });
+        return null;
+      });
+      if (made != null) {
+        await afterDrag(() =>
+          chrome.tabGroups.update(made, {
+            title: GROUP_TITLE,
+            color: GROUP_COLOR,
+            collapsed: false,
+          }),
+        );
       }
-    } catch {
-      /* popup/app windows cannot hold tab groups, or tab closed */
+    } catch (e) {
+      // Else popup and app windows, which cannot hold tab groups, or the tab was closed.
+      const rec = this.recs.get(tabId);
+      if (rec && isTabsLocked(e)) rec.loose = true;
     }
   }
 
@@ -813,8 +838,9 @@ export class Workspace {
       const { groupId } = await chrome.tabs.get(rec.tabId);
       const ours = groupId >= 0 && (await chrome.tabGroups.get(groupId)).title === GROUP_TITLE;
       if (ours) await chrome.tabs.ungroup(rec.tabId);
-    } catch {
-      /* no groups here, or the tab was closed */
+    } catch (e) {
+      if (isTabsLocked(e)) rec.loose = undefined; // the next sweep tries again
+      // Else there are no groups here, or the tab was closed.
     }
     await this.persist();
   }
@@ -822,7 +848,7 @@ export class Workspace {
   async focusTab(tabId: number): Promise<void> {
     try {
       const t = await chrome.tabs.get(tabId);
-      if (!t.active) await chrome.tabs.update(tabId, { active: true });
+      if (!t.active) await afterDrag(() => chrome.tabs.update(tabId, { active: true }));
       await chrome.windows.update(t.windowId, { focused: true }).catch(() => undefined);
     } catch {
       /* tab closed */
