@@ -2,6 +2,7 @@
 // tool.invoke round trips (docs/PROTOCOL.md).
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
+import { basename, dirname, join } from "node:path";
 import { redactUrl } from "../shared/redact";
 import { WebSocket, WebSocketServer } from "ws";
 import { type DeviceStore, type PairingCodes, normalizeCode } from "./store";
@@ -95,9 +96,10 @@ export const readSubprotocolNonce = (header: string | undefined) => {
 export const allowedHost = (host: string | undefined, port: number) =>
   host === `127.0.0.1:${port}` || host === `localhost:${port}` || host === `[::1]:${port}`;
 
-/** Browsers send Origin on every cross-origin request; the extension's is chrome-extension://…, a web page's is http(s). */
+/** Browsers send Origin on every cross-origin request; extensions send a bare extension origin, web pages http(s). */
 export const extensionOrComputer = (origin: string | undefined) =>
-  origin === undefined || /^chrome-extension:\/\//.test(origin);
+  origin === undefined ||
+  /^(chrome-extension|moz-extension|safari-web-extension):\/\/[A-Za-z0-9-]+$/.test(origin);
 
 const escapeHtml = (s: string) =>
   s.replace(
@@ -105,7 +107,13 @@ const escapeHtml = (s: string) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!,
   );
 
-export function pairPage(input: {
+export function firefoxManifestPath(distPath: string): string {
+  return basename(distPath) === "dist"
+    ? join(dirname(distPath), "dist-firefox", "manifest.json")
+    : "dist-firefox/manifest.json";
+}
+
+function pairPage(input: {
   origin: string;
   code: string | null;
   distPath: string;
@@ -118,21 +126,24 @@ export function pairPage(input: {
   const status = online.length
     ? `Connected: ${online.map((d) => escapeHtml(d.label)).join(", ")}.`
     : input.devices.length
-      ? "A browser is paired but not connected right now. Open Chrome with the Vixi extension."
+      ? "A browser is paired but not connected right now. Open your browser with the Vixi extension."
       : "No browser paired yet.";
   const link = input.code ? `${input.origin}/pair?code=${encodeURIComponent(input.code)}` : "";
   const codeBlock = input.code
     ? `<p><b>Click <strong>Connect</strong> in the Vixi extension popup — no typing needed.</b></p><button id="copy-link" type="button">Copy connection link</button><span id="copy-state" role="status" aria-live="polite"></span><p>Or type this code into the popup:</p><p class="code">${escapeHtml(input.code)}</p><script>history.replaceState(null,'','/pair');document.getElementById('copy-link').addEventListener('click',async()=>{const b=document.getElementById('copy-link');try{await navigator.clipboard.writeText(${JSON.stringify(link)});b.textContent='Copied!';document.getElementById('copy-state').textContent=' Copied!';setTimeout(()=>{b.textContent='Copy connection link';document.getElementById('copy-state').textContent=''},1600)}catch{document.getElementById('copy-state').textContent=' Copy the code above into the popup instead.'}})</script>`
     : `<p>Ask your agent to call <code>chrome_connect</code> for a pairing link.</p>`;
+  const firefoxManifest = firefoxManifestPath(input.distPath);
   return `<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>Connect Chrome to your agent</title>${meta}
+<html lang="en"><head><meta charset="utf-8"><title>Connect your browser to your agent</title>${meta}
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{font:15px/1.5 system-ui,sans-serif;max-width:620px;margin:48px auto;padding:0 20px;color:#222}button{font:600 15px system-ui;padding:10px 16px;border:0;border-radius:8px;background:#5b4bdb;color:white;cursor:pointer}
 code{background:#f2f2f2;padding:1px 5px;border-radius:4px}.code{font:600 28px ui-monospace,monospace;letter-spacing:2px}
 ol li{margin:4px 0}</style></head>
-<body><h1>Connect Chrome to your agent</h1><p>${status}</p>${codeBlock}
-<h2>Install the extension</h2><ol><li>Open <code>chrome://extensions</code></li><li>Turn on <b>Developer mode</b></li>
+<body><h1>Connect your browser to your agent</h1><p>${status}</p>${codeBlock}
+<h2>Install the extension</h2><p><b>Chrome / Chromium:</b></p><ol><li>Open <code>chrome://extensions</code></li><li>Turn on <b>Developer mode</b></li>
 <li>Click <b>Load unpacked</b> and pick <code>${escapeHtml(input.distPath)}</code></li><li>Reload this page</li></ol>
+<p><b>Firefox / Zen (temporary until signed):</b></p><ol><li>Open <code>about:debugging#/runtime/this-firefox</code></li>
+<li>Click <b>Load Temporary Add-on…</b> and pick <code>${escapeHtml(firefoxManifest)}</code> (removed on browser restart)</li><li>Reload this page</li></ol>
 <p>Only this computer can reach this page. Pause or disconnect any time from the extension.</p></body></html>`;
 }
 

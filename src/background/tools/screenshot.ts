@@ -2,11 +2,18 @@
 // make it flicker, and Vixi's own bar and cursor must not be in it.
 import { type Edge, takeOutEdge } from "../../shared/edge";
 import { ToolError, type ToolFn } from "../dispatcher";
-import type { CdpManager } from "./cdp";
-import { MAX_SCREENSHOT_B64, type ToolDeps, num, tabTool, withCdp } from "./common";
+import { type CdpManager, CdpUnavailable } from "./cdp";
+import {
+  MAX_SCREENSHOT_B64,
+  type ToolDeps,
+  mapCdpError,
+  needsDebugger,
+  num,
+  tabTool,
+} from "./common";
 import { jpegSizeB64, pngSizeB64 } from "./jpeg";
 import { agentCall } from "./page";
-import { afterDrag, sleep } from "./tabs";
+import { afterDrag, assertAllowedTab, assertScriptable, sleep, tabUrl } from "./tabs";
 
 interface LayoutMetrics {
   cssVisualViewport?: {
@@ -170,30 +177,69 @@ async function blobToB64(blob: Blob): Promise<string> {
   return btoa(bin);
 }
 
-/** Fallback without the debugger: only the visible tab of a window can be captured. */
-async function visibleTabScreenshot(
+type CaptureTabApi = typeof chrome.tabs & {
+  captureTab?: (
+    tabId: number,
+    options?: { format?: "png" | "jpeg"; quality?: number; scale?: number },
+  ) => Promise<string>;
+};
+
+/**
+ * Fallback without the debugger: captures strictly by tab ID (Firefox / Zen `tabs.captureTab`).
+ * Window-based `captureVisibleTab` is intentionally never used because a user tab switch mid-call would return another tab's pixels.
+ */
+export async function captureTabById(
   tabId: number,
   highRes: boolean,
-  out: { scale: number },
+  out: { scale: number; viewportOnly?: boolean },
   signal: AbortSignal,
+  o: { fullPage?: boolean; size?: number; cdp?: CdpManager } = {},
 ): Promise<string> {
+  const tabsApi = chrome.tabs as CaptureTabApi;
+  if (typeof tabsApi.captureTab !== "function") {
+    if (o.cdp) needsDebugger(o.cdp, tabId, "browser.screenshot");
+    throw new ToolError(
+      "not_allowed",
+      "cannot safely capture this tab by ID without the debugger; read it with chrome_snapshot / chrome_read instead",
+    );
+  }
+  signal.throwIfAborted();
+  if (o.fullPage) out.viewportOnly = true;
+  const cssWidth = await chrome.scripting
+    ?.executeScript({
+      target: { tabId },
+      func: () => window.innerWidth,
+    })
+    .then((r) => (typeof r?.[0]?.result === "number" && r[0].result > 0 ? r[0].result : 0))
+    .catch(() => 0);
+  signal.throwIfAborted();
   const { t, url } = await afterDrag(async () => {
-    const t = await chrome.tabs.get(tabId);
-    if (!t.active)
-      throw new ToolError(
-        "invalid",
-        "without the debugger only the selected tab can be captured, and Vixi does not select tabs on the user's screen: read it with chrome_snapshot / chrome_read instead (or ask the user to close DevTools on that tab)",
-      );
-    const url = await chrome.tabs.captureVisibleTab(t.windowId, {
+    const before = await chrome.tabs.get(tabId);
+    assertScriptable(before);
+    assertAllowedTab(before);
+    const beforeUrl = tabUrl(before);
+    signal.throwIfAborted();
+    const dataUrl = await tabsApi.captureTab!(tabId, {
       format: highRes ? "png" : "jpeg",
       ...(!highRes ? { quality: 75 } : {}),
+      ...(o.size && o.size < 1 ? { scale: o.size } : {}),
     });
-    return { t, url };
+    const after = await chrome.tabs.get(tabId);
+    assertScriptable(after);
+    assertAllowedTab(after);
+    if (beforeUrl && tabUrl(after) && tabUrl(after) !== beforeUrl) {
+      throw new ToolError(
+        "outcome_unknown",
+        "the tab navigated while taking the screenshot; inspect the page before retrying",
+      );
+    }
+    return { t: after, url: dataUrl };
   }, signal);
   let b64 = url.slice(url.indexOf(",") + 1);
   const cap = highRes ? HIGH_RES_B64 : MAX_SCREENSHOT_B64;
   let width = ((highRes ? pngSizeB64(b64) : jpegSizeB64(b64)) ?? { width: 0 }).width;
-  const targetWidth = t.width ? Math.min(t.width, MAX_SHOT_WIDTH) : MAX_SHOT_WIDTH;
+  const pageWidth = cssWidth || t.width || 0;
+  const targetWidth = pageWidth ? Math.min(pageWidth, MAX_SHOT_WIDTH) : MAX_SHOT_WIDTH;
   let s = !highRes && width > targetWidth ? targetWidth / width : 1;
   const quality = b64.length > cap ? 0.55 : 0.75;
   if (b64.length > cap) s = Math.min(s, Math.sqrt(cap / b64.length) * 0.9);
@@ -220,7 +266,7 @@ async function visibleTabScreenshot(
   }
   if (b64.length > cap)
     throw new ToolError("invalid", "the screenshot is too large: take it without highRes");
-  if (t.width && width) out.scale = Math.round((width / t.width) * 100) / 100;
+  if (pageWidth && width) out.scale = Math.round((width / pageWidth) * 100) / 100;
   return b64;
 }
 
@@ -231,14 +277,18 @@ export function screenshotTools(d: ToolDeps): Record<string, ToolFn> {
       const id = s.t.id;
       const fullPage = args.full_page === true;
       const size = Math.min(1, Math.max(0.1, num(args.scale) ?? 1));
+      // Choose CDP vs tab-ID capture before scrolling, so Gecko doesn't scroll to top when full_page is viewport-only.
+      const useCdp = cdp.usable(id) && (await cdp.ensure(id));
+      s.signal.throwIfAborted();
       // The whole page is drawn from its top, or what is fixed to the window would land in the middle of the picture.
-      const from = fullPage
-        ? await agentCall<{ moved: boolean; pane: string | null }>(id, "top")
-        : null;
+      const from =
+        fullPage && useCdp
+          ? await agentCall<{ moved: boolean; pane: string | null }>(id, "top")
+          : null;
       // The indicator must not be in the picture, and the user must not see the page flicker for it: only the bar and the
       // cursor make way, for as long as the capture takes.
       const viewport = { w: 0, h: 0 };
-      const scaleOut = { scale: 0 };
+      const scaleOut: { scale: number; viewportOnly?: boolean } = { scale: 0 };
       let restored = false;
       const indicator = {
         edge: fullPage ? null : await workspace.still(id, s.t.active),
@@ -254,10 +304,10 @@ export function screenshotTools(d: ToolDeps): Record<string, ToolFn> {
       };
       try {
         if (!indicator.edge) await indicator.clear();
-        const data = await withCdp(
-          s,
-          () =>
-            cdpScreenshot(
+        let data: string;
+        if (useCdp) {
+          try {
+            data = await cdpScreenshot(
               cdp,
               id,
               {
@@ -272,12 +322,20 @@ export function screenshotTools(d: ToolDeps): Record<string, ToolFn> {
                 size,
               },
               s.signal,
-            ),
-          async () => {
-            if (indicator.edge) await indicator.clear();
-            return visibleTabScreenshot(s.t.id, args.highRes === true, scaleOut, s.signal);
-          },
-        );
+            );
+          } catch (e) {
+            s.signal.throwIfAborted();
+            if (e instanceof CdpUnavailable) needsDebugger(cdp, id, "browser.screenshot");
+            mapCdpError(e, id);
+          }
+        } else {
+          if (indicator.edge) await indicator.clear();
+          data = await captureTabById(s.t.id, args.highRes === true, scaleOut, s.signal, {
+            fullPage,
+            size,
+            cdp,
+          });
+        }
         const { width, height } = (args.highRes === true ? pngSizeB64 : jpegSizeB64)(data) ?? {
           width: 0,
           height: 0,
@@ -293,7 +351,11 @@ export function screenshotTools(d: ToolDeps): Record<string, ToolFn> {
             ? {
                 note: `the page scrolls inside a pane (ref ${from.pane}), so this shows only the part on the screen: scroll that pane for the rest`,
               }
-            : {}),
+            : scaleOut.viewportOnly
+              ? {
+                  note: "full_page capture needs the debugger; captured only the visible viewport by tab ID",
+                }
+              : {}),
         };
       } finally {
         if (from?.moved && !s.signal.aborted)

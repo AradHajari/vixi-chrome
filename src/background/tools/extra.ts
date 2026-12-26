@@ -1,6 +1,7 @@
 // Multi-step and pointer tools: browser.batch (many steps, one round trip), browser.draw (smooth pointer strokes),
 // browser.mouse (raw pointer primitives) and browser.handoff (hand the tab to the user until they press Continue).
 import { type ToolArgs, type ToolContext, ToolError, type ToolFn } from "../dispatcher";
+import { CdpDialogOpen } from "./cdp";
 import {
   ACTS,
   READS,
@@ -12,7 +13,7 @@ import {
   strokeArea,
   tabTool,
   trusted,
-  withCdp,
+  withCdpAction,
 } from "./common";
 import { BATCH_STEPS } from "../../shared/batch";
 import { modMask } from "./keymap";
@@ -33,8 +34,8 @@ const MAX_HANDOFF_MS = 900_000;
 
 /** Pending browser.handoff calls by tab: the overlay's Continue button resolves them (index.ts "handoff-continue"). */
 export const handoffs = new Map<number, () => void>();
-/** Mouse buttons browser.mouse holds down per tab (CDP bitmask), so a later move/up reports them. */
-export const heldButtons = new Map<number, number>();
+/** Mouse buttons browser.mouse holds down per tab, tied to the CDP session that accepted them. */
+export const heldButtons = new Map<number, { sessionId: number; buttons: number }>();
 
 type TabEvents = {
   onUpdated: typeof chrome.tabs.onUpdated;
@@ -275,7 +276,10 @@ export async function runBatch(
     if (ctx.signal.aborted) throw ctx.signal.reason;
     const r = await runStep(raw, i);
     results.push(r);
-    held = r.error?.code === "user_stopped" || r.error?.code === "user_took_over";
+    held =
+      r.error?.code === "user_stopped" ||
+      r.error?.code === "user_took_over" ||
+      r.error?.code === "outcome_unknown";
     if (held || (!r.ok && args.continueOnError !== true)) break;
   }
   const snapshot =
@@ -386,13 +390,17 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
         .catch(() => 0);
       if (arrive && (await isShown(id))) await sleep(Math.min(arrive, MAX_GLIDE_MS), s.signal);
       const follow = await follower(d, id, "drawing");
+      let drawnStrokes = 0;
+      let drawnPoints = 0;
       await trusted(
         s,
         (duration + STROKE_GAP_MS) * paths.length + 3000,
         () =>
-          withCdp(
+          withCdpAction(
             s,
-            async () => {
+            "draw",
+            async (commit) => {
+              commit();
               for (const path of paths) {
                 await mouse(id, "mouseMoved", path[0]!, "none", 0, modifiers);
                 follow(path[0]!, true);
@@ -404,6 +412,8 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
                 const shape = shapePoints(path);
                 const started = performance.now();
                 const moves: Promise<unknown>[] = [];
+                let strokeErr: unknown;
+                let strokeFailed = false;
                 try {
                   for (let i = 1; i < path.length; i++) {
                     s.signal.throwIfAborted();
@@ -417,11 +427,25 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
                     if (early >= 8) await sleep(early, s.signal); // timers are not finer than that
                   }
                   await Promise.all(moves);
+                } catch (e) {
+                  strokeFailed = true;
+                  strokeErr = e;
+                }
+                // Also on abort / error: a button left down would turn the user's next move into a drag.
+                // If the stroke succeeded, propagate a failed release as `outcome_unknown`, except a dialog opened by mouse-up.
+                let dialogOpened = false;
+                try {
+                  await mouse(id, "mouseReleased", at, button, 0, modifiers);
+                } catch (e) {
+                  if (e instanceof CdpDialogOpen) dialogOpened = true;
+                  else if (!strokeFailed) throw e;
                 } finally {
-                  // Also on abort / error: a button left down would turn the user's next move into a drag.
-                  await mouse(id, "mouseReleased", at, button, 0, modifiers).catch(() => undefined);
                   follow(at, true);
                 }
+                if (strokeFailed) throw strokeErr;
+                drawnStrokes += 1;
+                drawnPoints += path.length;
+                if (dialogOpened) break;
                 // A frame between strokes: apps that read input once per frame would merge this release with the next press.
                 await sleep(STROKE_GAP_MS, s.signal);
               }
@@ -432,8 +456,8 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
       );
       return {
         drawn: true,
-        strokes: paths.length,
-        points: paths.reduce((n, p) => n + p.length, 0),
+        strokes: drawnStrokes,
+        points: drawnPoints,
         starts_on: starts,
       };
     }),
@@ -455,18 +479,19 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
               ? "mouseReleased"
               : "";
       if (!type) throw new ToolError("invalid", "action must be move, down or up");
-      // Chrome reports `buttons` as given, so carry what earlier down/up calls left pressed (a move after down is a drag).
-      const held = heldButtons.get(id) ?? 0;
-      const after =
+      const nextMask = (held: number) =>
         action === "down"
           ? held | BUTTONS[button]!
           : action === "up"
             ? held & ~BUTTONS[button]!
             : held;
-      const buttons = num(args.buttons) ?? after;
-      const moveButton = Object.keys(BUTTONS).find((k) => buttons & BUTTONS[k]!) ?? "none";
+      const heldFor = (sid: number | null) => {
+        const entry = heldButtons.get(id);
+        return sid != null && entry?.sessionId === sid ? entry.buttons : 0;
+      };
       // While a button is held (a drag made of several calls) the cursor tracks the pointer instead of gliding each time.
-      const dragging = after !== 0;
+      const previewAfter = nextMask(heldFor(cdp.sessionOf(id)));
+      const dragging = previewAfter !== 0;
       await d.workspace
         .cursor(
           id,
@@ -475,28 +500,50 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
             : { action: "move", x, y },
         )
         .catch(() => 0);
-      await trusted(
-        s,
-        1500,
-        () =>
-          withCdp(
-            s,
-            () =>
-              mouse(
-                id,
-                type,
-                { x, y },
-                action === "move" ? moveButton : button,
-                buttons,
-                modifiers,
-              ),
-            async () => needsDebugger(cdp, id, "browser.mouse"),
-          ),
-        [strokeArea([{ x, y }])],
-      );
-      if (after) heldButtons.set(id, after);
-      else heldButtons.delete(id);
-      return { ok: true, action, x, y, buttons: after };
+      let finalAfter = previewAfter;
+      try {
+        await trusted(
+          s,
+          1500,
+          () =>
+            withCdpAction(
+              s,
+              "mouse",
+              async (commit) => {
+                const sid = cdp.sessionOf(id);
+                const held = heldFor(sid);
+                const after = nextMask(held);
+                const buttons = num(args.buttons) ?? after;
+                const moveButton =
+                  Object.keys(BUTTONS).find((k) => buttons & BUTTONS[k]!) ?? "none";
+                finalAfter = after;
+                commit();
+                await mouse(
+                  id,
+                  type,
+                  { x, y },
+                  action === "move" ? moveButton : button,
+                  buttons,
+                  modifiers,
+                );
+                if (sid != null && cdp.sessionOf(id) === sid) {
+                  if (after) heldButtons.set(id, { sessionId: sid, buttons: after });
+                  else heldButtons.delete(id);
+                }
+              },
+              async () => needsDebugger(cdp, id, "browser.mouse"),
+            ),
+          [strokeArea([{ x, y }])],
+        );
+      } catch (e) {
+        if (
+          (e instanceof ToolError && e.code === "outcome_unknown") ||
+          (e instanceof CdpDialogOpen && action === "up")
+        )
+          heldButtons.delete(id);
+        throw e;
+      }
+      return { ok: true, action, x, y, buttons: finalAfter };
     }),
 
     "browser.handoff": handoff,

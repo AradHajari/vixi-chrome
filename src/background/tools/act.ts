@@ -18,7 +18,7 @@ import {
   strokeArea,
   tabTool,
   trusted,
-  withCdp,
+  withCdpAction,
   withKeysHeld,
 } from "./common";
 import { type CursorKind, type Target, aim } from "./cursor";
@@ -143,15 +143,18 @@ function clickAt(s: Scope, at: { x: number; y: number }, el: Found | null, how: 
     s,
     2500,
     () =>
-      withCdp(
+      withCdpAction(
         s,
-        () =>
-          withKeysHeld(s.d.cdp, id, mask, async () => {
+        "click",
+        (commit) => {
+          commit();
+          return withKeysHeld(s.d.cdp, id, mask, async () => {
             const { x, y } = await pointAt(s, at, how.force ? null : el, mask);
             s.signal.throwIfAborted();
             await cdpClick(s.d.cdp, id, x, y, how.button, how.double, how.clicks, mask);
             if (el && !how.force) await assertLanded(s, el);
-          }),
+          });
+        },
         () => clickByScript(s, at, el, how),
       ),
     [strokeArea([at])],
@@ -259,9 +262,10 @@ async function typeInto(
     s,
     4600,
     () =>
-      withCdp(
+      withCdpAction(
         s,
-        async () => {
+        "type",
+        async (commit) => {
           const focus = () =>
             byScript<State & { tag: string; ref: string; selected?: boolean }>(s, "focus", at, {
               clear,
@@ -278,6 +282,7 @@ async function typeInto(
             throw new ToolError("invalid", `the element (${f.tag}) does not accept text`);
           at.ref = f.ref;
           s.signal.throwIfAborted();
+          if (f.selected || text || submit) commit();
           if (f.selected) await cdpPress(cdp, id, "Backspace");
           if (text) await cdpType(cdp, id, text, s.signal);
           const is = await stateOf(s, at);
@@ -403,11 +408,18 @@ async function openAndChoose(
       if (!typable || !isMissing(e)) throw e;
       await typeInto(s, list, { text: value, clear: true, submit: false });
       return choose(s, list, value, { several }).catch((e2) => {
+        if (
+          e2 instanceof ToolError &&
+          (e2.code === "outcome_unknown" ||
+            e2.code === "user_stopped" ||
+            e2.code === "user_took_over")
+        )
+          throw e2;
         throw has(e) && !has(e2) ? e : e2; // what the list had, rather than that it is empty now
       });
     });
   } catch (e) {
-    await closeList(s, list);
+    if (!(e instanceof ToolError && e.code === "outcome_unknown")) await closeList(s, list);
     throw e;
   }
 }
@@ -421,7 +433,31 @@ const listOpen = (s: Scope, list: Found) =>
 /** Closes a list that stayed open. Only then: Escape would close the dialog that the field is in. */
 async function closeList(s: Scope, list: Found): Promise<void> {
   if (await listOpen(s, list))
-    await trusted(s, 1000, () => cdpPress(s.d.cdp, s.t.id, "Escape"), []).catch(() => undefined);
+    await trusted(
+      s,
+      1000,
+      () =>
+        withCdpAction(
+          s,
+          "close list",
+          (commit) => {
+            commit();
+            return cdpPress(s.d.cdp, s.t.id, "Escape");
+          },
+          () =>
+            byScript(s, "press", { frameId: 0 }, { key: "Escape", repeat: 1 }).then(
+              () => undefined,
+            ),
+        ),
+      [],
+    ).catch((e) => {
+      if (
+        e instanceof ToolError &&
+        (e.code === "outcome_unknown" || e.code === "user_stopped" || e.code === "user_took_over")
+      )
+        throw e;
+      return undefined;
+    });
 }
 
 /** The list with the cursor on it. One that is open may lie behind its options. */
@@ -469,9 +505,13 @@ async function fillSections(s: Scope, el: Found, value: string): Promise<string 
       s,
       1000,
       () =>
-        withCdp(
+        withCdpAction(
           s,
-          () => cdpType(s.d.cdp, id, text, s.signal),
+          "type",
+          (commit) => {
+            commit();
+            return cdpType(s.d.cdp, id, text, s.signal);
+          },
           async () => void (await byScript(s, "type", part, { text })),
         ),
       [],
@@ -652,9 +692,11 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
           s,
           2500,
           () =>
-            withCdp(
+            withCdpAction(
               s,
-              async () => {
+              "press",
+              async (commit) => {
+                commit();
                 for (let i = 0; i < repeat * keys.length; i++) {
                   s.signal.throwIfAborted();
                   await cdpPress(cdp, id, keys[i % keys.length]!);
@@ -735,6 +777,12 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
           filled.push(name);
           if (note) notes[name] = note;
         } catch (e) {
+          if (e instanceof ToolError && e.code === "outcome_unknown") {
+            throw new ToolError(
+              "outcome_unknown",
+              `${e.message} while filling ${JSON.stringify(name)}${filled.length ? `. Already filled: ${filled.join(", ")}` : ""}`,
+            );
+          }
           if (!(e instanceof ToolError) || s.signal.aborted) throw e;
           failed.push(`${JSON.stringify(name)}: ${e.message}`);
         }
@@ -771,9 +819,11 @@ export function actTools(d: ToolDeps): Record<string, ToolFn> {
         s,
         2500 + ms,
         () =>
-          withCdp(
+          withCdpAction(
             s,
-            async () => {
+            "hover",
+            async (commit) => {
+              commit();
               // A real pointer: near, then onto the point (mouseenter, mouseover, :hover and tooltips all need real moves).
               await move(Math.max(0, p.x - 6), Math.max(0, p.y - 4));
               await move(p.x, p.y);

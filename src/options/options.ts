@@ -1,4 +1,9 @@
-import { DEFAULT_SETTINGS, type Settings, defaultDeviceName } from "../background/config";
+import {
+  DEFAULT_SETTINGS,
+  type Settings,
+  defaultDeviceName,
+  readRuntimeBrowserInfo,
+} from "../background/config";
 import { SETTINGS_KEY } from "../shared/types";
 import { renderStatus, send, watchStatus } from "../shared/ui";
 
@@ -32,9 +37,9 @@ async function save() {
   timer = setTimeout(() => (saved.textContent = ""), 1500);
 }
 
-void load().then((s) => {
+void Promise.all([load(), readRuntimeBrowserInfo()]).then(([s, info]) => {
   name.value =
-    s.deviceName || defaultDeviceName(navigator.userAgent, navigator as { brave?: unknown });
+    s.deviceName || defaultDeviceName(navigator.userAgent, navigator as { brave?: unknown }, info);
   evalToggle.checked = s.allowEvaluate;
 });
 name.addEventListener("change", () => void save());

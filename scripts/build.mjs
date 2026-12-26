@@ -9,8 +9,15 @@ import * as esbuild from "esbuild";
 import { ICON_SIZES, drawIcon } from "./icons.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const targetArg = process.argv.find((a) => a.startsWith("--target="));
+const target = targetArg ? targetArg.slice("--target=".length) : "chrome";
+if (target !== "chrome" && target !== "firefox") {
+  throw new Error(`Unsupported build target: ${target} (expected chrome or firefox)`);
+}
 const outArg = process.argv.find((a) => a.startsWith("--outdir="));
-const dist = outArg ? resolve(outArg.slice("--outdir=".length)) : join(root, "dist");
+const dist = outArg
+  ? resolve(outArg.slice("--outdir=".length))
+  : join(root, target === "firefox" ? "dist-firefox" : "dist");
 const watch = process.argv.includes("--watch");
 const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 
@@ -28,6 +35,21 @@ async function statics() {
   await mkdir(join(dist, "icons"), { recursive: true });
   const manifest = JSON.parse(await readFile(join(root, "src/manifest.json"), "utf8"));
   manifest.version = pkg.version;
+  if (target === "firefox") {
+    manifest.name = "Vixi Browser";
+    delete manifest.minimum_chrome_version;
+    manifest.permissions = manifest.permissions.filter((p) => p !== "debugger");
+    manifest.background = { scripts: ["background.js"], type: "module" };
+    // Gecko MV3 defaults to `upgrade-insecure-requests`, which rewrites ws://127.0.0.1 to wss:// and breaks local pairing.
+    manifest.content_security_policy = { extension_pages: "script-src 'self'" };
+    manifest.browser_specific_settings = {
+      gecko: {
+        id: "vixi-browser@tavix.dev",
+        strict_min_version: "140.0",
+        data_collection_permissions: { required: ["websiteContent", "browsingActivity"] },
+      },
+    };
+  }
   await writeFile(join(dist, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
   await copyFile(join(root, "src/page/agent.js"), join(dist, "page/agent.js"));
   await copyFile(join(root, "src/popup/popup.html"), join(dist, "popup.html"));
@@ -51,7 +73,7 @@ const options = {
   bundle: true,
   format: "esm",
   platform: "browser",
-  target: ["chrome116"],
+  target: target === "firefox" ? ["firefox128"] : ["chrome116"],
   minify: false,
   sourcemap: watch ? "inline" : false,
   legalComments: "none",
@@ -86,5 +108,7 @@ if (watch) {
 } else {
   await esbuild.build(options);
   await esbuild.build(overlay);
-  console.log(`built ${pkg.name}@${pkg.version} → ${outArg ? dist : "dist/"}`);
+  console.log(
+    `built ${pkg.name}@${pkg.version} (${target}) → ${outArg ? dist : target === "firefox" ? "dist-firefox/" : "dist/"}`,
+  );
 }

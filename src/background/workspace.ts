@@ -314,8 +314,15 @@ export class Workspace {
       if (created?.id == null) throw new Error("Chrome did not return the new window tab");
       return created;
     }
-    // Right after the group's last tab. Chrome's default place is next to the selected tab, among the user's own.
-    const groupId = groups.find((g) => g.windowId === targetWindow.id)?.id;
+    // Right after the visible group's last tab. Chrome's default place is next to the selected tab, among the user's own.
+    const visibleGroupIds = new Set(
+      (targetWindow.tabs ?? [])
+        .map((t) => t.groupId)
+        .filter((g): g is number => g != null && g >= 0),
+    );
+    const groupId = groups.find(
+      (g) => g.windowId === targetWindow.id && visibleGroupIds.has(g.id),
+    )?.id;
     let insertIndex: number | undefined;
     if (groupId != null && targetWindow.tabs) {
       const lastInGroup = targetWindow.tabs.reduce(
@@ -810,7 +817,21 @@ export class Workspace {
       const made = await afterDrag(async () => {
         const tab = await chrome.tabs.get(tabId);
         const { windowId } = tab;
-        const [group] = await chrome.tabGroups.query({ windowId, title: GROUP_TITLE });
+        const groups = await chrome.tabGroups.query({ windowId, title: GROUP_TITLE });
+        if (!groups.length)
+          return chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } });
+        // In Zen, groups from other Spaces can appear in tabGroups.query with zero visible tabs in the current Space.
+        // Require positive evidence of visible membership before reusing a group.
+        let group: chrome.tabGroups.TabGroup | undefined;
+        for (const g of groups) {
+          const visibleInGroup = await chrome.tabs
+            .query({ windowId, groupId: g.id })
+            .catch(() => []);
+          if (visibleInGroup.length > 0) {
+            group = g;
+            break;
+          }
+        }
         if (!group) return chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } });
         if (tab.groupId !== group.id)
           await chrome.tabs.group({ tabIds: [tabId], groupId: group.id });

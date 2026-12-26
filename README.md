@@ -113,19 +113,21 @@ a logic simulator that is one large canvas, and run a program on it.
 
 ## Quick start
 
-You need Chrome 116 or newer (or another Chromium browser) and Node.js 22 or newer.
+You need Chrome 116+ (or another Chromium browser), **Firefox 140+**, or **Zen**, and Node.js 22 or newer.
 
 ```sh
 git clone https://github.com/AradHajari/vixi-chrome.git
 cd vixi-chrome
 npm ci
-npm run build:all          # dist/ (the extension) and dist-mcp/cli.mjs (the server)
+npm run build:all          # dist/ (Chromium), dist-firefox/ (Firefox/Zen) and dist-mcp/cli.mjs (server)
 ```
 
 Or download the built zip from the [latest release](https://github.com/AradHajari/vixi-chrome/releases/latest) and unpack it
 somewhere it can stay.
 
-1. **Load the extension.** Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick `dist/`.
+1. **Load the extension.**
+   - **Chrome / Brave / Edge / Arc:** open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick `dist/`.
+   - **Firefox / Zen:** open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and pick `dist-firefox/manifest.json` (or `vixi-browser-firefox-*.zip` from the release). Temporary add-ons are removed when Firefox or Zen restarts until a signed `.xpi` is installed.
 2. **Add the server to your agent.** It is one command that speaks MCP over stdio:
 
    ```sh
@@ -141,13 +143,25 @@ somewhere it can stay.
    ```
 
    Other clients take the same command and argument in their own format.
-3. **Pair, once.** Ask your agent to *"connect my Chrome"*. Open the link it gives you and click **Connect** in the Vixi
+3. **Pair, once.** Ask your agent to *"connect my browser"*. Open the link it gives you and click **Connect** in the Vixi
    popup. After that the browser reconnects by itself.
 
-**Update:** `git pull && npm ci && npm run build:all`. The extension notices its new files and restarts within about a
+### Firefox and Zen
+
+Firefox and Zen do not expose the Chrome DevTools Protocol (`chrome.debugger`) to WebExtensions, so Vixi uses native
+Firefox APIs (`tabs.captureTab` for background screenshots, `tabGroups` and scripted page actions):
+
+- **Works:** opening, listing and closing tabs (including across Zen Spaces), snapshots, reading, finding, clicking, typing,
+  form filling, selecting, scrolling, waiting, viewport screenshots by tab ID and handoff.
+- **Limits:** actions use scripted (synthetic) DOM input instead of trusted browser events (drags fall back to synthetic DOM
+  drag events rather than trusted pointer input); `chrome_screenshot` with `fullPage: true` captures the current viewport only
+  and notes that in the result; and debugger-only tools (`chrome_evaluate`, `chrome_mouse`, `chrome_draw`, `chrome_dialog`,
+  and `chrome_devtools` console/network) return `not_allowed`.
+
+**Update:** `git pull && npm ci && npm run build:all`. The Chromium extension notices its new files and restarts within about a
 minute, once no agent is using a tab; the reload arrow on its card in `chrome://extensions` does it at once. Update while no
-agent works in Chrome: until the restart, its calls on a page fail. Keep **Developer mode** on: without it, Chrome turns the
-extension off when it restarts.
+agent works in the browser: until the restart, its calls on a page fail. Keep **Developer mode** on in Chromium: without it,
+Chrome turns the extension off when it restarts.
 
 **Remove:** `node dist-mcp/cli.mjs unpair all`, `node dist-mcp/cli.mjs stop`, then delete the extension, the server entry in
 your client and `~/.vixi/chrome-extension`.
@@ -226,7 +240,8 @@ Chrome DevTools Protocol, and looks at what came of it.
 | The popup cannot reach the server | Any call by an agent starts it. `node dist-mcp/cli.mjs status` shows whether it runs |
 | "Port … is held by another program" | Set `VIXI_CHROME_PORT` to a free port for the server, then pair again |
 | `user_stopped` or `user_took_over` | You pressed **Stop** or **Take over**. Press **Let Vixi continue** or **Hand back** in the tab's bar |
-| "needs Chrome's debugger on this tab" | Chrome's bar was closed. The message says in how many seconds the debugger can be used again |
+| "needs the browser's debugger on this tab" | The debugging bar was closed, or the browser does not support `chrome.debugger` (Firefox/Zen). On Chromium, the message says in how many seconds the debugger can be used again |
+| `outcome_unknown` | The debugger detached or the tab closed mid-action after input had started; Vixi refused to replay the action. Inspect the page before retrying |
 
 ## Development
 

@@ -5,6 +5,7 @@ import {
   type ToolOutcome,
   MAX_TIMEOUT_S,
   ToolCallError,
+  firefoxManifestPath,
   isRecord,
 } from "./bridge";
 import { BATCH_STEPS } from "../shared/batch";
@@ -476,7 +477,14 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             last = await invoke({ ...payload, tab: cid });
             if (outcomeErrorCode(last) === "no_tab") {
               forgetTab(st, cid);
-              continue;
+              // Only fall back to another owned tab when the tab was already gone pre-dispatch (`no tab <id>`),
+              // never when a tab closed mid-action (`tab <id> was closed`), which would replay the call in another tab.
+              const msg =
+                typeof (last.result as { error?: { message?: unknown } } | null)?.error?.message ===
+                "string"
+                  ? (last.result as { error: { message: string } }).error.message
+                  : "";
+              if (/^no tab \d+/i.test(msg)) continue;
             }
             break;
           }
@@ -576,8 +584,9 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             code,
             expiresAt: new Date(expiresAt).toISOString(),
             steps: [
-              `Open ${link} in Chrome. If the Vixi extension is installed it asks the user to confirm; done.`,
-              `Not installed: open chrome://extensions, turn on Developer mode, click "Load unpacked" and pick ${distPath}, then reload the link.`,
+              `Open ${link} in your browser. If the Vixi extension is installed it asks the user to confirm; done.`,
+              `Chrome / Chromium: open chrome://extensions, turn on Developer mode, click "Load unpacked" and pick ${distPath}, then reload the link.`,
+              `Firefox / Zen: open about:debugging#/runtime/this-firefox, click "Load Temporary Add-on…" and pick ${firefoxManifestPath(distPath)} (gone after restart until signed), then reload the link.`,
               `Manual fallback: in the Vixi extension popup enter server ${bridge.origin} and code ${code}.`,
             ],
           }),

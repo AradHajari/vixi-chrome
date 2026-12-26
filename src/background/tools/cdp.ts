@@ -1,7 +1,7 @@
 // chrome.debugger (CDP 1.3) sessions, attached to a tab when a call first needs them.
 //
 // The debugger can be unavailable: another extension has the tab, or the user dismissed Chrome's debugging bar. Vixi then
-// leaves it alone for DETACH_COOLDOWN_MS, and the tools that can do without it use chrome.scripting (common.ts, withCdp).
+// leaves it alone for DETACH_COOLDOWN_MS, and the tools that can do without it use chrome.scripting (common.ts, withCdpAction).
 //
 // A tab in use is PINNED: the debugger stays, so the console and network history and focus emulation last between calls. A
 // tab Vixi opened then LINGERS until Vixi has made no call in any tab for WORK_IDLE_MS. Chrome shows its "started debugging
@@ -28,6 +28,7 @@ const DIALOG_SAFE =
   /^(Page\.(handleJavaScriptDialog|enable|disable|getNavigationHistory|navigateToHistoryEntry|stopLoading|reload)|Runtime\.(enable|disable)|Network\.(enable|disable)|Log\.(enable|disable)|Target\.|Browser\.)/;
 
 interface Entry {
+  id: number;
   timer: ReturnType<typeof setTimeout> | null;
   attaching?: Promise<void>;
   log: TabLog;
@@ -35,8 +36,13 @@ interface Entry {
   held: Map<string, [method: string, params: Record<string, unknown>]>;
 }
 
+const DEBUGGER_DETACH_RE =
+  /Detached while handling command|Debugger is not attached|Target closed|Cannot access a chrome:/i;
+
 export class CdpManager {
   private sessions = new Map<number, Entry>();
+  private nextSessionId = 1;
+  private lockedSession = new Map<number, { id: number; count: number }>();
   private blocked = new Map<number, number>(); // tabId -> re-attach cooldown until (ms)
   private pinned = new Set<number>();
   /** Tabs it was let go of. What a call that was cut short still does must not bring it back; the next call (`pin`) may. */
@@ -48,6 +54,7 @@ export class CdpManager {
   private listeners = new Set<
     (tabId: number, method: string, params: Record<string, unknown>) => void
   >();
+  private detachListeners = new Set<(tabId: number, reason: string) => void>();
 
   constructor(
     private api: DebuggerApi | undefined,
@@ -66,6 +73,7 @@ export class CdpManager {
       if (reason === "canceled_by_user") {
         this.blocked.set(source.tabId, this.now() + DETACH_COOLDOWN_MS);
       }
+      this.notifyDetach(source.tabId, reason);
     });
     api?.onEvent?.addListener((source, method, params) => {
       if (source.tabId == null) return;
@@ -79,6 +87,35 @@ export class CdpManager {
   listen(fn: (tabId: number, method: string, params: Record<string, unknown>) => void): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
+  }
+
+  onDetach(fn: (tabId: number, reason: string) => void): () => void {
+    this.detachListeners.add(fn);
+    return () => this.detachListeners.delete(fn);
+  }
+
+  sessionOf(tabId: number): number | null {
+    return this.sessions.get(tabId)?.id ?? null;
+  }
+
+  private notifyDetach(tabId: number, reason: string): void {
+    for (const f of [...this.detachListeners]) f(tabId, reason);
+  }
+
+  /** Prevents mid-action silent re-attach if the debugger session drops between commands. */
+  lockSession(tabId: number, sessionId: number): () => void {
+    const cur = this.lockedSession.get(tabId);
+    if (cur && cur.id === sessionId) cur.count += 1;
+    else this.lockedSession.set(tabId, { id: sessionId, count: 1 });
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const entry = this.lockedSession.get(tabId);
+      if (!entry || entry.id !== sessionId) return;
+      entry.count -= 1;
+      if (entry.count <= 0) this.lockedSession.delete(tabId);
+    };
   }
 
   get supported(): boolean {
@@ -156,12 +193,21 @@ export class CdpManager {
   private async attach(tabId: number): Promise<void> {
     const api = this.api;
     if (!api) throw new CdpUnavailable("chrome.debugger is not available");
+    const locked = this.lockedSession.get(tabId);
     const existing = this.sessions.get(tabId);
+    if (locked != null && existing?.id !== locked.id) {
+      throw new CdpUnavailable("debugger session ended mid-action");
+    }
     if (existing) {
       if (existing.attaching) await existing.attaching;
       return;
     }
-    const entry: Entry = { timer: null, log: this.log(tabId), held: new Map() };
+    const entry: Entry = {
+      id: this.nextSessionId++,
+      timer: null,
+      log: this.log(tabId),
+      held: new Map(),
+    };
     this.sessions.set(tabId, entry);
     entry.attaching = (async () => {
       try {
@@ -227,17 +273,33 @@ export class CdpManager {
     const refuse = () => {
       if (!this.usable(tabId) || this.ended.has(tabId))
         throw new CdpUnavailable("debugger unavailable for this tab");
+      const locked = this.lockedSession.get(tabId);
+      if (locked != null && this.sessions.get(tabId)?.id !== locked.id)
+        throw new CdpUnavailable("debugger session ended mid-action");
     };
     refuse();
     this.lastUse = this.now();
     await this.attach(tabId);
     refuse(); // it may have been let go of meanwhile
+    const sentSession = this.sessions.get(tabId);
     this.touch(tabId);
     const log = this.log(tabId);
     if (log.dialog && !DIALOG_SAFE.test(method)) throw new CdpDialogOpen(log.dialog);
     this.keepHeld(tabId, method, params);
     try {
-      const cmd = this.api!.sendCommand({ tabId }, method, params) as Promise<T>;
+      const cmd = (this.api!.sendCommand({ tabId }, method, params) as Promise<T>).catch((e) => {
+        const msg = e instanceof Error ? e.message : String(e ?? "");
+        if (this.sessions.get(tabId) !== sentSession || DEBUGGER_DETACH_RE.test(msg)) {
+          if (this.sessions.get(tabId) === sentSession) {
+            if (sentSession?.timer) clearTimeout(sentSession.timer);
+            this.sessions.delete(tabId);
+            this.lingering.delete(tabId);
+            for (const f of [...this.detachListeners]) f(tabId, "command_detached");
+          }
+          throw new CdpUnavailable(msg || "debugger detached while handling command");
+        }
+        throw e;
+      });
       if (DIALOG_SAFE.test(method)) return await cmd;
       let stop: () => void = () => undefined;
       const dialog = new Promise<never>((_, reject) => {
@@ -278,6 +340,7 @@ export class CdpManager {
     if (s.timer) clearTimeout(s.timer);
     this.sessions.delete(tabId);
     this.lingering.delete(tabId);
+    this.notifyDetach(tabId, "detached");
     if (s.attaching) {
       await s.attaching.catch(() => undefined); // nothing to detach before that
       if (this.sessions.has(tabId)) return; // a new call wants it again
@@ -296,11 +359,13 @@ export class CdpManager {
     const s = this.sessions.get(tabId);
     if (s?.timer) clearTimeout(s.timer);
     this.sessions.delete(tabId);
+    this.lockedSession.delete(tabId);
     this.blocked.delete(tabId);
     this.pinned.delete(tabId);
     this.lingering.delete(tabId);
     this.ended.delete(tabId);
     this.logs.delete(tabId);
+    if (s) this.notifyDetach(tabId, "target_closed");
   }
 
   async detachAll(): Promise<void> {

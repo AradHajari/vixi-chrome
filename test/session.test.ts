@@ -106,10 +106,20 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
   it("groups owned tabs into one Vixi group per window even under parallel calls, and never yanks user tabs", async () => {
     vi.useFakeTimers();
     const groups: Array<{ id: number; windowId: number }> = [];
+    const groupOf = new Map<number, number>();
     const groupedCalls: Array<{ tabIds: number[]; groupId?: number; windowId?: number }> = [];
     vi.stubGlobal("chrome", {
       tabs: {
-        get: async (id: number) => ({ id, windowId: 4, index: 0, groupId: -1 }),
+        get: async (id: number) => ({
+          id,
+          windowId: 4,
+          index: 0,
+          groupId: groupOf.get(id) ?? -1,
+        }),
+        query: async ({ groupId }: { groupId?: number } = {}) =>
+          [...groupOf]
+            .filter(([, g]) => groupId == null || g === groupId)
+            .map(([id, g]) => ({ id, windowId: 4, groupId: g })),
         sendMessage: async () => undefined,
         group: async (opts: {
           tabIds: number[];
@@ -121,9 +131,13 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
             groupId: opts.groupId,
             windowId: opts.createProperties?.windowId,
           });
-          if (opts.groupId != null) return opts.groupId;
+          if (opts.groupId != null) {
+            for (const tid of opts.tabIds) groupOf.set(tid, opts.groupId);
+            return opts.groupId;
+          }
           const id = 100 + groups.length;
           groups.push({ id, windowId: opts.createProperties!.windowId });
+          for (const tid of opts.tabIds) groupOf.set(tid, id);
           return id;
         },
       },
@@ -159,6 +173,10 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
     vi.stubGlobal("chrome", {
       tabs: {
         get: async (id: number) => ({ id, windowId: 1, groupId: groupOf.get(id) ?? -1 }),
+        query: async ({ groupId }: { groupId?: number } = {}) =>
+          [...groupOf]
+            .filter(([, g]) => groupId == null || g === groupId)
+            .map(([id, g]) => ({ id, windowId: 1, groupId: g })),
         sendMessage: async () => undefined,
         group: async ({ tabIds, groupId = 100 }: { tabIds: number[]; groupId?: number }) => {
           for (const id of tabIds) groupOf.set(id, groupId);

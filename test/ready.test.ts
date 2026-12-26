@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToolError } from "../src/background/dispatcher";
 import { CdpUnavailable } from "../src/background/tools/cdp";
-import { type Scope, withCdp } from "../src/background/tools/common";
+import { type Scope, withCdpAction } from "../src/background/tools/common";
 import { TabLog } from "../src/background/tools/logs";
 import * as page from "../src/background/tools/page";
 import { settled } from "../src/background/tools/settle";
@@ -45,14 +45,20 @@ afterEach(() => {
 it("what cannot go through the debugger goes without it, but not once the call was stopped", async () => {
   const stop = new AbortController();
   const s = { ...setup().s, signal: stop.signal };
-  Object.assign(s.d.cdp, { usable: () => true });
+  Object.assign(s.d.cdp, {
+    usable: () => true,
+    ensure: async () => true,
+    sessionOf: () => 1,
+    lockSession: () => () => undefined,
+  });
   const byDebugger = async () => {
     throw new CdpUnavailable("gone");
   };
   const without = vi.fn(async () => "done");
-  expect(await withCdp(s, byDebugger, without)).toBe("done");
-  const stopped = withCdp(
+  expect(await withCdpAction(s, "test", byDebugger, without)).toBe("done");
+  const stopped = withCdpAction(
     s,
+    "test",
     async () => {
       stop.abort(new ToolError("user_stopped", "stopped"));
       return byDebugger();

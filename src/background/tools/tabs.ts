@@ -28,6 +28,19 @@ export function parseTabId(v: unknown): number | null {
   return null;
 }
 
+/** Lists all visible tabs plus any Vixi-owned tabs hidden from `tabs.query({})` (e.g. in another Zen Space). */
+export async function allKnownTabs(owned: ReadonlySet<number>): Promise<chrome.tabs.Tab[]> {
+  const queried = await chrome.tabs.query({}).catch(() => [] as chrome.tabs.Tab[]);
+  const byId = new Map<number, chrome.tabs.Tab>();
+  for (const t of queried) if (t.id != null && t.id >= 0) byId.set(t.id, t);
+  const missing = [...owned].filter((id) => id >= 0 && !byId.has(id));
+  if (missing.length) {
+    const found = await Promise.all(missing.map((id) => chrome.tabs.get(id).catch(() => null)));
+    for (const t of found) if (t?.id != null && t.id >= 0) byId.set(t.id, t);
+  }
+  return [...byId.values()];
+}
+
 /** The `groups` field of a browser.tabs result: [{name, color, tabs: [tab ids]}]. */
 export function groupList(
   tabs: { id?: number; groupId?: number }[],

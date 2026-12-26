@@ -442,4 +442,55 @@ describe("an indicator the extension can no longer clear", () => {
       runtime().id = "vixi";
     }
   });
+
+  it("waits for documentElement instead of appending to document when injected before <html> exists", async () => {
+    send({ op: "remove" });
+    expect(onPage()).toBe(false);
+
+    const html = document.documentElement;
+    const docAppend = vi.spyOn(document, "append");
+    let observerCb: (() => void) | undefined;
+    const disconnect = vi.fn();
+    const OrigMO = globalThis.MutationObserver;
+    vi.stubGlobal(
+      "MutationObserver",
+      class {
+        constructor(cb: () => void) {
+          observerCb = cb;
+        }
+        observe() {}
+        disconnect = disconnect;
+      },
+    );
+    Object.defineProperty(document, "documentElement", {
+      value: null,
+      configurable: true,
+    });
+    try {
+      send({ op: "set", state: "active" });
+      expect(docAppend).not.toHaveBeenCalled();
+      expect(observerCb).toBeDefined();
+
+      // Unmounting before <html> appears cancels attachment.
+      send({ op: "remove" });
+      expect(disconnect).toHaveBeenCalled();
+
+      // Remounting while null, then restoring <html>, attaches to documentElement.
+      send({ op: "set", state: "active" });
+      Object.defineProperty(document, "documentElement", {
+        value: html,
+        configurable: true,
+      });
+      observerCb!();
+      expect(onPage()).toBe(true);
+      expect(docAppend).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(document, "documentElement", {
+        value: html,
+        configurable: true,
+      });
+      vi.stubGlobal("MutationObserver", OrigMO);
+      docAppend.mockRestore();
+    }
+  });
 });

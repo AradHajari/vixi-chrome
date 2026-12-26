@@ -2,7 +2,12 @@
 // can wake the worker for them; state is restored lazily from chrome.storage on every restart.
 import { redactUrl } from "../shared/redact";
 import type { Request, Status } from "../shared/types";
-import { detectBrowser } from "./config";
+import {
+  type RuntimeBrowserInfo,
+  defaultDeviceName,
+  detectBrowser,
+  readRuntimeBrowserInfo,
+} from "./config";
 import { type Badge, BrowserNode } from "./node";
 import { createOfferSurface } from "./offer-surface";
 import { chromeKV } from "./store";
@@ -10,7 +15,7 @@ import { createChromeTools } from "./tools";
 import { CdpManager } from "./tools/cdp";
 import { handoffs, heldButtons } from "./tools/extra";
 import { setOwnOrigins } from "./tools/policy";
-import { afterDrag } from "./tools/tabs";
+import { afterDrag, allKnownTabs } from "./tools/tabs";
 import { Workspace } from "./workspace";
 
 const WATCHDOG = "vixi-watchdog";
@@ -20,7 +25,13 @@ const sessionKV = chromeKV(chrome.storage.session);
 const cdp = new CdpManager(typeof chrome.debugger !== "undefined" ? chrome.debugger : undefined);
 const workspace = new Workspace(sessionKV, cdp);
 const ua = navigator.userAgent;
-const browserName = detectBrowser(ua, navigator as { brave?: unknown });
+const nav = navigator as { brave?: unknown };
+let browserInfo: RuntimeBrowserInfo | undefined;
+let browserName = detectBrowser(ua, nav);
+const browserInfoReady = readRuntimeBrowserInfo().then((info) => {
+  browserInfo = info;
+  browserName = detectBrowser(ua, nav, info);
+});
 
 const BADGE: Record<Badge, { color: string; text: string }> = {
   online: { color: "#22c55e", text: " " },
@@ -82,13 +93,18 @@ let hadOffer = true;
 const tools = createChromeTools({
   cdp,
   workspace,
-  browserName,
+  get browserName() {
+    return browserName;
+  },
   allowEvaluate: async () => (await node.settings()).allowEvaluate,
 });
 
-// Unlock the overlay pill once any blocking JS dialog closes.
+// Unlock the overlay pill once any blocking JS dialog closes, and drop stale held mouse buttons on detach.
 cdp.listen((tabId, method) => {
   if (method === "Page.javascriptDialogClosed") void workspace.lock(tabId, false);
+});
+cdp.onDetach((tabId) => {
+  heldButtons.delete(tabId);
 });
 
 node = new BrowserNode({
@@ -110,17 +126,16 @@ node = new BrowserNode({
   onRegistered: () => void sendTabs(true),
   version: chrome.runtime.getManifest().version,
   userAgent: ua,
-  browser: browserName,
+  browser: () => browserName,
+  defaultLabel: () => defaultDeviceName(ua, nav, browserInfo),
 });
 
 // `tabs.update` notifications: debounced snapshot of open tabs for the daemon.
 let sentTabs = "";
 async function sendTabs(force = false): Promise<void> {
   if (!node.conn?.isOpen) return;
-  const [tabs, mine] = await Promise.all([
-    chrome.tabs.query({}).catch(() => [] as chrome.tabs.Tab[]),
-    workspace.ownedIds(),
-  ]);
+  const mine = await workspace.ownedIds();
+  const tabs = await allKnownTabs(mine);
   const params = {
     tabs: tabs
       .filter((t) => t.id != null)
@@ -143,8 +158,8 @@ const tabsChanged = () => {
   tabsTimer = setTimeout(() => void sendTabs(), 300);
 };
 
-// No tool runs before the paired server's own origin is loaded into policy.
-const ready = ownOriginsReady.then(() => node.init());
+// No tool runs before the paired server's own origin and browser identity are loaded.
+const ready = Promise.all([ownOriginsReady, browserInfoReady]).then(() => node.init());
 
 // The shortest Chrome allows (before Chrome 120 it makes a minute of it).
 const startWatchdog = () => chrome.alarms.create(WATCHDOG, { periodInMinutes: 0.5 });

@@ -55,7 +55,8 @@ export interface NodeDeps {
   onRegistered?: () => void;
   version: string;
   userAgent: string;
-  browser: string;
+  browser: string | (() => string);
+  defaultLabel?: () => string;
   now?: () => number;
   heartbeatMs?: number;
   random?: () => number;
@@ -121,13 +122,20 @@ export class BrowserNode {
     });
   }
 
+  private browserKind(): string {
+    return typeof this.d.browser === "function" ? this.d.browser() : this.d.browser;
+  }
+
   // ------------------------------------------------------------------ settings / status
   async settings(): Promise<Settings> {
     const s = {
       ...DEFAULT_SETTINGS,
       ...((await this.d.local.get<Partial<Settings>>(SETTINGS_KEY)) ?? {}),
     };
-    if (!s.deviceName.trim()) s.deviceName = defaultDeviceName(this.d.userAgent);
+    if (!s.deviceName.trim())
+      s.deviceName = this.d.defaultLabel
+        ? this.d.defaultLabel()
+        : defaultDeviceName(this.d.userAgent);
     this.settingsCache = s;
     return s;
   }
@@ -137,7 +145,7 @@ export class BrowserNode {
     return {
       deviceId: this.paired?.deviceId ?? null,
       label: this.settingsCache.deviceName,
-      browser: this.d.browser,
+      browser: this.browserKind(),
       extensionVersion: this.d.version,
       tools: Object.keys(this.d.tools).sort(),
     };
@@ -223,7 +231,7 @@ export class BrowserNode {
         body: JSON.stringify({
           code,
           label: s.deviceName,
-          browser: this.d.browser,
+          browser: this.browserKind(),
           extensionVersion: this.d.version,
         }),
       });

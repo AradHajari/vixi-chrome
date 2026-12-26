@@ -28,7 +28,7 @@ import {
   str,
   tabInfo,
   tabTool,
-  withCdp,
+  withCdpAction,
 } from "./common";
 import { agentCall, agentCallAll, frameOf } from "./page";
 import { ready, refOf } from "./target";
@@ -40,7 +40,15 @@ import { normalizeUrl } from "./url";
 import { PAGE_GUARD_ERROR, assertAllowedUrl, blockedError, pageGuardPrefix } from "./policy";
 import { screenshotTools } from "./screenshot";
 import { isUsable, settled } from "./settle";
-import { groupList, isRestrictedUrl, navigateAndWait, showsErrorPage, sleep, tabUrl } from "./tabs";
+import {
+  allKnownTabs,
+  groupList,
+  isRestrictedUrl,
+  navigateAndWait,
+  showsErrorPage,
+  sleep,
+  tabUrl,
+} from "./tabs";
 
 export { MAX_EVAL_BYTES, MAX_SCREENSHOT_B64 } from "./common";
 export type { ToolDeps } from "./common";
@@ -81,10 +89,10 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
   const tools: Record<string, ToolFn> = {
     "browser.tabs": async () => {
       await workspace.load();
-      const [tabs, focused, mine, groups] = await Promise.all([
-        chrome.tabs.query({}),
+      const mine = await workspace.ownedIds();
+      const [tabs, focused, groups] = await Promise.all([
+        allKnownTabs(mine),
         chrome.windows.getLastFocused().catch(() => null),
-        workspace.ownedIds(),
         chrome.tabGroups ? chrome.tabGroups.query({}).catch(() => []) : Promise.resolve([]),
       ]);
       const gt = new Map(groups.map((g) => [g.id, g.title ?? ""]));
@@ -179,9 +187,10 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           const step = action === "back" ? -1 : 1;
           // chrome.tabs.goBack skips entries Chrome marks "skippable" (pages that navigated without a user
           // gesture, e.g. every extension-driven navigation); the debugger's history walks the real list.
-          await withCdp(
+          await withCdpAction(
             s,
-            async () => {
+            `navigate ${action}`,
+            async (commit) => {
               const h = await cdp.send<{ currentIndex: number; entries: Array<{ id: number }> }>(
                 id,
                 "Page.getNavigationHistory",
@@ -192,6 +201,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
                   "invalid",
                   `${action}: there is no ${action === "back" ? "previous" : "next"} page in this tab's history`,
                 );
+              commit();
               await cdp.send(id, "Page.navigateToHistoryEntry", { entryId: entry.id });
             },
             async () => {
@@ -361,11 +371,13 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           Record<"at_top" | "at_bottom" | "at_left" | "at_right", boolean> & { moved?: boolean };
         const position = () =>
           agentCall<Pos>(id, "scroll", { x: under.x, y: under.y, dy: 0 }, under.frameId);
-        const before = await withCdp(
+        const before = await withCdpAction(
           s,
-          async () => {
+          "scroll",
+          async (commit) => {
             const p = await position().catch(() => null);
             s.signal.throwIfAborted();
+            commit();
             await cdpWheel(cdp, id, at.x, at.y, wheel.dx, wheel.dy);
             await sleep(WHEEL_READ_MS, s.signal);
             return { p };
@@ -417,9 +429,10 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       // Meanwhile the cursor shows what the script clicks, and that does not count as the user's doing.
       await agentCall(id, "scripted", { ms: 300_000 }).catch(() => undefined);
       const value = await allowDialog(
-        withCdp(
+        withCdpAction(
           s,
-          async () => {
+          "evaluate",
+          async (commit) => {
             interface Evaluated {
               result: {
                 type: string;
@@ -432,6 +445,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
             }
             const run = async (plan: { expression: string; repl: boolean }) => {
               s.signal.throwIfAborted();
+              commit();
               const r = await cdp.send<Evaluated>(id, "Runtime.evaluate", {
                 // The guard runs in the same document as the script, so a navigation between the tab check and this call cannot get around it.
                 expression: pageGuardPrefix() + plan.expression,

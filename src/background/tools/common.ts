@@ -31,29 +31,65 @@ export const tabInfo = (t: chrome.tabs.Tab | null, fallbackId: number) => ({
   window: t ? String(t.windowId) : undefined,
 });
 
+export function mapCdpError(e: unknown, tabId: number): never {
+  if (e instanceof CdpDialogOpen) throw e;
+  const msg = (e as Error)?.message ?? "";
+  if (PAGE_LOAD_FAILED_RE.test(msg)) throw pageLoadFailed();
+  if (/Cannot access|Cannot attach|chrome-extension:\/\//i.test(msg))
+    throw new ToolError("restricted_url", msg);
+  if (/No tab with given id/i.test(msg))
+    throw new ToolError("no_tab", `tab ${tabId} was closed during call`);
+  throw e;
+}
+
 /**
- * Does it through the debugger, or without it when that cannot be used. Not when the call was stopped: that takes the debugger
- * away too.
+ * Chooses CDP or the scripted fallback before the first side effect, and locks the action to a single debugger session.
+ * Once `commit()` has been called, a debugger disconnect or mid-action tab close reports `outcome_unknown` and stops
+ * instead of replaying the mutation via script or another tab.
  */
-export async function withCdp<T>(
-  { d, t, signal }: Pick<Scope, "d" | "t" | "signal">,
-  viaCdp: () => Promise<T>,
+export async function withCdpAction<T>(
+  s: Pick<Scope, "d" | "t" | "signal"> & { committed?: { value: boolean } },
+  action: string,
+  viaCdp: (commit: () => void) => Promise<T>,
   fallback: () => Promise<T>,
 ): Promise<T> {
+  const { d, t, signal } = s;
   signal.throwIfAborted();
-  if (!d.cdp.usable(t.id)) return fallback();
+  if (!d.cdp.usable(t.id) || !(await d.cdp.ensure(t.id))) {
+    signal.throwIfAborted();
+    return fallback();
+  }
+  signal.throwIfAborted();
+  const sid = d.cdp.sessionOf(t.id);
+  if (sid == null) return fallback();
+  const unlock = d.cdp.lockSession(t.id, sid);
+  let committed = false;
+  const commit = () => {
+    committed = true;
+    if (s.committed) s.committed.value = true;
+  };
   try {
-    return await viaCdp();
+    return await viaCdp(commit);
   } catch (e) {
+    const reason = signal.aborted ? signal.reason : undefined;
+    if (reason instanceof ToolError && reason.code !== "no_tab") throw reason;
+    if (committed) {
+      if (
+        e instanceof CdpUnavailable ||
+        (reason instanceof ToolError && reason.code === "no_tab") ||
+        /No tab with given id/i.test((e as Error)?.message ?? "")
+      ) {
+        throw new ToolError(
+          "outcome_unknown",
+          `the debugger or tab closed during ${action}; inspect the page before retrying`,
+        );
+      }
+    }
     signal.throwIfAborted();
     if (e instanceof CdpUnavailable) return fallback();
-    if (e instanceof CdpDialogOpen) throw e;
-    const msg = (e as Error)?.message ?? "";
-    if (PAGE_LOAD_FAILED_RE.test(msg)) throw pageLoadFailed();
-    if (/Cannot access|Cannot attach|chrome-extension:\/\//i.test(msg))
-      throw new ToolError("restricted_url", msg);
-    if (/No tab with given id/i.test(msg)) throw new ToolError("no_tab", msg);
-    throw e;
+    mapCdpError(e, t.id);
+  } finally {
+    unlock();
   }
 }
 
@@ -132,9 +168,14 @@ export async function trusted<T>(
 /** Fails a tool that only the debugger can do, saying when it can be used again. */
 export function needsDebugger(cdp: CdpManager, tabId: number, tool: string): never {
   const s = Math.ceil(cdp.blockedFor(tabId) / 1000);
+  const reason = s
+    ? `it was just detached (Chrome's debugging bar was dismissed, or another debugger has the tab). It can be used again in ${s} s`
+    : typeof chrome !== "undefined" && typeof chrome.debugger === "undefined"
+      ? "this browser does not expose the debugger API"
+      : "it is not available";
   throw new ToolError(
     "not_allowed",
-    `${tool} needs Chrome's debugger on this tab, and ${s ? `it was just detached (Chrome's debugging bar was dismissed, or another debugger has the tab). It can be used again in ${s} s` : "it is not available"}`,
+    `${tool} needs the browser's debugger on this tab, and ${reason}`,
   );
 }
 
@@ -149,13 +190,27 @@ export async function withKeysHeld<T>(
   act: () => Promise<T>,
 ): Promise<T> {
   const keys = heldKeys(modifiers);
+  let mainErr: unknown;
+  let failed = false;
+  let result!: T;
   try {
     for (const k of keys) await cdp.send(tabId, "Input.dispatchKeyEvent", k.down);
-    return await act();
-  } finally {
-    for (const k of keys.reverse())
-      await cdp.send(tabId, "Input.dispatchKeyEvent", k.up).catch(() => undefined);
+    result = await act();
+  } catch (e) {
+    failed = true;
+    mainErr = e;
   }
+  let releaseErr: unknown;
+  for (const k of keys.reverse()) {
+    try {
+      await cdp.send(tabId, "Input.dispatchKeyEvent", k.up);
+    } catch (e) {
+      if (!failed && releaseErr === undefined) releaseErr = e;
+    }
+  }
+  if (failed) throw mainErr;
+  if (releaseErr !== undefined) throw releaseErr;
+  return result;
 }
 
 export async function cdpMove(
@@ -313,6 +368,8 @@ export interface Scope {
   d: ToolDeps;
   /** The newest request the page had made when the call began: what comes after is the action's doing. */
   since: number;
+  /** Shared across shallow scope copies (`browser.fill`) so an outer `no_tab` abort after commit still surfaces as `outcome_unknown`. */
+  committed?: { value: boolean };
 }
 
 export interface TabToolOpts {
@@ -370,6 +427,7 @@ export function tabTool(
       abortOnClose: !o.closeOwn && name !== "browser.handoff",
     });
     let endStatus: (() => void) | undefined;
+    let scope: Scope | undefined;
     const since = d.cdp.hasLog(t.id) ? d.cdp.log(t.id).lastSeq : 0;
     try {
       if (o.noAttach) await d.workspace.assertAllowed(t.id);
@@ -377,7 +435,8 @@ export function tabTool(
       if (link.signal.aborted) throw link.signal.reason; // Stop, while the tab was being taken
 
       if (!o.quiet && !o.noAttach) endStatus = showStatus(d, t.id, name);
-      const s: Scope = { t, signal: link.signal, ctx, d, since };
+      const s: Scope = { t, signal: link.signal, ctx, d, since, committed: { value: false } };
+      scope = s;
       const run = async () => {
         const { since: asked, actedAt = 0 } = ctx.batch ?? {};
         if (asked != null && READS.has(name))
@@ -395,6 +454,12 @@ export function tabTool(
       return await decorate(d, t.id, res, ACTS.has(name), effects);
     } catch (e) {
       if (e instanceof CdpDialogOpen) throw dialogError(e.dialog);
+      if (scope?.committed?.value && e instanceof ToolError && e.code === "no_tab") {
+        throw new ToolError(
+          "outcome_unknown",
+          `the tab closed during ${name}; inspect the page before retrying`,
+        );
+      }
       if (e instanceof ToolError && !o.noActivity && !link.signal.aborted) {
         const user = await activityOf(d, t.id);
         if (user?.changed)

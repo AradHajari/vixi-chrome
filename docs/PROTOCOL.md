@@ -20,8 +20,8 @@ and the Chrome extension.
 All routes enforce:
 - `Host` must be `127.0.0.1:<port>`, `localhost:<port>`, or `[::1]:<port>` (otherwise `421`, preventing DNS rebinding).
 - No CORS headers are emitted.
-- `POST` requests require `Origin` absent or `chrome-extension://…` (otherwise `403`) and `Content-Type: application/json`
-  (otherwise `415`).
+- `POST` requests require `Origin` absent or a browser extension origin (`chrome-extension://…`, `moz-extension://…`, or
+  `safari-web-extension://…`) (otherwise `403`) and `Content-Type: application/json` (otherwise `415`).
 
 | Route | Caller | Contract |
 | --- | --- | --- |
@@ -34,7 +34,8 @@ All routes enforce:
 
 ## WebSocket (`/ws/browser-extension`)
 
-Upgrades enforce the same `Host` allowlist and `Origin` restriction (non-browser or `chrome-extension://…`).
+Upgrades enforce the same `Host` allowlist and `Origin` restriction (non-browser or a bare `chrome-extension://`,
+`moz-extension://`, or `safari-web-extension://` origin).
 
 ### Challenge-Response Handshake (`vixi-browser-2`)
 
@@ -93,7 +94,8 @@ When `ok: false`, `result` is `{ error: { code, message } }`:
 | `tabs_locked` | The user has been dragging a tab for 10 s, and Chrome changes no tabs until they let go. Nothing was done |
 | `restricted_url` | Browser-protected scheme or Web Store page (`chrome://`, `file://`, etc.) |
 | `blocked_url` | Extension policy refusal (paired daemon origin or cloud metadata / link-local address) |
-| `not_allowed` | Turned off in the options (page scripts), or it needs the debugger while that is detached; the message says for how long |
+| `not_allowed` | Turned off in the options (page scripts), or it needs the debugger while that is detached or unavailable on this browser (Firefox/Zen); the message says why |
+| `outcome_unknown` | The debugger disconnected or the tab closed after an action began sending input. Never replayed automatically; ends a batch (`continueOnError` or not) — inspect the page before retrying |
 | `paused` | User paused Vixi in the extension toolbar popup |
 | `user_stopped` | The user pressed **Stop** on the tab. Ends a batch, `continueOnError` or not |
 | `user_took_over` | The user pressed **Take over** on the tab. Ends a batch too |

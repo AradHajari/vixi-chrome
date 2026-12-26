@@ -1,4 +1,5 @@
 dist/
+dist-firefox/
 dist-mcp/
 dist-zip/
 bench/results/

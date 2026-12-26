@@ -328,10 +328,15 @@ function build(): Api {
   let state: OverlayState = "active";
   let compactTimer: ReturnType<typeof setTimeout> | null = null;
   let mounted = false;
+  let rootObserver: MutationObserver | null = null;
 
   // An updated or reloaded extension can no longer reach this page: the indicator takes itself down.
   let orphanCheck: ReturnType<typeof setInterval> | null = null;
   const unmount = () => {
+    if (rootObserver) {
+      rootObserver.disconnect();
+      rootObserver = null;
+    }
     if (orphanCheck) clearInterval(orphanCheck);
     orphanCheck = null;
     if (compactTimer) clearTimeout(compactTimer);
@@ -348,8 +353,23 @@ function build(): Api {
       if (!chrome.runtime?.id) unmount();
     }, ORPHAN_CHECK_MS);
     if (mounted && host.isConnected) return;
-    (document.documentElement || document).append(host);
     mounted = true;
+    const attach = () => {
+      if (!mounted || !document.documentElement) return false;
+      if (!host.isConnected) document.documentElement.append(host);
+      return true;
+    };
+    if (attach()) return;
+    // With injectImmediately in Gecko/Zen, this script can run before the HTML parser creates <html>;
+    // appending to `document` would replace the document root and blank the page.
+    rootObserver?.disconnect();
+    rootObserver = new MutationObserver(() => {
+      if (attach()) {
+        rootObserver?.disconnect();
+        rootObserver = null;
+      }
+    });
+    rootObserver.observe(document, { childList: true });
   };
 
   const render = (m: OverlayMsg) => {

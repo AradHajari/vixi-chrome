@@ -407,6 +407,17 @@ export class Connection {
     }
     this.ping();
     this.lastPingAt = Date.now();
+    // Gecko suspends MV3 event pages after ~30 s even with an open WebSocket; a cheap extension API call resets its idle timer.
+    const isGecko =
+      typeof (globalThis as { browser?: { runtime?: { getBrowserInfo?: unknown } } }).browser
+        ?.runtime?.getBrowserInfo === "function";
+    if (
+      isGecko &&
+      typeof chrome !== "undefined" &&
+      typeof chrome.runtime?.getPlatformInfo === "function"
+    ) {
+      void Promise.resolve(chrome.runtime.getPlatformInfo()).catch(() => undefined);
+    }
   }
 }
 

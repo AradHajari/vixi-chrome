@@ -13,7 +13,7 @@ import {
   str,
   tabTool,
   trusted,
-  withCdp,
+  withCdpAction,
   withKeysHeld,
 } from "./common";
 import { aim, follower } from "./cursor";
@@ -264,6 +264,7 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
         const id = s.t.id;
         // After a service-worker restart the debugger is detached and the open dialog was never logged.
         const action = str(args.action) || "status";
+        if (!cdp.usable(id)) needsDebugger(cdp, id, "browser.dialog");
         const attached = action === "status" ? cdp.isAttached(id) : await cdp.ensure(id);
         const log = cdp.log(id);
         if (action === "status")
@@ -283,10 +284,18 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
         if (!log.dialog && !attached) return none;
         const dlg = log.dialog;
         try {
-          await cdp.send(id, "Page.handleJavaScriptDialog", {
-            accept: action === "accept",
-            ...(args.text != null ? { promptText: str(args.text) } : {}),
-          });
+          await withCdpAction(
+            s,
+            `dialog ${action}`,
+            (commit) => {
+              commit();
+              return cdp.send(id, "Page.handleJavaScriptDialog", {
+                accept: action === "accept",
+                ...(args.text != null ? { promptText: str(args.text) } : {}),
+              });
+            },
+            async () => needsDebugger(cdp, id, "browser.dialog"),
+          );
         } catch (e) {
           if (/no dialog is showing/i.test((e as Error).message)) return none;
           throw e;
@@ -329,6 +338,8 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
           follow(a, true);
           await button("mousePressed", a, 1);
           let at = a;
+          let mainErr: unknown;
+          let failed = false;
           try {
             // Apps read pointer moves once a frame and start a drag only past a threshold held over time (charts,
             // canvases): a frame between moves, and a pause on the press and before the release.
@@ -350,10 +361,18 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
                 data: dragData,
                 modifiers,
               });
-          } finally {
-            // Also when the call is cut short: a button left down would turn the user's next move into a drag.
-            await button("mouseReleased", at, 0).catch(() => undefined);
+          } catch (e) {
+            failed = true;
+            mainErr = e;
           }
+          // Also when the call is cut short: a button left down would turn the user's next move into a drag.
+          // If the drag itself succeeded, propagate a failed release so it surfaces as `outcome_unknown`.
+          try {
+            await button("mouseReleased", at, 0);
+          } catch (e) {
+            if (!failed) throw e;
+          }
+          if (failed) throw mainErr;
         } finally {
           off();
           await cdp.send(id, "Input.setInterceptDrags", { enabled: false }).catch(() => undefined);
@@ -381,12 +400,14 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
         from = await ready(s, args.from, { middle: true, still: true, waitMs: 0 });
       let start: Spot | null = null;
       const res = await trusted<Record<string, unknown>>(s, 5000, () =>
-        withCdp(
+        withCdpAction(
           s,
-          async () => {
+          "drag",
+          async (commit) => {
             start = await spotAt(id, from).catch(() => null);
             s.signal.throwIfAborted();
             const select = start?.pane === true;
+            commit();
             if (select) {
               await cdpMove(cdp, id, from.x, from.y);
               await cdpClick(cdp, id, from.x, from.y, "left", false);

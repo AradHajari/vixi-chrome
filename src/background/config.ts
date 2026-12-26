@@ -42,15 +42,38 @@ export function wsUrl(server: string): string {
   return u.toString();
 }
 
-export type BrowserKind = "chrome" | "edge" | "brave" | "vivaldi" | "opera" | "chromium";
+export type BrowserKind =
+  "chrome" | "edge" | "brave" | "vivaldi" | "opera" | "chromium" | "zen" | "firefox" | "safari";
 
-/** Best effort from the service worker (no DOM): user agent plus Brave's `navigator.brave`. Arc reports itself as Chrome. */
-export function detectBrowser(userAgent: string, nav: { brave?: unknown } = {}): BrowserKind {
+export interface RuntimeBrowserInfo {
+  name?: string;
+  zen?: unknown;
+}
+
+/** Reads Gecko's `browser.runtime.getBrowserInfo()` when present (needed to tell Zen apart from Firefox). */
+export async function readRuntimeBrowserInfo(): Promise<RuntimeBrowserInfo | undefined> {
+  const fn = (
+    globalThis as { browser?: { runtime?: { getBrowserInfo?: () => Promise<RuntimeBrowserInfo> } } }
+  ).browser?.runtime?.getBrowserInfo;
+  if (typeof fn !== "function") return undefined;
+  return fn().catch(() => undefined);
+}
+
+/** Best effort from the service worker (no DOM): runtime browser info, user agent, and Brave's `navigator.brave`. Arc reports itself as Chrome. */
+export function detectBrowser(
+  userAgent: string,
+  nav: { brave?: unknown } = {},
+  info?: RuntimeBrowserInfo,
+): BrowserKind {
+  if (info && ("zen" in info || (info.name && /zen/i.test(info.name)))) return "zen";
   if (/Edg\//.test(userAgent)) return "edge";
   if (nav.brave || /Brave/.test(userAgent)) return "brave";
   if (/OPR\//.test(userAgent)) return "opera";
   if (/Vivaldi/.test(userAgent)) return "vivaldi";
+  if (/Zen\//.test(userAgent)) return "zen";
+  if (/Firefox\//.test(userAgent)) return "firefox";
   if (/Chromium\//.test(userAgent)) return "chromium";
+  if (/Safari\//.test(userAgent) && !/Chrome\//.test(userAgent)) return "safari";
   return "chrome";
 }
 
@@ -61,10 +84,17 @@ const BROWSER_LABEL: Record<BrowserKind, string> = {
   vivaldi: "Vivaldi",
   opera: "Opera",
   chromium: "Chromium",
+  zen: "Zen",
+  firefox: "Firefox",
+  safari: "Safari",
 };
 
-export function defaultDeviceName(userAgent: string, nav: { brave?: unknown } = {}): string {
-  const browser = BROWSER_LABEL[detectBrowser(userAgent, nav)];
+export function defaultDeviceName(
+  userAgent: string,
+  nav: { brave?: unknown } = {},
+  info?: RuntimeBrowserInfo,
+): string {
+  const browser = BROWSER_LABEL[detectBrowser(userAgent, nav, info)];
   const os = /Mac OS X|Macintosh/.test(userAgent)
     ? "macOS"
     : /Windows/.test(userAgent)
