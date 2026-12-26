@@ -8,7 +8,7 @@ profile, no remote-debugging port. Part of [Vixi](https://tavix.dev), but it wor
 
 [![Gemini Helium looks up five cities on Wikipedia and builds a Google Sheet with formulas and a chart](docs/media/sheets-demo.gif)](https://tavix.dev/chrome)
 
-_Replay at **4× speed**. Watch the full video in real time (1×) at [tavix.dev/chrome](https://tavix.dev/chrome)._
+_**1× real time** (1 min 37 s). Watch all full-resolution videos at [tavix.dev/chrome](https://tavix.dev/chrome)._
 
 - **Works in the background.** Clicks, typing, drags and screenshots all work in hidden tabs, so you keep yours.
 - **Leaves your tabs alone.** Agents open their tabs in a red **Vixi** group. They touch one of yours only if they name it.
@@ -110,12 +110,12 @@ single small job the three are close ($0.055 to $0.059). We wrote the tasks, so 
 
 ## See it work
 
-Three recordings of agents working on their own. The GIFs here are sped up; the full videos are at
-**[tavix.dev/chrome](https://tavix.dev/chrome)**.
+Three recordings of agents working on their own. The spreadsheet GIF above runs in real time; the other two GIFs are
+sped up. Full-resolution videos are at **[tavix.dev/chrome](https://tavix.dev/chrome)**.
 
 | Demo                            | Model                         | GIF speed        | Full video speed | Tokens | API cost |
 | ------------------------------- | ----------------------------- | ---------------- | ---------------- | -----: | -------: |
-| Five cities, one spreadsheet    | Gemini Helium                 | 4×               | 1× real time     |  1.58M |    $0.41 |
+| Five cities, one spreadsheet    | Gemini Helium                 | 1× real time     | 1× real time     |  1.58M |    $0.41 |
 | The Starry Night, by mouse      | Gemini Helium                 | 20×              | 1× real time     |  2.86M |    $1.07 |
 | A CPU, rebuilt from its silicon | Five Claude Sonnet 5.6 agents | Time-lapse (2 h) | Time-lapse (2 h) | 204.6M |   $50.65 |
 
