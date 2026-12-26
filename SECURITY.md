@@ -1,81 +1,91 @@
 # Security
 
-Vixi for Chrome hands an AI agent your real, signed-in browser. This page says what it protects, against whom, and
-what it cannot protect.
+Vixi gives an agent access to a signed-in Chromium, Firefox or Zen profile. Only pair a browser with a server
+you trust. Anyone who can use that server can ask it to act in any paired browser.
 
 ## Reporting a vulnerability
 
 Please report privately via **GitHub → Security → Report a vulnerability** on this repository. Do not open a public
-issue. Include steps to reproduce and the version (`node dist-mcp/cli.mjs status` prints it). You will get an answer
-within a week.
+issue. Include steps to reproduce, the browser and extension versions, and the daemon version
+(`node dist-mcp/cli.mjs status` shows it while the daemon is running). You will get an answer within a week.
 
 ## What it protects
 
-**Web pages.** A page you visit must not be able to reach or steer Vixi.
-- The daemon listens on loopback only, answers only its own loopback `Host` names (no DNS rebinding), sends no CORS
-  headers, refuses WebSocket upgrades and pairing requests from web origins, and takes POSTs only as JSON.
-- The pairing content script runs only on `http://127.0.0.1` and `http://localhost` pages, accepts an offer only for the
-  page's own origin, and pairing always needs your click in the extension. A page cannot move a paired browser to
-  another server, and a server whose key changed is refused until you press **Disconnect** yourself.
-- Page styles cannot hide or move Vixi's bar (closed shadow root, inline `!important` styles).
-- Tools refuse Vixi's own server (under every loopback spelling of its port), cloud metadata and link-local
-  addresses, `file:` pages and pages Chrome forbids extensions (`chrome://`, the Web Store, other extensions). The address
-  is checked before a call, after it, and inside the page by the script that does the work, so a redirect or a frame
-  cannot get in between.
-- The server's instructions tell the model that page content is untrusted, and to ask you before anything irreversible.
+### Pairing and local processes
 
-**Other local processes and squatters on the port.**
-- The daemon has a P-256 identity key; the extension pins its public half at pairing and sends its token only after
-  the server signs a fresh nonce together with the port it listens on. A process that takes the port gets no token, cannot
-  relay a signature the real server made on another port, and cannot revoke the pairing.
-- The daemon's files (`VIXI_CHROME_HOME`, default `~/.vixi/chrome-extension`) are created 0700/0600 with exclusive
-  random temp names; the CLI talks to the daemon with a per-run secret.
-- The detached daemon starts in your home folder with only `HOME`, `PATH`, temp and locale variables and
-  `VIXI_CHROME_*`: not the agent's API keys.
+- The daemon listens only on `127.0.0.1`. It checks the loopback `Host` and port, sends no CORS headers and accepts
+  only JSON for POSTs. POSTs and WebSocket upgrades require an absent `Origin` or a bare extension origin
+  (`chrome-extension://`, `moz-extension://` or `safari-web-extension://` with an ID and no path or credentials).
+- The pairing script runs only on top-level `http://127.0.0.1` and `http://localhost` pages. It accepts offers only for
+  the page's own origin. You confirm pairing in the extension. A code works once and expires after 10 minutes.
+- The extension pins the server's P-256 public key at pairing. On each connection it checks a signature over a fresh
+  nonce and the listening port before sending its token. A process that takes the port cannot collect the token or
+  revoke the pairing by closing the socket. If the key changes at the same address, verify the server before you
+  **Disconnect** and pair again.
+- The daemon stores token hashes, its key and a per-run client secret in `VIXI_CHROME_HOME` (default
+  `~/.vixi/chrome-extension`). It creates the directory with mode `0700` and files with `0600`. It starts in the user's
+  home directory with an allowlist of system, path, locale and temporary directory variables plus `VIXI_CHROME_HOME`
+  and `VIXI_CHROME_PORT`.
 
-**Over-reach by the agent or a compromised MCP client.**
-- Arguments are checked against each tool's schema: unknown actions are refused, a close needs a tab id. Batches run
-  only plain page steps (no `evaluate`, no uploads), and check the arguments of all steps before the first one runs.
-- Uploads read only from the working directory (unless it is or contains your home folder), the temp dir, `~/Downloads`
-  or `VIXI_CHROME_UPLOAD_ROOTS`; never through dot-folders or dotfiles, after resolving symlinks; at most 10 files and
-  50 MB; read by the client's own process, not the shared daemon.
-- Secrets are kept out of the model's context, with two exceptions: `chrome_evaluate`, whose result is whatever the
-  agent's own script returned, and screenshots, which show whatever is visible on the page.
-  - Passwords, card numbers, one-time codes and token-like fields (by type, autocomplete, name, label or placeholder)
-    are masked in snapshots and reads, as are token-like attributes (`data-token`, a CSRF `<meta>`) in element HTML. The
-    content of a text field is also left out of element names, search results and error messages.
-  - OAuth codes, signatures, SAML data, token-named and very long query values are redacted from every URL in every
-    tool result: tab addresses, link targets and iframe sources in snapshots, attributes in HTML, URLs in page text and
-    logs, relative links, the fragment and URLs nested in a redirect parameter.
-  - DevTools data hides `Authorization`, `Cookie` and token-, key-, auth- or session-named headers, and redacts the URLs in
-    `Location` and `Referer`. Bearer tokens, JWTs and well-known API keys are removed from console messages and
-    headers; secret-named JSON, form and HTML values from request and response bodies; and a request body that looks like it
-    holds credentials is not shown at all.
-  - This is pattern matching: a secret shown as ordinary page text, or under a name nothing suggests is secret, can
-    still be read.
-- Tools act on the agent's own current tab by default: never on the tab you are looking at, nor on another agent's. Your
-  tabs get no script (other than the pairing one above) and are not moved, unless the agent names one to work in. Tabs you open while the agent clicks stay
-  yours.
-- **Pause** cancels the call that is running, a batch included, refuses new ones and lets go of every tab. **Stop** and
-  **Take over** do the same for one tab, and closing the tab is refused too. The bar with both stays usable while a batch
-  runs. After either, nothing that the ended call had begun goes on: no key, no click, and the debugger is not attached again.
-- An iframe cannot have a click sent elsewhere: its place comes from the browser, not from the page, and each page
-  around a frame is asked whether that frame is on top before it is clicked in.
-- `chrome_handoff` shows the page's real hostname next to the agent's message, so a message cannot pretend to be
-  another site.
+### Tabs and page actions
+
+- Each session has its own current tab per browser. Vixi never chooses a tab simply because it is in front. An agent
+  can still list tabs and name an existing one. Session defaults do not restrict access.
+- Page tools check addresses before and after acting. Page scripts check again inside the document. Vixi blocks its
+  own server, known cloud metadata and link-local addresses, and scripting on protected pages such as `file:`,
+  `chrome://`, `about:` and extension stores. Other localhost and LAN sites remain accessible.
+- The MCP server checks tool arguments. Closing a tab requires an explicit target. The server checks every batch
+  step's schema before dispatch. Batches exclude `evaluate`, uploads and closing tabs.
+- **Stop** and **Take over** cancel work in one tab and prevent further actions there, including closing it.
+  **Pause** applies to the whole extension. These controls release the debugger. They cannot undo clicks, requests
+  or other effects already sent to a page.
+- The overlay uses a closed shadow root and inline styles to resist page CSS. During `chrome_handoff` it displays
+  the page's hostname beside the agent's message. Check the browser address bar before entering sensitive information.
+
+### Interrupted actions and screenshots
+
+If the debugger session or tab disappears after a debugger action commits to sending input, Vixi reports
+`outcome_unknown`. It does not replay the action by script or on another tab. This stops a form fill or batch
+even with `continueOnError`. Inspect the page before retrying. Earlier steps may already have taken effect.
+
+Screenshots target a specific tab. Vixi never falls back to `captureVisibleTab`, which could capture a different
+tab if you switched tabs. Firefox and Zen use `tabs.captureTab(tabId)`. If the known URLs before and after the
+capture differ, Vixi discards the image and returns `outcome_unknown`. Chromium without a debugger refuses capture.
+
+### Uploads
+
+The stdio process reads files on the machine running `cli.mjs`. It accepts up to 10 files totalling 50 MiB.
+The default roots are the temporary directory, `~/Downloads` and the working directory unless it is a filesystem
+root, the home directory or an ancestor of it. Set `VIXI_CHROME_UPLOAD_ROOTS` to replace those defaults.
+Vixi requires absolute paths, resolves symlinks and rejects dotfiles and dot-directories beneath the allowed root.
+
+### Redaction
+
+Vixi masks common secret patterns in text results. A secret shown as ordinary page text or under an unfamiliar
+field name can still get through. **Screenshots show visible content, and `chrome_evaluate` returns script output
+without this redaction.**
+
+- Snapshots and reads mask password, card, one-time-code and token-like fields. The page agent omits text field
+  contents from element names and masks sensitive attributes such as `data-token` in HTML.
+- URL redaction covers OAuth codes, signatures, SAML data, token-like parameters, long query values and nested
+  redirect URLs. It also applies to links, frame sources, page text and logs.
+- DevTools results mask sensitive headers, including `Authorization` and `Cookie`, and redact URLs in `Location`
+  and `Referer`. Vixi filters recognizable tokens and keys in logs, masks secret-named values in bodies and
+  withholds request bodies that appear to contain credentials.
 
 ## What it does not protect
 
-- **The agent acts as you.** Anything you can do on a signed-in site, an agent with these tools can do, and a page can
-  try to talk the model into something (prompt injection). Vixi tells the model that page content is not to be trusted, but
-  no instruction makes a model immune. Use a client that asks before destructive tools, keep an eye on the red Vixi tab
-  group, and use **Stop** or **Pause** whenever you want.
-- **A page can remove Vixi's bar and outline** from its own document with a script. The toolbar popup and the red tab group
-  are outside the page's reach: trust those.
-- **`chrome_evaluate` is on by default**: it runs JavaScript the agent writes in the page. Turn it off in the
-  extension's options if you do not want that.
+- **The agent acts as you.** A page may try to trick the model into sharing data or taking an irreversible
+  action. Vixi tells the model to treat page content as untrusted and ask before sending, buying, deleting or
+  sharing. Those instructions depend on the model following them. Use a client that asks for approval.
+- **A page can remove or imitate the overlay.** Use the browser toolbar popup to pause or disconnect Vixi if
+  the page controls look wrong.
+- **`chrome_evaluate` is on by default on Chromium.** It runs JavaScript supplied by the agent. Disable it in
+  the extension options if you do not need it. Firefox and Zen lack the debugger API it requires.
 - **Malware running as your user** can read your browser profile anyway; Vixi does not try to defend against it.
-- **Closing Chrome's debugging bar does not stop the agent.** Chrome shows "… started debugging this browser" in every
-  window while Vixi uses the debugger. Pressing Cancel or × there detaches the debugger, and Vixi leaves it alone for a
-  minute, but it can go on reading and clicking by script. To stop the agent, use **Stop** in the tab or **Pause** in the
-  toolbar popup; both let go of the debugger at once. Otherwise the bar goes about two minutes after the agent's last call.
+- **Closing Chrome's debugging bar does not stop the agent.** Cancel or × detaches the debugger for a minute.
+  Later calls can still read pages or use scripted input. Use **Stop** in the tab or **Pause** in the toolbar popup.
+- **A remote agent has the same browser access as a local one.** A restricted SSH key limits which command runs,
+  but that command can use every paired browser and read files from its upload roots. Pair a dedicated profile
+  with a separate daemon and narrow upload roots for a less trusted host. See
+  [Agent on another machine](README.md#agent-on-another-machine-tailscale--ssh).

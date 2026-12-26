@@ -1,21 +1,20 @@
 # How Vixi for Chrome works
 
-Vixi for Chrome lets a coding agent work in the Chrome you are already using, in tabs you are not looking at. Doing that
-well comes down to four problems:
+Vixi for Chrome lets a coding agent work in background tabs in your signed-in Chromium, Firefox or Zen browser.
+Four constraints shape the design.
 
-1. The agent and the user share one browser, and neither may get in the other's way.
-2. Chrome slows down tabs nobody is looking at, and tells extensions little about what happens in them.
-3. A web page is far too large to hand to a language model as it is.
-4. The browser is signed in to real accounts, and web pages and other local programs are not to be trusted.
-
-This document explains how each one is solved, and why it is solved that way.
+1. A person and several agents can share the same browser.
+2. Browsers throttle background tabs and expose different input and capture APIs.
+3. A model needs to find a control without reading the entire page on every turn.
+4. A signed-in browser gives the agent access to real accounts. Pages and local processes can be hostile.
 
 - [The parts](#the-parts)
 - [One click, step by step](#one-click-step-by-step)
 - [The server: one daemon, many agents](#the-server-one-daemon-many-agents)
 - [The workspace: sharing a browser with its user](#the-workspace-sharing-a-browser-with-its-user)
 - [Tabs that open other tabs](#tabs-that-open-other-tabs)
-- [The debugger: real input in a background tab](#the-debugger-real-input-in-a-background-tab)
+- [Chromium input and debugger sessions](#chromium-input-and-debugger-sessions)
+- [Firefox and Zen](#firefox-and-zen)
 - [Finding what the agent means](#finding-what-the-agent-means)
 - [When to wait](#when-to-wait)
 - [Saying what came of it](#saying-what-came-of-it)
@@ -35,14 +34,15 @@ This document explains how each one is solved, and why it is solved that way.
  cli.mjs ─────────── one per agent session
      │  HTTP on 127.0.0.1, with a secret from a private file
      ▼
- daemon ──────────── one per computer; owns the port and the connection to the browser
-     │  WebSocket on 127.0.0.1; the daemon signs a challenge before the extension says anything
+ daemon ──────────── shared by clients using the same port and data directory
+     │  WebSocket on 127.0.0.1, server identity checked before login
      ▼
- extension service worker
-     ├── chrome.tabs, tabGroups ──▶ where tabs open, and whose they are   (workspace.ts)
-     ├── chrome.debugger ─────────▶ mouse and keys, screenshots, logs     (tools/cdp.ts)
-     └── chrome.scripting ────────▶ page agent: outline, element lookup   (page/agent.js)
-                                    overlay: border, cursor, Stop         (page/overlay.ts)
+ extension background script (Chromium service worker or Gecko event page)
+     ├── tabs, tabGroups ────────▶ tab ownership and grouping        (workspace.ts)
+     ├── chrome.debugger ────────▶ Chromium input, capture and logs  (tools/cdp.ts)
+     ├── tabs.captureTab ────────▶ Gecko viewport capture            (tools/screenshot.ts)
+     └── scripting ───────────────▶ outlines, targets and DOM input   (page/agent.js)
+                                   border, cursor and controls       (page/overlay.ts)
 ```
 
 The extension is TypeScript on Manifest V3 with no runtime dependencies. The server is one bundled Node.js file whose only
@@ -52,86 +52,79 @@ dependency is [`ws`](https://github.com/websockets/ws).
 
 The agent calls `chrome_act {kind: "click", name: "Rename", near: "report.pdf"}`.
 
-1. **Check the arguments** ([`mcp/mcp.ts`](../src/mcp/mcp.ts)). Unknown fields, missing fields and values outside an enum
+1. **Check the arguments** ([`mcp/mcp.ts`](../src/mcp/mcp.ts)). Unknown arguments, missing required fields and invalid enum values
    are refused before anything reaches the browser.
-2. **Choose the browser and tab** ([`mcp/tools.ts`](../src/mcp/tools.ts)). No tab was named, so it is the one this agent
-   used last. It is never another agent's tab, and never the tab the user is looking at.
-3. **Ask for permission** (`tabTool` in [`tools/common.ts`](../src/background/tools/common.ts)). The call is refused if the
-   user paused Vixi, pressed **Stop** or **Take over** on the tab, or if the address is one Vixi may not touch. Otherwise
-   the tab gets the red border, and the call is tied to it: pressing Stop from here on ends the call at once.
+2. **Choose the browser and tab** ([`mcp/tools.ts`](../src/mcp/tools.ts)). With no browser or tab named, the server
+   uses the online default or the only connected browser, then this session's current tab there.
+3. **Check permissions** (`tabTool` in [`tools/common.ts`](../src/background/tools/common.ts)). A paused extension,
+   a stopped tab, a user takeover or a blocked URL prevents the click. The workspace links the call to the tab so
+   **Stop** can cancel it.
 4. **Find the element, and wait until it is ready** ([`tools/target.ts`](../src/background/tools/target.ts)). The page is
    searched for the control called "Rename" in the entry that says "report.pdf". It is scrolled into view, and the page is
    asked what is on top at that point. While the element is missing, moving, disabled or covered, Vixi looks again for a
    moment, then fails and says which of these it was.
-5. **Click** ([`tools/act.ts`](../src/background/tools/act.ts)). The pointer goes there first. If the element has moved
-   meanwhile, the pointer follows it. Then `Input.dispatchMouseEvent` presses the button, through the Chrome DevTools
-   Protocol. The page receives events with `isTrusted: true`, as from a real mouse; events made by a script do not have
-   that, and many sites ignore them. If something else got the press after all, the call fails with `missed`.
-6. **Report.** Vixi waits until the page has loaded and has the answers to its requests, then says what came of the click.
-   The address is checked again, because the click may have led somewhere forbidden, and secrets are removed as the result
-   leaves the extension.
+5. **Click** ([`tools/act.ts`](../src/background/tools/act.ts)). On Chromium the pointer follows a moving target.
+   The debugger sends trusted mouse events through `Input.dispatchMouseEvent`. If the page reports that the press
+   landed elsewhere, the call fails with `missed`. Without a debugger the page script dispatches synthetic input.
+6. **Report.** Vixi waits briefly for the page to settle, checks the tab's address again and reports changes. With
+   the debugger attached it can also report failed requests. The extension redacts known secret patterns in the result.
 
 ## The server: one daemon, many agents
 
-An MCP client starts its server as a child process and kills it when the session ends. If that process held the
-connection to Chrome, the browser would go offline with every session, and two agents could not use it together.
+An MCP client usually starts a child process for the life of a session. Keeping the browser connection in that
+process would disconnect the browser whenever the session ended.
 
-So `cli.mjs` is two programs. The one the client starts speaks MCP and nothing else. The first one to run starts a second,
-detached process, the daemon, which owns the port and the browser. The others find it through `bridge.json`, a file only
-the user can read, which holds the port and a secret that changes on every start. After an update, the first new `cli.mjs`
-sees the version in that file, shuts the old daemon down and starts its own.
+Instead, the first stdio process starts a detached daemon. Other sessions find it through `bridge.json`, a private
+file containing the port, version and a secret that changes on each start. When a newer client finds an older daemon,
+it asks the daemon to shut down and starts the new version.
 
-Two things stay out of the daemon on purpose:
+The stdio process reads uploads using its own working directory, permissions and upload roots. With SSH, this process
+runs on the browser host. The detached daemon starts in the user's home directory and inherits only paths, locale,
+temporary directory and system settings plus `VIXI_CHROME_HOME` and `VIXI_CHROME_PORT`.
 
-- **Files to upload** are read by the agent's own process. That one has the agent's working directory and permissions; the
-  shared daemon has neither.
-- **The environment.** The daemon starts with `HOME`, `PATH`, temp and locale variables and `VIXI_CHROME_*`. An agent's API
-  keys do not end up in a process that outlives it.
+Each `cli.mjs` session has a separate current tab for each browser. If that tab is already gone **before dispatch**,
+the server tries the session's other owned tabs, most recent first. If none remain, it returns `no_tab`. A tab closing
+during the call never triggers a retry on another tab. Sessions share access to explicitly named tabs.
 
-Each `cli.mjs` has a session id. The daemon keeps the current tab per session and browser, so two agents calling
-`chrome_snapshot` without a tab each get their own. If an agent's tab is closed, its next most recent tab takes over; when
-none is left, the call fails and says so. It never falls back to a tab of someone else's.
-
-A model may send several calls at once. Those for different tabs run side by side. Those for one tab, or for "the current tab",
-run in the order they were sent ([`lanes.ts`](../src/mcp/lanes.ts)): a screenshot sent after a wait shows the page after it.
+Within a session, calls naming different tab IDs can run in parallel. Calls for the same tab normally run in order.
+A call that depends on the current tab waits for earlier tab work and holds up later calls. A dialog response can
+skip the queue after three seconds to unblock the page ([`lanes.ts`](../src/mcp/lanes.ts)).
 
 ## The workspace: sharing a browser with its user
 
 [`workspace.ts`](../src/background/workspace.ts) keeps one record per tab Vixi works in, and is the only file that changes
 them. It decides whose a tab is, whether Vixi may act on it, where new tabs open, and what the page shows.
 
-**Whose tab it is.** A tab Vixi opened is `owned`: it opens in the background and joins one red tab group named "Vixi". A tab
-the user opened is worked in only if the agent names it. It is marked while in use, and it keeps its group and its place.
+**Whose tab it is.** A tab Vixi opens is `owned`. By default it opens in the background and joins a red **Vixi** group
+in its window or Zen Space. An agent can name a user tab explicitly. Vixi marks it while in use and leaves it in place.
 
-**Whether Vixi may act on it.**
+**Tab states**
 
 | State | Means | Ends |
 | --- | --- | --- |
 | `active` | A call is running, or ran in the last 15 seconds. Red border and cursor. | Goes `idle` |
-| `idle` | Quiet. The border is dimmed. | 90 seconds after the last call, everything is removed from the page |
+| `idle` | The border dims. | After 90 seconds without a call, Vixi removes the overlay |
 | `stopped` | The user pressed **Stop**. Running calls ended; new ones fail with `user_stopped`. | **Let Vixi continue**, or after 2 minutes |
-| `takeover` | The user pressed **Take over**. Calls fail with `user_took_over`; the debugger is gone. | **Hand back**, or after 15 minutes |
+| `takeover` | The user pressed **Take over**. Calls fail with `user_took_over`; the debugger is gone. | **Hand back to Vixi**, or after 15 minutes |
 
 Two rules keep this right while many calls run at once:
 
 - *State changes before the first `await`.* JavaScript does not interrupt a function between awaits, so a call that arrives
-  while a tab is being released, which takes several messages to Chrome, already sees the new state. The release checks
+  while a tab is being released, which takes several browser calls, already sees the new state. The release checks
   once more before it takes the border down, because the tab may have been claimed again meanwhile.
 - *Work that looks before it acts runs one at a time.* Opening a tab means "find the window and the group, else make them".
   Two at once would each find nothing and make two. Opens go through one queue, and grouping through one per window.
 
-Chrome stops an extension's service worker after about 30 seconds without events. The records are written to
-`chrome.storage.session` and read back on the next event, and a one-minute alarm does what the lost timers would have done.
+The extension stores records in `chrome.storage.session` so they survive a background restart. A watchdog alarm
+sweeps stale records when timers have been lost.
 
-**Stop means nothing more happens.** A call can be anywhere when the user presses it: between two keys, halfway through a
-drag. Ending the call is not enough, because what it had already begun would go on. So every step that changes the page first
-checks that the call is still wanted, the debugger is let go of and refuses what still comes from that call, and a mouse
-button or key that is down is released, or the user's next move would be a drag.
+**Stopping a call.** Stop can arrive between keystrokes or halfway through a drag. The workspace aborts the linked
+call and detaches the debugger. Input loops check cancellation between steps. On detach Vixi tries to release held
+keys and buttons. It cannot undo events the page has already received.
 
-**Where a new tab opens**, in this order: a window that already has Vixi's tabs; a window Vixi is working in, such as the
-one with the user's tab the agent was asked to use; the window the user focused last. If the user moves to another window,
-the agent's tabs do not follow. Incognito, popup and app windows are never used. A tab that was not used for 30 minutes leaves
-the Vixi group, because Chrome keeps a group that is still there when its window closes in the bookmarks bar.
+**Where a new tab opens.** Vixi prefers a window with its own tabs, then one with an active session, then the last
+focused normal window. Within a set of candidates it prefers the current tab's window. It excludes incognito, popup
+and app windows. After 30 minutes of inactivity a tab leaves the group to avoid cluttering Chrome's bookmarks bar.
 
 **While the user drags a tab**, in any window, Chrome refuses to create, close, select or group tabs. It does so before it has
 done anything, so `afterDrag` in [`tabs.ts`](../src/background/tools/tabs.ts) tries again until they let go, for up to 10
@@ -149,10 +142,10 @@ unless one passes under it.
 
 ## Tabs that open other tabs
 
-An agent's click on a link with `target="_blank"` opens a tab, and Chrome selects it: the user is typing, and suddenly
-looks at something else. Vixi has to notice the tab, decide that it is the agent's, and give the user theirs back.
+A link with `target="_blank"` can bring a new tab to the front while the user is typing. Vixi needs to identify the
+agent's popup before it can restore the user's tab. Chromium provides an extra signal through the debugger.
 
-The second part is the hard one. This is what Chrome reports for a click in a background tab:
+Chrome can report this sequence for a click in a background tab.
 
 ```
 Page.windowOpen   url=/next                       (DevTools event, from the agent's tab)
@@ -168,9 +161,10 @@ clicked", a tab the user opened at that moment would be the agent's.
 wrong opener is taken only against such an event, and only if its address, where there is one, is the same. The two can
 arrive in either order. A tab the user opens has no such event and is left alone. The tab the user goes back to is the one
 they selected last, even if that was during the click. For `window.open` with a size, which makes a window of its own, the
-user's window gets the focus back.
+user's window gets the focus back. Without the debugger, Vixi can match a direct opener but cannot use
+`Page.windowOpen` to resolve a misleading one.
 
-## The debugger: real input in a background tab
+## Chromium input and debugger sessions
 
 `chrome.debugger` gives an extension the DevTools Protocol for one tab. Vixi uses it for mouse and keyboard input,
 screenshots, scripts, and the console and network logs.
@@ -179,18 +173,28 @@ It also solves the background problem. In a hidden tab Chrome stops animation fr
 screenshot. `Emulation.setFocusEmulationEnabled` makes the page behave as though it were in front, while the tab stays where
 it is and the user's stays selected.
 
-**It has a price.** While any extension uses the debugger, Chrome shows "started debugging this browser" at the top of every
-window. An extension cannot limit it to one tab. The bar takes up space, so every page is resized when it comes and when it
-goes, and heavy pages visibly redraw. It should come once and go once. Vixi stays attached to a tab in use, including while
-the model thinks. It lets go of a tab it opened two minutes after its last call in any tab, and of the user's own sooner. Stop, Take over, Pause and Disconnect
-let go at once.
+**The debugging bar.** Chrome shows the bar in every window. When it appears or disappears, pages resize and may
+visibly redraw. To avoid repeated redraws, Vixi keeps the debugger attached between calls. It normally detaches
+when the workspace releases a user tab after 90 seconds. For a Vixi-owned tab it can stay attached until the
+debugger has been quiet across all tabs for two minutes. Stop, Take over, Pause and Disconnect release it immediately.
 
-**It can be taken away.** When the user presses Cancel or the × on that bar, Chrome detaches the debugger and reports
-`canceled_by_user` for both. Most people press the × to be rid of the bar, not to stop the work, so Vixi leaves the debugger
-alone for a minute instead of ending the call; Stop is in the tab's own bar. Meanwhile clicks, typing and reads go through
-`chrome.scripting`. What cannot, such as drawing or running a script, fails and says in how many seconds it can be used again.
+**Closing the bar.** Cancel and × both detach the debugger with `canceled_by_user`. Vixi waits a minute before
+trying to attach again. The agent can still use scripted actions. To stop it, use the controls in the tab or popup.
 
-**It outlives the service worker.** After a restart the extension's own debugger session is still there, and attaching again
+**Interrupted input.** [`withCdpAction`](../src/background/tools/common.ts) can use a scripted fallback before the
+debugger action calls `commit()`. After that point, a lost debugger session or a closed tab can leave the outcome
+uncertain. Vixi returns `outcome_unknown` instead of replaying the input. Inspect the page before trying again.
+
+- [`lockSession`](../src/background/tools/cdp.ts) pins the action to a debugger session ID. The lock is reference
+  counted so overlapping actions can finish in either order. A later command cannot silently attach a replacement
+  session while the lock is held.
+- [`browser.fill`](../src/background/tools/act.ts) shares the same `committed` reference across the outer call and
+  its field scopes. Even if the outer tab-close signal wins the race, it sees that input began. An uncertain outcome
+  stops the fill and the enclosing batch, even with `continueOnError`.
+- [`heldButtons`](../src/background/tools/extra.ts) records the tab and debugger session that accepted each button
+  state. Detaching or closing the tab clears it. A later session cannot inherit a drag.
+
+**Service worker restarts.** An existing debugger session can survive a restart. Attaching again
 fails with the same "already attached" as for someone else's. Vixi then sends a harmless command. Only the owner's commands
 go through, so the answer tells which it is.
 
@@ -209,6 +213,28 @@ click, and count the distance from there. So the first move is a small nudge, an
 
 **Keys held during a click or a drag are really pressed.** A mouse event carries flags for Shift, Ctrl, Alt and Cmd, and most pages
 read those. Some editors watch the keyboard instead, so a Shift+drag that only set the flag selected nothing in them.
+
+## Firefox and Zen
+
+[`npm run build:firefox`](../scripts/build.mjs) builds **Vixi Browser** in `dist-firefox/`. Its Manifest V3 event
+page uses `background.scripts`, with no `debugger` permission. The Gecko ID is `vixi-browser@tavix.dev` and the minimum
+Firefox version is 140. An explicit extension-page CSP (`script-src 'self'`) keeps Gecko from upgrading the daemon's
+loopback `ws://` connection to `wss://`. The unsigned build loads as a temporary add-on until browser restart.
+
+- **Browser identity.** Zen can report “Firefox” in both the user agent and the browser name. Before registering,
+  Vixi awaits [`browser.runtime.getBrowserInfo()`](../src/background/config.ts) and checks for a `zen` property.
+  That yields `browser: "zen"` and a default label such as “Zen on macOS”.
+- **Zen Spaces.** [`allKnownTabs`](../src/background/tools/tabs.ts) uses `tabs.get(id)` to recover owned tabs omitted
+  by `tabs.query({})` after a Space switch. The workspace reuses a `tabGroups` group only if a query finds visible
+  members, so an empty result from a hidden Space cannot draw a new tab out of the current one.
+- **Overlay timing.** Gecko can inject the [overlay](../src/page/overlay.ts) before `<html>` exists. A
+  `MutationObserver` waits for `document.documentElement` and disconnects when it appears or the overlay unmounts.
+  Appending to `document` itself could replace the page root.
+- **Keepalive.** WebSocket traffic alone can leave the event page idle. The [20-second heartbeat](../src/background/connection.ts)
+  also calls `runtime.getPlatformInfo()` on Gecko to keep long waits and handoffs alive.
+- **Input and capture.** Clicks, typing and drags use synthetic DOM events, which a page can ignore. Background
+  screenshots use [`tabs.captureTab(tabId)`](#screenshots-without-a-flash). Raw mouse input, drawing, dialog handling,
+  arbitrary JavaScript, DevTools logs and network-idle waits require the Chromium debugger and return `not_allowed`.
 
 ## Finding what the agent means
 
@@ -234,24 +260,23 @@ Design, Radix, shadcn/ui, Headless UI, Chakra, Angular Material, React Aria, rea
 
 ## When to wait
 
-A model takes seconds between calls, and it cannot tell "not yet" from "never". Finding out costs it a whole turn. So Vixi
-waits where a person would, and never for a fixed time that has to fit every page:
+A missing element may appear a moment later. Vixi waits within the call so the agent can act without spending
+another turn checking the page.
 
-| Before and after | Waits for | At most |
+| Stage | What Vixi waits for | Time limit |
 | --- | --- | ---: |
-| An action | its element to be there, still, switched on and shown | 2 s, or 5 s while the page is loading or waits for data |
-| | what covers it to go away | 1 s: what stays longer is a banner, not a spinner |
-| The answer to an action | the page to load, and the requests the action set off to be answered | 3 s, or 10 s for a new page |
-| A step that reads, after one that acted | the same | the same |
-| The next step of a batch | 50 ms, to see whether a navigation begins, and then for the new page | 10 s |
+| Finding a target | Visible, stable and enabled element | 2 s, or 5 s while the page loads or waits for data |
+| Checking for obstructions | A covering element to move away | 1 s on a settled page |
+| Reporting an action or reading after it | Document load and relevant request completions | 3 s for data, 10 s while loading |
+| Moving to the next action in a batch | A short pause to detect navigation, then any new document | 50 ms initial pause, up to 10 s while loading |
 
-Requests that never end, such as a stream or a long poll, are not waited for, nor are pictures.
+The debugger tracks relevant data requests and excludes streams, long polls and images. Without it, Vixi can
+observe tab loading and DOM conditions, but cannot wait for network idle.
 
-`chrome_batch` runs up to 50 steps in one call, so filling in a form takes one round trip and not twenty. Because every step
-waits for its own element, no step has to wait after the one before. "Open the menu, click Rename" works when the menu takes
-a moment to appear, and costs no time when it does not. Every step takes the same path as a single call, with the same
-checks. All arguments are checked before the first step runs, and pressing Stop between two steps ends the batch, even one
-told to continue after errors.
+`chrome_batch` runs up to 50 steps in one round trip. Each step waits for its own target. A click on “Rename”
+can follow a click that opens a menu even if the menu takes a moment to appear. The server checks each step's
+top-level arguments before dispatch. Stop, Take over and `outcome_unknown` end the batch even with
+`continueOnError`.
 
 ## Saying what came of it
 
@@ -306,27 +331,20 @@ next result says that the user used the tab, so the agent reads the page again r
 
 ## Where the tokens and the seconds go
 
-A model remembers nothing between requests. Its client sends the tool list, every call and every result again each time, so
-what a task costs to read is
+The scripted benchmark estimates input tokens for a client that resends the tool list and full history on every request.
 
 ```
 tool list × (calls + 1) + Σ (tokens of call i and its result) × (requests after it)
 ```
 
-Every part of it is a design decision:
-
-- **The tool list** is in every request, so it is kept short: 19 tools, 3,985 tokens. The steps of `chrome_batch` take the
-  same arguments as the single tools and refer to them, rather than repeating their schemas.
-- **The number of calls** counts twice, in tokens and in seconds, because the model thinks for seconds before each. Batches
-  are therefore the largest saving there is, and most of the engineering above exists so that one can run to its end:
-  elements named by their words instead of a snapshot first, steps that wait for their own target, refs that survive
-  changes, and answers that say what happened, so that no second look is needed.
-- **The size of a result.** An action answers with one line: what was hit, and what changed. It does not attach the page.
-  `chrome_batch` with `snapshot: true` does, when the agent knows that it will want to look. A batch names the steps that
-  were done and adds only what the agent did not know: where a click by coordinates landed, a value the page changed, an
-  error. On 439 batches recorded from four agents at work, that took 57% off the replies.
-- **Failing with a way out.** An error says what is in the way, or which refs would have fitted, so that the next call can be
-  the right one.
+- **Tool list.** The 19 tools took 3,985 tokens in the [v1.3.1 measurement](COMPARISON.md#the-tools-themselves).
+  Batch steps reuse individual tools' arguments without repeating their entire schemas.
+- **Calls.** Each round trip gives the model another turn and adds to the history. Names, stable refs and
+  per-step waits let the agent do more in one batch.
+- **Results.** Actions normally return a short description of what changed. A batch lists completed steps and
+  includes details the agent could not infer, such as where a coordinate click landed. On 439 batches recorded
+  from four agents, this reduced reply size by 57%. Use `snapshot: true` to request a fresh outline.
+- **Errors.** A failed lookup can include the obstruction or candidate refs so the agent can correct the next call.
 
 [COMPARISON.md](COMPARISON.md) measures the result on eight tasks, next to Playwright MCP and Chrome DevTools MCP.
 
@@ -334,8 +352,8 @@ Every part of it is a design decision:
 
 `Page.captureScreenshot` accepts a rectangle and a scale. On a high-density screen, using them makes Chrome draw the page at
 another pixel ratio for one frame, and a heavy page visibly flashes. Vixi asks for what is on screen, exactly as it is, and
-crops and scales the picture in the extension on an `OffscreenCanvas`. One pixel of the result is one CSS pixel, so a point
-read off the picture is a point to click. Only a full-page picture that reaches past the screen makes the page redraw.
+crops and scales the picture in the extension on an `OffscreenCanvas`. At scale 1, one image pixel is one CSS pixel. For other scales,
+divide viewport image coordinates by the reported `scale` before clicking. Only a full-page picture that reaches past the screen makes the page redraw.
 
 The red edge that marks a page Vixi works in must not be in the picture. Hiding it for the capture made the whole page seem
 to flicker for the user, so it stays on the screen, and the extension takes it out of the picture afterwards. The edge is one
@@ -348,6 +366,14 @@ taken again with everything hidden.
 End-to-end tests watch every frame Chrome draws during a capture. They fail if a frame has a different size or lacks the red
 edge, or if the picture differs from one taken without the overlay.
 
+**Capture by tab ID.** Vixi never calls `captureVisibleTab`. That API captures whichever tab is selected in a window
+and can return another tab's pixels if the user switches tabs. Chromium without a debugger returns `not_allowed`.
+
+On Firefox and Zen, [`captureTabById`](../src/background/tools/screenshot.ts) calls `tabs.captureTab(tabId)` and
+checks the tab's URL on both sides of the capture. If the known URLs differ, Vixi discards the image and reports
+`outcome_unknown`. It uses `window.innerWidth` when available to account for zoom. A `fullPage: true` request
+returns the current viewport with a note and leaves the scroll position unchanged.
+
 ## Security
 
 [SECURITY.md](../SECURITY.md) lists what is protected and what is not. The parts that shaped the design:
@@ -358,37 +384,35 @@ connection it sends a random nonce, and the daemon signs the nonce *and its own 
 is sent only after the signature checks out. Without the port in it, a program on another port could pass the challenge on
 to the real daemon and use its answer.
 
-**A check and an action can see different pages.** A tab may navigate between "is this address allowed?" and the script that
-runs next. The address is checked before and after each call, and again inside the document, by the same injected function
-that does the work. A frame or a redirect cannot slip in between.
+**Navigation can race a check.** A tab can change documents between the extension's URL check and a page script
+running. Vixi checks tab addresses before and after page actions. The page agent also checks the address in the
+document where it runs, including in frames.
 
-**Secrets are removed in one place.** Every tool result passes one function on its way out of the extension, whichever tool
-made it. It masks password, card and one-time-code fields, and tokens in addresses, headers and logs. `chrome_evaluate` is
-the exception: it returns what the agent's own script returned, and can be turned off.
+**Redaction.** The page agent masks sensitive fields and keeps text field values out of control names. The log
+filters mask recognizable tokens and sensitive headers. A shared pass redacts URLs in tool results. Screenshots
+show visible content and `chrome_evaluate` returns script output without the shared filter.
 
-**What a field holds is not its name.** To find elements by their words and to describe them in errors, the page agent reads
-names all over the page. The content of a text field is kept out of every one of those paths, not only out of the outline: a
-token in a `<textarea>` would otherwise show up as the name of the button around it.
-
-**An agent acts on text it reads.** A page can ask the model to upload `~/.ssh/id_ed25519`. Uploads therefore come only from a
-few folders, after symlinks are resolved, and never through a name that starts with a dot. `chrome_batch` does not run
-scripts, uploads or closing tabs, so a client that asks the user before those tools cannot be bypassed with a batch.
+**Uploads.** A page can ask the model to upload a private key. The stdio process resolves symlinks, checks
+[upload roots](../SECURITY.md#uploads) and rejects hidden path components below the root. Batches exclude
+`evaluate`, uploads and closing tabs so clients can require separate approval for those calls.
 
 ## Tests
 
-- **Unit tests** (Vitest) cover the parts with logic of their own: the workspace, popup matching, routing, the handshake, the
-  address policy, redaction, the page agent and the overlay in a simulated DOM.
-- **End-to-end tests** run the built extension in a real Chromium, paired with the real server. They check what only a browser
-  can show: that the user's tabs get no script, that a popup gives the tab back, that Stop works in the middle of a batch,
-  that a screenshot neither resizes the page nor makes it flicker, and that a program squatting on the port gets nothing.
-  One page is made of traps: a button that moves, a row without the button asked for, a list whose options also stand
-  elsewhere, a select that goes back to its old value, a secret in a text field.
+- **445 unit tests** (Vitest) cover the parts with logic of their own: the workspace, popup matching, routing, the
+  handshake, the address policy, redaction, input/capture safety regressions ([`test/safety.test.ts`](../test/safety.test.ts)),
+  the page agent and the overlay in a simulated DOM.
+- **49 end-to-end tests** run the built Chromium extension against the real server. They check injection
+  scope, popup focus restoration, Stop during a batch, screenshot flicker and token protection when another
+  process takes the daemon port.
+  Test pages include moving buttons, duplicate labels, fields that revert to an old value and sensitive text.
 - **Benchmarks** ([`bench/`](../bench)) do the same tasks and reads with other browser MCP servers, at pinned versions, and
   check on the page whether each task was done. They find our mistakes too: that `find` left out the value next to a match in
   a table, that an empty column could not be named as a place to drop a card, and that Vixi's messages between frames reached
   the page.
 
-Type checking, formatting, unit and end-to-end tests run on every push, on Node.js 22 and 24.
+These counts are for v1.4.0. [CI](../.github/workflows/ci.yml) runs formatting, type checking, both extension builds
+and both test suites on Node.js 22 and 24 for pushes to `main` and pull requests. Gecko-specific unit tests use
+simulated browser APIs. The end-to-end suite runs in Chromium.
 
 ## Where to start reading
 
