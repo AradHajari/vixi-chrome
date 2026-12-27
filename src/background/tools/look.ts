@@ -13,9 +13,8 @@ import { assertScriptable, sleep } from "./tabs";
 
 /** Between two pictures: the connection has room for the agent's answers too. */
 const FRAME_MS = 40;
-const QUALITY = 90;
-/** Of a tab whose frames are too large to send. */
-const LOW_QUALITY = 60;
+/** The second and third are for a tab whose pictures are too large to send. */
+const QUALITY = [90, 60, 30] as const;
 /** How long the tab has to look the same before the picture with every pixel is worth its size. */
 const STILL_MS = 600;
 /** How often to see whether Vixi still has the tab, and to try again when there is no telling what it looks like. */
@@ -62,6 +61,8 @@ class Cast {
   ready: Promise<void> = Promise.resolve();
   /** When a picture was last sent. */
   sentAt = 0;
+  /** Counts the frames that nobody may see. */
+  skips = 0;
   private readonly waiting = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -81,9 +82,14 @@ class Cast {
     for (const wake of [...this.waiting]) wake();
   }
 
-  /** No frame of it is to be seen any more. */
+  /** The tab has changed, and this is no picture of it that may be seen. What it looks like now is still to be found out. */
+  skip(): void {
+    this.skips++;
+    this.frame = undefined;
+  }
+
+  /** No frame of it is to be seen any more. Chrome still sends them until it is stopped. */
   end(): void {
-    clearTimeout(this.timer);
     this.isOver = true;
     this.frame = undefined;
     for (const wake of [...this.waiting]) wake();
@@ -112,18 +118,21 @@ class Cast {
 export function lookTools(d: ToolDeps): Record<string, ToolFn> {
   const { cdp, workspace } = d;
   const casts = new Map<number, Cast>();
-  /** Tabs whose frames have been too large. */
-  const heavy = new Set<number>();
+  /** How often the pictures of a tab have been too large. */
+  const heavy = new Map<number, number>();
 
   cdp.listen((id, method, params) => {
     const cast = casts.get(id);
     if (!cast) return;
     // Another page: what is still on its way may be of the one before.
-    if (method === "Page.frameNavigated" && !(params.frame as { parentId?: string }).parentId)
+    if (method === "Page.frameNavigated" && !(params.frame as { parentId?: string }).parentId) {
       cast.end();
+      heavy.delete(id);
+    }
     if (method !== "Page.screencastFrame") return;
     // For a moment, for a screenshot of the agent's, Vixi's border may be off the page.
-    if (!workspace.isBare(id)) cast.take(params.data as string);
+    if (workspace.isBare(id)) cast.skip();
+    else cast.take(params.data as string);
     // Without this Chrome sends no more.
     const { sessionId } = params;
     cdp.peek(id, "Page.screencastFrameAck", { sessionId }).catch(() => cast.end());
@@ -154,9 +163,9 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
         // Nobody would stop it.
         if (mine.isOver) throw new Error("no longer wanted");
         mine.isOn = true;
-        const quality = heavy.has(id) ? LOW_QUALITY : QUALITY;
+        const params = { format: "jpeg", quality: qualityOf(id) };
         const size = { maxWidth: px, maxHeight: MOST_PX };
-        await cdp.peek(id, "Page.startScreencast", { format: "jpeg", quality, ...size });
+        await cdp.peek(id, "Page.startScreencast", { ...params, ...size });
       })();
     }
     cast.keep(() => void (casts.get(id) === cast && stop(id)));
@@ -167,6 +176,7 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
     return cast;
   };
 
+  const qualityOf = (id: number) => QUALITY[Math.min(heavy.get(id) ?? 0, QUALITY.length - 1)]!;
   const capture = async (id: number, options: { format: string; quality?: number }) => {
     const params = { ...options, fromSurface: true, optimizeForSpeed: true };
     return (await cdp.peek<{ data: string }>(id, "Page.captureScreenshot", params)).data;
@@ -191,7 +201,7 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
     for (;;) {
       const { frame } = cast;
       if (frame && frame.data.length > MAX_SIZE) {
-        heavy.add(id);
+        heavy.set(id, (heavy.get(id) ?? 0) + 1);
         cast.end();
         throw new Error("too large to send");
       }
@@ -217,8 +227,14 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
       }
       if (wait > 0) await cast.next(wait);
       else if (frame) return undefined;
-      // Chrome draws nothing by itself, as nothing moves.
-      else cast.take(await capture(id, { format: "jpeg", quality: QUALITY }));
+      else {
+        // Chrome draws nothing by itself, as nothing moves.
+        const { skips } = cast;
+        const data = await capture(id, { format: "jpeg", quality: qualityOf(id) });
+        // Unless something has moved after all, or Vixi's border was off the page.
+        if (!cast.frame && skips === cast.skips && !workspace.isBare(id)) cast.take(data);
+        else if (!cast.frame) return undefined;
+      }
     }
   };
 

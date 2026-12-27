@@ -43,6 +43,21 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
     expect(store.get("vixiWorkspace")).toEqual({ currentTabId: null, tabs: [] });
   });
 
+  it("counts a tab that Vixi has let go of as one that changed hands", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("chrome", {
+      tabs: { get: async (id: number) => ({ id }), sendMessage: async () => undefined },
+    });
+    const { ws } = makeWorkspace({
+      currentTabId: 5,
+      tabs: [{ tabId: 5, owned: true, state: "active", attached: true, lastCall: Date.now() }],
+    });
+    await ws.assertAllowed(5);
+    const { turns } = ws;
+    await ws.release(5, "idle");
+    expect(ws.turns).toBeGreaterThan(turns);
+  });
+
   it("Stop detaches debugger immediately; Hand back and Dismiss both clear CDP blocks", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("chrome", {

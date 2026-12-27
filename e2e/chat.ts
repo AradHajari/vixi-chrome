@@ -9,11 +9,16 @@ type Json = Record<string, any>;
 export async function startChat(app: Vixi, origin: string) {
   let ids = 1000;
   let problem: string | false = false;
+  let isLost = false;
   let silence: Promise<void> | undefined;
   let speak = () => {};
   const request = async (method: string, params: Json): Promise<Json> => {
     if (problem) throw new Error(problem);
-    if (params.uri?.includes("/look?")) await silence;
+    if (params.uri?.includes("/look?")) {
+      await silence;
+      // What a server says that knows nothing of the card: it has been started again.
+      if (isLost) params = { uri: params.uri.replace(/[\w-]{36}/, crypto.randomUUID()) };
+    }
     const r = (await app.srv.handle({ jsonrpc: "2.0", id: ++ids, method, params })) as Json;
     if (r.error) throw new Error(r.error.message);
     return r.result;
@@ -35,6 +40,8 @@ export async function startChat(app: Vixi, origin: string) {
     count: () => page.locator("iframe").count(),
     /** From now on every question fails with this. */
     down: (value: string | false) => void (problem = value),
+    /** From now on the questions are for a server that does not know the card. */
+    lost: (on: boolean) => void (isLost = on),
     /** From now on no question of a card is answered. */
     silent: (on: boolean) => {
       speak();

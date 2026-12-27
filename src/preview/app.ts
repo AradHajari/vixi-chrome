@@ -9,6 +9,7 @@ const MIME = "text/html;profile=mcp-app";
 const EXTENSION = "io.modelcontextprotocol/ui";
 const LOOK = /^ui:\/\/vixi-preview\/([\w-]{36})\/look\?/;
 const CARD = "vixi/card";
+const VIEWS = "vixi/views";
 /** Asks for the card when the host lets an app call tools but not read resources. */
 const TOOL = "vixi_preview_look";
 
@@ -167,7 +168,11 @@ export function createPreviewApp(o: {
       const claimed = await session.claim(card, { isBlank: true, signal });
       return {
         ...result,
-        _meta: { ...record((result as Json)._meta), [CARD]: claimed?.card ?? 0 },
+        _meta: {
+          ...record((result as Json)._meta),
+          [CARD]: claimed?.card ?? 0,
+          [VIEWS]: claimed?.views ?? [],
+        },
       };
     },
 

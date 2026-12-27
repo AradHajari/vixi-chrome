@@ -28,6 +28,8 @@ export interface Picture {
   readonly width?: number;
   /** The radius of the window's corners, as a part of its width. */
   readonly corner?: number;
+  /** For the source: when it was taken. */
+  readonly era?: string;
 }
 
 /** Which picture somebody has. `sharp`: the one that follows once nothing moves, with every pixel. */

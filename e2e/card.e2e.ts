@@ -144,13 +144,28 @@ it("is a line once the agent has closed its tabs, and when the chat's agent has 
   chat.down(false);
 });
 
+it("ends as a line with every name, also when that is said while all are shown", async () => {
+  const opened = [];
+  for (const page of ["form", "widgets"]) opened.push(tabOf(await open(page, "c2")));
+  const card = chat.card(3);
+  await until(async () => (await pictures(card)) === 1);
+  await card.locator("#count").click();
+  opened.push(tabOf(await open("moving", "c2")));
+  await until(async () => (await card.locator("#grid img").count()) === 3);
+  chat.lost(true);
+  await until(async () => await card.locator("#line").isVisible());
+  expect(await text(card, "#line")).toMatch(/Moving\s*and 2 more/);
+  chat.lost(false);
+  for (const tab of opened) await chat.call("chrome_close", { tab }, "c2");
+});
+
 it("says at least what it is about when its first answer does not come", async () => {
   chat.silent(true);
   await open("widgets", "d");
-  const card = chat.card(3);
+  const card = chat.card(4);
   await until(async () => (await text(card, "#title")) === "Fixture widgets");
-  expect(await text(card, "#status")).toBe("Reconnecting");
-  const frame = chat.page.locator("iframe").nth(3);
+  expect(await card.locator("#status").isVisible()).toBe(false);
+  const frame = chat.page.locator("iframe").nth(4);
   await until(async () => (await frame.boundingBox())!.height < 100);
   chat.silent(false);
   await until(async () => (await pictures(card)) === 1);

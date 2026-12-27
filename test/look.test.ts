@@ -15,8 +15,10 @@ function browser() {
   let state = "active";
   let isRunning = false;
   let isBare = false;
+  let isStill = false;
   let dialog: object | undefined;
   let stopMs = 0;
+  let shotMs = 0;
   let frames = 0;
   let emit: (id: number, method: string, params: Record<string, unknown>) => void = () => undefined;
   const frame = (data = page) =>
@@ -35,10 +37,14 @@ function browser() {
     onDetach: () => undefined,
     peek: async (_id: number, method: string, params: Record<string, unknown>) => {
       if (method !== "Page.screencastFrameAck") said.push([method.slice(5), params]);
-      if (method === "Page.captureScreenshot") return { data: `every pixel of ${page}` };
+      if (method === "Page.captureScreenshot") {
+        const data = `every pixel of ${page}`;
+        if (shotMs) await new Promise((resolve) => setTimeout(resolve, shotMs));
+        return { data };
+      }
       if (method === "Page.startScreencast") {
         isRunning = true;
-        setTimeout(frame, 10);
+        if (!isStill) setTimeout(frame, 10);
       }
       if (method === "Page.stopScreencast") {
         isRunning = false;
@@ -54,8 +60,14 @@ function browser() {
     said,
     tab,
     get,
-    set: (next: { isBare?: boolean; dialog?: object | undefined; stopMs?: number }) => {
-      ({ isBare = isBare, stopMs = stopMs } = next);
+    set: (next: {
+      isBare?: boolean;
+      isStill?: boolean;
+      dialog?: object | undefined;
+      stopMs?: number;
+      shotMs?: number;
+    }) => {
+      ({ isBare = isBare, isStill = isStill, stopMs = stopMs, shotMs = shotMs } = next);
       if ("dialog" in next) ({ dialog } = next);
     },
     frame,
@@ -170,6 +182,30 @@ it("sends no frame from the moment in which Vixi's border is off the page", asyn
   expect(await next).toMatchObject({ data: "two" });
 });
 
+it("looks again when the tab has changed at such a moment, and nothing moves after it", async () => {
+  const { set, show, look } = browser();
+  const { hash } = await look();
+  set({ isBare: true });
+  show("two");
+  expect(await look({ hash, ms: 200 })).toEqual({ state: "busy" });
+  set({ isBare: false });
+  expect(await look({ hash })).toMatchObject({ state: "live", data: "every pixel of two" });
+});
+
+it("keeps no picture that it took itself if something has happened meanwhile", async () => {
+  for (const isBare of [false, true]) {
+    const { set, show, look } = browser();
+    set({ isStill: true, shotMs: 100 });
+    const next = look({ ms: 2000 });
+    await vi.advanceTimersByTimeAsync(300);
+    // The first is on its way.
+    set({ isBare });
+    show("two");
+    set({ isBare: false });
+    expect(await next).toMatchObject({ data: isBare ? "every pixel of two" : "two" });
+  }
+});
+
 it("starts no frames that nobody would stop", async () => {
   const { said, set, look } = browser();
   set({ stopMs: 5000 });
@@ -179,6 +215,14 @@ it("starts no frames that nobody would stop", async () => {
   await vi.advanceTimersByTimeAsync(20_000);
   const last = names(said);
   expect(last.lastIndexOf("stopScreencast")).toBeGreaterThan(last.lastIndexOf("startScreencast"));
+});
+
+it("stops the frames of a page that is over, though nobody looks again", async () => {
+  const { said, navigated, look } = browser();
+  await look();
+  navigated();
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(names(said).at(-1)).toBe("stopScreencast");
 });
 
 it("rests while a dialog is open", async () => {
@@ -210,7 +254,19 @@ it("has smaller frames sent of a tab whose frames are too large", async () => {
   const next = look({ hash });
   await vi.advanceTimersByTimeAsync(100);
   const starts = said.filter(([method]) => method === "startScreencast");
-  expect(starts.at(-1)![1]).toMatchObject({ quality: 60 });
+  expect(starts.map(([, { quality }]) => quality).slice(0, 3)).toEqual([90, 60, 30]);
+  show("smaller");
+  expect(await next).toMatchObject({ state: "live", data: "smaller" });
+});
+
+it("takes a smaller picture of a tab that is too large and sends no frames", async () => {
+  const { said, set, show, look } = browser();
+  set({ isStill: true });
+  show("x".repeat(3_100_000));
+  const next = look();
+  await vi.advanceTimersByTimeAsync(600);
+  const shots = said.filter(([method]) => method === "captureScreenshot");
+  expect(shots.map(([, { quality }]) => quality).slice(0, 2)).toEqual([90, 60]);
   show("smaller");
   expect(await next).toMatchObject({ state: "live", data: "smaller" });
 });

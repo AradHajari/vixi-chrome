@@ -141,7 +141,7 @@ export class Workspace {
   private isLoaded = false;
   /** The selected tab of each window, to go back to when a page Vixi drives opens a tab on its own. */
   private selectedTab = new Map<number, number>();
-  /** Counts how often the user has taken a tab or got one back. */
+  /** Counts how often a tab has changed hands: the user took it or gave it back, or Vixi let go of it. */
   turns = 0;
   /** Until when the bar and the cursor make way for a picture, or are just coming back. */
   private bareUntil = new Map<number, number>();
@@ -535,6 +535,7 @@ export class Workspace {
     this.clearTimers(tabId);
     const rec = this.recs.get(tabId);
     if (!rec?.attached) return;
+    this.turns++;
     // A tab Vixi opened that merely went quiet keeps the debugger a little longer (cdp.ts, WORK_IDLE_MS); Stop, Dismiss,
     // Pause and Disconnect let go at once.
     const linger = rec.owned && reason === "idle" && rec.state !== "stopped";

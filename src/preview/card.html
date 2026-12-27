@@ -95,7 +95,8 @@
         content: "";
         position: absolute;
         z-index: -1;
-        height: 60px;
+        /* No higher than a card of which only the bar is there. */
+        height: 36px;
         border-radius: 13px;
         opacity: 0;
         border: 1px solid color-mix(in srgb, var(--fg) 20%, var(--bg));
@@ -532,7 +533,7 @@
       function size() {
         const height = Math.ceil($("card").getBoundingClientRect().height);
         const isEmpty = $("deck").hidden && $("line").hidden;
-        if (isFull || isEmpty || height === toldSize) return;
+        if (isFull || (isEmpty && now.state !== "done") || height === toldSize) return;
         toldSize = height;
         send({ method: "ui/notifications/size-changed", params: { height } });
       }
@@ -544,6 +545,8 @@
         else if (method === "ui/notifications/host-context-changed") context(params);
         else if (method === "ui/notifications/tool-result") {
           card ??= params._meta?.["vixi/card"] ?? 0;
+          boot.views ??= params._meta?.["vixi/views"] ?? [];
+          for (const view of boot.views) names.set(view.id, view);
           toldCard();
         } else if (method === "ui/resource-teardown") {
           leave("hidden");
@@ -622,7 +625,7 @@
         }
         $("title").previousElementSibling.style.display = isGrid ? "none" : "";
         $("status").textContent = isAway ? "" : say(state);
-        $("status").hidden = isGrid || isAway;
+        $("status").hidden = isGrid || !$("status").textContent;
         $("pages").hidden = views.length < 2;
         $("prev").hidden = $("next").hidden = $("count").hidden = isGrid;
         $("count").textContent = say("count", { n: views.indexOf(view) + 1, m: views.length });
@@ -660,13 +663,17 @@
         return image;
       }
 
-      /** What is drawn is what the last answer says: `now` is set at once, and the picture follows when it is decoded. */
-      async function take({ picture: taken, ...answer }) {
+      function learn(answer) {
         now = answer;
         for (const view of now.views) names.set(view.id, view);
         if (now.final && !now.views.length) now.views = [...names.values()];
         if (picked && !now.views.some((v) => v.id === picked)) picked = "";
-        isOver ||= answer.final === true;
+        isOver ||= now.final === true;
+      }
+
+      /** What is drawn is what the last answer says: `now` is set at once, and the picture follows when it is decoded. */
+      async function take({ picture: taken, ...answer }) {
+        learn(answer);
         seen = answer.seen;
         if (!taken) return draw();
         const mine = ++paints;
@@ -690,11 +697,16 @@
       /** The answer to this one is of no use to anybody: it ends the question before it. */
       const leave = (left) => void (card && !isOver && ask({ left }).catch(() => {}));
 
-      function lose() {
+      /** The first answer is late: at least the names are there. */
+      function expect() {
         const { views = [] } = boot;
-        if (now.state === "live") now = { ...now, state: "lost", version: "" };
-        else if (!now.state && views.length)
-          now = { ...now, state: views.at(-1).hidden ?? "lost", views, view: views.at(-1).id };
+        const { id, hidden = "late" } = views.at(-1) ?? {};
+        if (!now.state && id) now = { ...now, state: hidden, views, view: id, current: id };
+        draw();
+      }
+      function lose() {
+        expect();
+        if (/live|late/.test(now.state)) now = { ...now, state: "lost", version: "" };
         draw();
       }
 
@@ -711,7 +723,7 @@
             answeredAt = Date.now();
             continue;
           }
-          const slow = setTimeout(lose, isKnown ? SLOW_MS : FIRST_MS);
+          const slow = isKnown ? setTimeout(lose, SLOW_MS) : setTimeout(expect, FIRST_MS);
           try {
             let isAnswered = true;
             if (isGrid) isAnswered = await round();
@@ -735,7 +747,7 @@
             isKnown = true;
           } catch ({ message }) {
             // After a computer has slept, nothing has been silent for as long as the clock says.
-            if (!isFailing) answeredAt = Math.max(answeredAt, Date.now() - SLOW_MS);
+            if (!isFailing) answeredAt = Math.max(answeredAt, Date.now() - LATE_MS);
             isFailing = true;
             const silent = Date.now() - answeredAt;
             const isStopped = /not running|unknown resource/i.test(message);
@@ -758,7 +770,8 @@
         paints++;
         seen = undefined;
         // Its name is there at once, and its picture follows.
-        now = { ...now, view: id, version: "" };
+        const state = isHidden(id) ?? (isHidden(now.view) ? "live" : now.state);
+        now = { ...now, state, view: id, version: "" };
         draw();
         wake();
       }
@@ -783,12 +796,14 @@
           const answer = await Promise.race([ask({ view: id, seen, small: 1 }), woken()]);
           if (!answer) return false;
           if (!isGrid || !isSeen()) return true;
-          const { state, views, current, picture: taken } = answer;
+          const { views, current, final, picture: taken } = answer;
           // Its state is that of one tile.
+          const state = answer.state === "done" ? "done" : "live";
           const view = views.some((v) => v.id === now.view) ? now.view : current;
-          now = { state: state === "done" ? state : "live", views, current, view, version: "" };
-          if (views.length < 2) isGrid = false;
+          learn({ state, views, current, view, final, version: "" });
+          if (now.views.length < 2) isGrid = false;
           draw();
+          if (!isGrid || isOver) return true;
           const mine = paints;
           const image = taken && (await decode(taken).catch(() => undefined));
           if (!image || !isGrid || mine !== paints || answer.view !== id || isHidden(id)) continue;
