@@ -53,8 +53,8 @@ function findDevice(devices: DeviceView[], name: string): DeviceView | { error: 
 
 /**
  * Explicit deviceId (id or label) wins and is never swapped for another browser. Otherwise the default when online, else
- * the only online browser; a tab named by URL or title that browser lacks is looked for in the other online browsers. A
- * numeric id never moves: every browser numbers its own tabs, so another one's tab 42 is a different tab.
+ * the only online browser; a tab that browser lacks is looked for in the other online browsers. Every browser numbers its
+ * own tabs, so another one's tab 42 is meant only if an agent works in it.
  */
 export function resolveTarget(input: {
   devices: DeviceView[];
@@ -85,12 +85,16 @@ export function resolveTarget(input: {
   const chosen =
     online.find((d) => d.deviceId === input.defaultDeviceId) ??
     (online.length === 1 ? online[0] : undefined);
-  if (input.tab !== undefined && !isTabId(input.tab) && !(chosen && findTab(chosen, input.tab))) {
-    const elsewhere = online.filter((d) => findTab(d, input.tab!));
+  const { tab } = input;
+  if (tab !== undefined && !(chosen && findTab(chosen, tab))) {
+    const elsewhere = online.filter((d) => {
+      const found = findTab(d, tab);
+      return found && (found.agent || !isTabId(tab));
+    });
     if (elsewhere.length === 1) return withTab(elsewhere[0]!);
     if (elsewhere.length > 1) {
       return {
-        error: `Tab "${String(input.tab)}" matches tabs in several browsers (${elsewhere.map((d) => `${d.label} = ${d.deviceId}`).join(", ")}). Pass deviceId.`,
+        error: `Tab "${String(tab)}" matches tabs in several browsers (${elsewhere.map((d) => `${d.label} = ${d.deviceId}`).join(", ")}). Pass deviceId.`,
       };
     }
   }

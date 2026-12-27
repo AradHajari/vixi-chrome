@@ -643,6 +643,15 @@ describe("vixi-chrome MCP bridge", () => {
     });
     // Tab ids are per browser: an id the default lacks is not another browser's tab with the same number.
     expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "2" })).toEqual({ deviceId: "a" });
+    // Unless an agent works in that other tab: after a restart of the server the number is all that is left to go by.
+    const working = [
+      devices[0]!,
+      { ...devices[1]!, tabs: devices[1]!.tabs.map((t) => ({ ...t, agent: true })) },
+    ];
+    expect(resolveTarget({ devices: working, defaultDeviceId: "a", tab: 2 })).toEqual({
+      deviceId: "b",
+      tabId: 2,
+    });
     expect(resolveTarget({ devices, defaultDeviceId: "c" })).toHaveProperty("error");
     expect(resolveTarget({ devices, defaultDeviceId: null, deviceId: "c" })).toHaveProperty(
       "error",
