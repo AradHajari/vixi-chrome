@@ -260,7 +260,8 @@ const oneValue = (a: Args): Args => {
 const common = {
   deviceId: {
     type: "string",
-    description: "Paired browser id or label (default browser if omitted).",
+    description:
+      "Paired browser id or label. Default: the one with your tab, else the default browser.",
   },
 };
 const withTab = {
@@ -328,12 +329,16 @@ interface SessionTabState {
   run: string | undefined;
   current?: number;
   owned: number[];
+  /** Higher in the browser that the session worked in later. */
+  turn: number;
 }
 
 export function chromeTools(env: ToolEnv): ToolDef[] {
   const { bridge, store, codes, distPath, views } = env;
   /** Per-MCP-session tab affinity (sessionId -> deviceId -> { current, owned }), so concurrent agents stay isolated. */
   const sessions = new Map<string, Map<string, SessionTabState>>();
+
+  let turn = 0;
 
   const sessionState = (sessionId: string, deviceId: string): SessionTabState => {
     let byDevice = sessions.get(sessionId);
@@ -352,7 +357,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     let st = byDevice.get(deviceId);
     const run = bridge.run(deviceId);
     if (!st || (run && st.run && st.run !== run)) {
-      st = { run, owned: [] };
+      st = { run, owned: [], turn: 0 };
       byDevice.set(deviceId, st);
     }
     st.run ??= run;
@@ -364,12 +369,25 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       st.owned = st.owned.filter((id) => id !== tabId);
       st.owned.push(tabId);
     }
-    if (makeCurrent) st.current = tabId;
+    if (makeCurrent) [st.current, st.turn] = [tabId, ++turn];
   };
 
   const forgetTab = (st: SessionTabState, tabId: number) => {
     st.owned = st.owned.filter((id) => id !== tabId);
     if (st.current === tabId) st.current = undefined;
+  };
+
+  /** The browser with the session's own tab, or with its last one: that need not be the default browser. */
+  const homeOf = (sessionId: string, tab?: string | number): string | undefined => {
+    const homes = bridge.devices().flatMap(({ online, deviceId }) => {
+      if (!online) return [];
+      const { current, owned, turn } = sessionState(sessionId, deviceId);
+      const tabs = current === undefined ? owned : [current, ...owned];
+      return (tab === undefined ? tabs.length : tabs.includes(Number(tab)))
+        ? [{ deviceId, turn }]
+        : [];
+    });
+    return homes.sort((a, b) => b.turn - a.turn)[0]?.deviceId;
   };
 
   const outcomeErrorCode = (o: ToolOutcome): string | null => {
@@ -406,17 +424,24 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     const down = bridgeDown();
     if (down) return down;
     await bridge.waitForTabs(signal);
-    const tab = args.tab as string | number | undefined;
+    const tab = (args.tab === "" ? undefined : (args.tab ?? undefined)) as
+      string | number | undefined;
+    const isOwn = opts.sessionId && opts.tabArg !== false && (tab === undefined || isTabId(tab));
     const target = resolveTarget({
       devices: bridge.devices(),
       defaultDeviceId: store.read().defaultDeviceId,
-      deviceId: typeof args.deviceId === "string" && args.deviceId ? args.deviceId : undefined,
-      tab: tab === "" || tab === null ? undefined : tab,
+      deviceId:
+        typeof args.deviceId === "string" && args.deviceId
+          ? args.deviceId
+          : isOwn
+            ? homeOf(opts.sessionId!, tab)
+            : undefined,
+      tab,
     });
     if ("error" in target) return text(target.error, true);
     const payload = { ...extArgs };
     const st = opts.sessionId ? sessionState(opts.sessionId, target.deviceId) : null;
-    const explicitTab = opts.tabArg !== false && tab !== undefined && tab !== "";
+    const explicitTab = opts.tabArg !== false && tab !== undefined;
     if (explicitTab) {
       if (target.tabId !== undefined) payload.tab = target.tabId;
       else if (isTabId(tab)) payload.tab = Number(tab);

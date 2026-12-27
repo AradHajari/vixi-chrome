@@ -625,6 +625,52 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
     expect(calledTabs).toEqual([102]);
   });
 
+  it("a session goes on in the browser that has its tab, also when another one is the default", async () => {
+    const calls: string[] = [];
+    let next = 101;
+    const device = (deviceId: string) => ({
+      deviceId,
+      label: deviceId,
+      online: true,
+      // The other browser has a tab of the same number, which is not this session's.
+      tabs: deviceId === "main" ? [{ tabId: 101, url: "https://bank.test", title: "" }] : [],
+    });
+    const bridge = {
+      state: { kind: "listening", port: 19989 },
+      devices: () => [device("main"), device("second")],
+      run: () => "run",
+      waitForTabs: async () => undefined,
+      invoke: async (deviceId: string, tool: string, args: Record<string, unknown>) => {
+        calls.push(`${deviceId} ${tool} ${args.tab ?? ""}`.trim());
+        return { ok: true, result: tool === "browser.open" ? { tab: String(next++) } : {} };
+      },
+    };
+    const tools = chromeTools({
+      bridge: bridge as never,
+      store: { read: () => ({ defaultDeviceId: "main" }) } as never,
+      codes: {} as never,
+      distPath: "/x/dist",
+    });
+    const run = (name: string, args: Record<string, unknown>, session = "s1") =>
+      tools
+        .find((t) => t.name === name)!
+        .run(args, new AbortController().signal, session)
+        .then(() => calls.at(-1));
+
+    await run("chrome_open", { url: "https://a.test", deviceId: "second" });
+    expect(await run("chrome_snapshot", {})).toBe("second browser.snapshot 101");
+    expect(await run("chrome_snapshot", { tab: 101 })).toBe("second browser.snapshot 101");
+    // Another session means the default browser's.
+    expect(await run("chrome_snapshot", { tab: 101 }, "s2")).toBe("main browser.snapshot 101");
+    // A new tab opens in the default browser, and is then the one this session means.
+    expect(await run("chrome_open", { url: "https://b.test" })).toBe("main browser.open");
+    expect(await run("chrome_snapshot", {})).toBe("main browser.snapshot 102");
+    expect(await run("chrome_snapshot", { tab: "101" })).toBe("second browser.snapshot 101");
+    expect(await run("chrome_snapshot", {})).toBe("second browser.snapshot 101");
+    expect(await run("chrome_close", { tab: "101" })).toBe("second browser.close 101");
+    expect(await run("chrome_snapshot", {})).toBe("main browser.snapshot 102");
+  });
+
   it("browser.dialog returns not_allowed on Firefox/Zen where chrome.debugger is unavailable", async () => {
     const env = makeFakeEnv({ hasDebugger: false, browserName: "zen" });
     const err = await env.tools["browser.dialog"]!({ tab: "101", action: "accept" }, env.ctx).catch(
