@@ -230,6 +230,11 @@
       #stage img.old {
         opacity: 0.35;
       }
+      @media (prefers-reduced-motion: reduce) {
+        #stage img {
+          transition: none;
+        }
+      }
       [data-state="held"] #stage,
       [data-state="private"] #stage {
         height: 176px;
@@ -410,35 +415,35 @@
       <div id="deck" hidden>
         <article>
           <header>
-            <svg><use id="icon" /></svg>
+            <svg aria-hidden="true"><use id="icon" /></svg>
             <span id="title" role="heading" aria-level="2"></span>
             <span id="status" role="status"></span>
             <span class="space"></span>
             <button id="follow" type="button" hidden></button>
             <nav id="pages">
               <button id="prev" type="button">
-                <svg><use href="#i-prev" /></svg>
+                <svg aria-hidden="true"><use href="#i-prev" /></svg>
               </button>
               <button id="count" type="button"></button>
               <button id="close" type="button" hidden>
-                <svg><use href="#i-close" /></svg>
+                <svg aria-hidden="true"><use href="#i-close" /></svg>
               </button>
               <button id="next" type="button">
-                <svg><use href="#i-next" /></svg>
+                <svg aria-hidden="true"><use href="#i-next" /></svg>
               </button>
             </nav>
             <button id="full" type="button" hidden>
-              <svg><use href="#i-full" /></svg>
+              <svg aria-hidden="true"><use href="#i-full" /></svg>
             </button>
           </header>
           <div id="stage">
-            <div id="held" hidden><b></b><span></span></div>
+            <div id="held" role="status" hidden><b></b><span></span></div>
           </div>
           <div id="grid" hidden></div>
         </article>
       </div>
       <div id="line" hidden>
-        <svg><use href="#i-done" /></svg><span><b></b><span></span></span>
+        <svg aria-hidden="true"><use href="#i-done" /></svg><span><b></b><span></span></span>
       </div>
     </main>
     <script>
@@ -463,6 +468,7 @@
         full: "Full screen",
         small: "Exit full screen",
         close: "Close",
+        showAll: "Show all",
       };
       const say = (key, values = {}) =>
         (WORDS[key] ?? "").replace(/\{(\w)\}/g, (_, name) => values[name]);
@@ -531,8 +537,8 @@
 
       let toldSize;
       function size() {
-        const height = Math.ceil($("card").getBoundingClientRect().height);
         const isEmpty = $("deck").hidden && $("line").hidden;
+        const height = isEmpty ? 0 : Math.ceil($("card").getBoundingClientRect().height);
         if (isFull || (isEmpty && now.state !== "done") || height === toldSize) return;
         toldSize = height;
         send({ method: "ui/notifications/size-changed", params: { height } });
@@ -546,7 +552,7 @@
         else if (method === "ui/notifications/tool-result") {
           card ??= params._meta?.["vixi/card"] ?? 0;
           boot.views ??= params._meta?.["vixi/views"] ?? [];
-          for (const view of boot.views) names.set(view.id, view);
+          for (const view of boot.views) if (!names.has(view.id)) names.set(view.id, view);
           toldCard();
         } else if (method === "ui/resource-teardown") {
           leave("hidden");
@@ -599,6 +605,7 @@
 
       function draw() {
         const { state, views } = now;
+        const focused = document.activeElement;
         const isDone = state === "done";
         const view = views.find((v) => v.id === now.view);
         $("deck").hidden = isDone || !view;
@@ -629,6 +636,7 @@
         $("pages").hidden = views.length < 2;
         $("prev").hidden = $("next").hidden = $("count").hidden = isGrid;
         $("count").textContent = say("count", { n: views.indexOf(view) + 1, m: views.length });
+        $("count").ariaLabel = $("count").textContent + ", " + say("showAll");
         $("close").hidden = !isGrid;
         $("follow").hidden = isGrid || !picked || picked === now.current;
         $("held").hidden = !isAway;
@@ -647,6 +655,9 @@
         $("stage").hidden = isGrid || (!image && !isAway && !$("stage").style.length);
         $("grid").hidden = !isGrid;
         tiles();
+        // The button with the focus has made way for another.
+        if (focused !== document.body && !focused.checkVisibility())
+          $(isGrid ? "close" : "count").focus();
         size();
       }
 
@@ -848,6 +859,7 @@
         );
       }
       for (const id of ["prev", "next", "close"]) label(id, id);
+      $("count").title = say("showAll");
       $("follow").textContent = say("follow");
       $("follow").title = say("followMore");
       $("prev").onclick = () => turn(-1);
@@ -890,7 +902,10 @@
         context(host.hostContext);
         send({ method: "ui/notifications/initialized", params: {} });
         await cardKnown;
-        if (card) await follow();
+        if (card) return follow();
+        // The reply has its card already.
+        now.state = "done";
+        draw();
       }
       void start();
     </script>

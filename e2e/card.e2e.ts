@@ -59,6 +59,12 @@ it("three tabs are one card, and it follows the agent", async () => {
 
 it("shows them all, and the one that is picked until the user follows again", async () => {
   const card = chat.card(0);
+  const focused = () => card.locator(":focus").getAttribute("id");
+  await card.locator("#count").press("Enter");
+  await until(async () => (await focused()) === "close");
+  await until(async () => (await card.locator("#grid img").count()) === 3);
+  await card.locator("#close").press("Escape");
+  await until(async () => (await focused()) === "count");
   await card.locator("#count").click();
   await until(async () => (await card.locator("#grid img").count()) === 3);
   await card.locator("#grid button", { hasText: "Moving" }).click();
