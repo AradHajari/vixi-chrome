@@ -102,7 +102,8 @@ export function createMcpHandler(o: {
         inflight.get(params.requestId)?.abort(new Error("cancelled by the client"));
         return null;
       case "resources/list":
-        return ok({ resources: preview ? [preview.resource] : [] });
+        // The card's document is for the host, which knows it from the tools. In the list, the model might read it.
+        return ok({ resources: [] });
       case "resources/templates/list":
         return ok({ resourceTemplates: [] });
       case "resources/read":

@@ -9,12 +9,12 @@ import { ToolError, type ToolArgs, type ToolContext, type ToolFn } from "../disp
 import { type ToolDeps, num, str } from "./common";
 import { watched } from "./cursor";
 import { handoffs } from "./extra";
+import { blobToB64 } from "./screenshot";
 import { assertScriptable, sleep } from "./tabs";
 
 /** Between two pictures: the connection has room for the agent's answers too. */
 const FRAME_MS = 40;
-/** The second and third are for a tab whose pictures are too large to send. */
-const QUALITY = [90, 60, 30] as const;
+const QUALITY = 90;
 /** How long the tab has to look the same before the picture with every pixel is worth its size. */
 const STILL_MS = 600;
 /** How often to see whether Vixi still has the tab, and to try again when there is no telling what it looks like. */
@@ -30,6 +30,22 @@ const MAX_SIZE = 3_000_000;
 async function hashOf(data: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(data));
   return btoa(String.fromCharCode(...new Uint8Array(digest).subarray(0, 12)));
+}
+
+/** The picture, or if it is too large to send, one that is not. */
+async function fitting(data: string): Promise<string> {
+  while (data.length > MAX_SIZE) {
+    const image = await createImageBitmap(
+      await (await fetch(`data:image/jpeg;base64,${data}`)).blob(),
+    );
+    const half = new OffscreenCanvas(Math.ceil(image.width / 2), Math.ceil(image.height / 2));
+    half.getContext("2d")!.drawImage(image, 0, 0, half.width, half.height);
+    image.close();
+    data = await blobToB64(
+      await half.convertToBlob({ type: "image/jpeg", quality: QUALITY / 100 }),
+    );
+  }
+  return data;
 }
 
 /** Whether Vixi is using the tab, the user has it, or it shows what Vixi may not read. Undefined: Vixi has let go of it. */
@@ -118,17 +134,15 @@ class Cast {
 export function lookTools(d: ToolDeps): Record<string, ToolFn> {
   const { cdp, workspace } = d;
   const casts = new Map<number, Cast>();
-  /** How often the pictures of a tab have been too large. */
-  const heavy = new Map<number, number>();
 
   cdp.listen((id, method, params) => {
     const cast = casts.get(id);
     if (!cast) return;
     // Another page: what is still on its way may be of the one before.
-    if (method === "Page.frameNavigated" && !(params.frame as { parentId?: string }).parentId) {
+    if (method === "Page.frameNavigated" && !(params.frame as { parentId?: string }).parentId)
       cast.end();
-      heavy.delete(id);
-    }
+    // The same document may show something else at another address. It need not have drawn that yet.
+    if (method === "Page.navigatedWithinDocument") cast.skip();
     if (method !== "Page.screencastFrame") return;
     // For a moment, for a screenshot of the agent's, Vixi's border may be off the page.
     if (workspace.isBare(id)) cast.skip();
@@ -141,15 +155,21 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
     casts.get(id)?.end();
     casts.delete(id);
   };
-  cdp.onDetach((id) => {
-    drop(id);
-    heavy.delete(id);
-  });
+  cdp.onDetach(drop);
 
+  const hasDialog = (id: number) => cdp.hasLog(id) && !!cdp.log(id).dialog;
   const stop = async (id: number) => {
+    const cast = casts.get(id);
+    // Under a dialog Chrome cannot be told to: it is once that has gone.
+    if (cast && hasDialog(id)) {
+      cast.end();
+      return stopLater(id, cast);
+    }
     drop(id);
     await cdp.peek(id, "Page.stopScreencast", {}).catch(() => undefined);
   };
+  const stopLater = (id: number, cast: Cast) =>
+    cast.keep(() => void (casts.get(id) === cast && stop(id)));
   const castOf = async (tab: chrome.tabs.Tab, px: number): Promise<Cast> => {
     const id = tab.id!;
     let cast = casts.get(id);
@@ -163,12 +183,11 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
         // Nobody would stop it.
         if (mine.isOver) throw new Error("no longer wanted");
         mine.isOn = true;
-        const params = { format: "jpeg", quality: qualityOf(id) };
         const size = { maxWidth: px, maxHeight: MOST_PX };
-        await cdp.peek(id, "Page.startScreencast", { ...params, ...size });
+        await cdp.peek(id, "Page.startScreencast", { format: "jpeg", quality: QUALITY, ...size });
       })();
     }
-    cast.keep(() => void (casts.get(id) === cast && stop(id)));
+    stopLater(id, cast);
     await cast.ready.catch((e: unknown) => {
       cast.end();
       throw e;
@@ -176,18 +195,21 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
     return cast;
   };
 
-  const qualityOf = (id: number) => QUALITY[Math.min(heavy.get(id) ?? 0, QUALITY.length - 1)]!;
   const capture = async (id: number, options: { format: string; quality?: number }) => {
     const params = { ...options, fromSurface: true, optimizeForSpeed: true };
-    return (await cdp.peek<{ data: string }>(id, "Page.captureScreenshot", params)).data;
+    const isBare = workspace.isBare(id);
+    const { data } = await cdp.peek<{ data: string }>(id, "Page.captureScreenshot", params);
+    if (isBare || workspace.isBare(id)) throw new Error("Vixi's border was off the page");
+    return data;
   };
-  /** The picture with every pixel. Without `data` it is too large, and the one that is out has to do. */
-  const sharpest = async (id: number, hash: string) => {
-    let mime = "image/png";
-    let data = await capture(id, { format: "png" });
-    if (data.length > MAX_SIZE)
-      [mime, data] = ["image/jpeg", await capture(id, { format: "jpeg", quality: 98 })];
-    return { hash, sharp: true, ...(data.length > MAX_SIZE ? {} : { mime, data }) };
+  /** The picture with every pixel, or as many as can be sent. */
+  const sharpest = async (id: number) => {
+    const data = await capture(id, { format: "png" });
+    if (data.length <= MAX_SIZE) return { mime: "image/png", data };
+    return {
+      mime: "image/jpeg",
+      data: await fitting(await capture(id, { format: "jpeg", quality: 98 })),
+    };
   };
 
   /** A picture that is not the one `seen`, if there is one within `ms`. */
@@ -200,11 +222,6 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
     const end = Date.now() + ms;
     for (;;) {
       const { frame } = cast;
-      if (frame && frame.data.length > MAX_SIZE) {
-        heavy.set(id, (heavy.get(id) ?? 0) + 1);
-        cast.end();
-        throw new Error("too large to send");
-      }
       const hash = await frame?.hash;
       if (cast.isOver) throw new Error("another page, or another turn");
       let wait = end - Date.now();
@@ -212,15 +229,15 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
         const rest = cast.sentAt + FRAME_MS - Date.now();
         if (rest <= 0) {
           cast.sentAt = Date.now();
-          return { hash, sharp: false, mime: "image/jpeg", data: frame.data };
+          return { hash, sharp: false, mime: "image/jpeg", data: await fitting(frame.data) };
         }
         wait = rest;
       } else if (frame && !seen.sharp) {
         const still = frame.since + STILL_MS - Date.now();
         if (still <= 0) {
-          const picture = await sharpest(id, seen.hash);
+          const picture = await sharpest(id);
           // Otherwise it has moved again, and that is on its way.
-          if (cast.frame === frame) return picture;
+          if (cast.frame === frame) return { hash: seen.hash, sharp: true, ...picture };
           continue;
         }
         wait = Math.min(wait, still);
@@ -230,10 +247,10 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
       else {
         // Chrome draws nothing by itself, as nothing moves.
         const { skips } = cast;
-        const data = await capture(id, { format: "jpeg", quality: qualityOf(id) });
-        // Unless something has moved after all, or Vixi's border was off the page.
-        if (!cast.frame && skips === cast.skips && !workspace.isBare(id)) cast.take(data);
-        else if (!cast.frame) return undefined;
+        const data = await capture(id, { format: "jpeg", quality: QUALITY });
+        // Unless something has moved after all.
+        if (!cast.frame && skips === cast.skips) cast.take(data);
+        else if (!cast.frame) throw new Error("no telling what it looks like");
       }
     }
   };
@@ -256,7 +273,7 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
           return { state: now ?? "gone" };
         }
         // Under a dialog nothing moves, and Chrome takes no pictures.
-        const isPaused = cdp.hasLog(id) && !!cdp.log(id).dialog;
+        const isPaused = hasDialog(id);
         let isSame = isPaused;
         if (!isPaused && !workspace.isBare(id) && cdp.isAttached(id)) {
           watched(id);

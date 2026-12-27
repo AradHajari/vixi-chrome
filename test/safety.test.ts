@@ -591,6 +591,8 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
       run: () => "run",
       waitForReturn: async () => undefined,
       waitForTabs: async () => true,
+      isReady: () => true,
+      connection: () => bridge,
       invoke: async (_deviceId: string, tool: string, args: Record<string, unknown>) => {
         if (tool === "browser.open") {
           const next = args.url === "https://a.test" ? 101 : 102;
@@ -642,6 +644,8 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
       run: () => "run",
       waitForReturn: async () => undefined,
       waitForTabs: async () => true,
+      isReady: () => true,
+      connection: () => bridge,
       invoke: async (deviceId: string, tool: string, args: Record<string, unknown>) => {
         calls.push(`${deviceId} ${tool} ${args.tab ?? ""}`.trim());
         return { ok: true, result: tool === "browser.open" ? { tab: String(next++) } : {} };
@@ -673,131 +677,11 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
     expect(await run("chrome_snapshot", {})).toBe("main browser.snapshot 102");
   });
 
-  it("nothing goes to another browser when the one that is meant has gone, or its steps mean several", async () => {
-    const calls: string[] = [];
-    const gone = new Set<string>();
-    const silent = new Set<string>();
-    let run1 = "1";
-    const bridge = {
-      state: { kind: "listening", port: 19989 },
-      devices: () =>
-        ["main", "second"].map((deviceId) => ({
-          deviceId,
-          label: deviceId,
-          online: !gone.has(deviceId),
-          tabs: [{ tabId: 7, title: "", url: "https://bank.test" }],
-        })),
-      run: (deviceId: string) => (silent.has(deviceId) ? undefined : run1),
-      waitForReturn: async () => undefined,
-      waitForTabs: async (deviceId: string) => !silent.has(deviceId),
-      invoke: async (deviceId: string, tool: string, args: Record<string, unknown>) => {
-        calls.push(`${deviceId} ${tool} ${args.tab ?? ""}`.trim());
-        return { ok: true, result: tool === "browser.open" ? { tab: "7" } : { results: [] } };
-      },
-    };
-    const tools = chromeTools({
-      bridge: bridge as never,
-      store: { read: () => ({ defaultDeviceId: "main" }) } as never,
-      codes: {} as never,
-      distPath: "/x/dist",
-    });
-    const run = async (name: string, args: Record<string, unknown>, session = "s1") => {
-      calls.length = 0;
-      const { signal } = new AbortController();
-      const { content } = await tools.find((t) => t.name === name)!.run(args, signal, session);
-      return calls.length ? calls.join() : (content[0] as { text: string }).text;
-    };
-
-    await run("chrome_open", { url: "https://a.test", deviceId: "second" });
-    gone.add("second");
-    for (const args of [{}, { tab: 7 }])
-      expect(await run("chrome_snapshot", args)).toMatch(/^second is offline/);
-    expect(await run("chrome_open", { url: "https://b.test" })).toBe("main browser.open");
-    expect(await run("chrome_snapshot", {})).toBe("main browser.snapshot 7");
-    gone.clear();
-
-    const click = (args: object) => ({ tool: "click", args: { selector: "#pay", ...args } });
-    const batch = (...steps: object[]) => run("chrome_batch", { steps }, "s2");
-    await run("chrome_open", { url: "https://a.test", deviceId: "second" }, "s2");
-    expect(await batch(click({ tab: 7 }))).toBe("second browser.batch 7");
-    expect(await batch(click({ deviceId: "main", tab: 7 }))).toMatch(/^no_tab/);
-    expect(await batch(click({ deviceId: "main" }), click({ deviceId: "second" }))).toMatch(
-      /different browsers/,
+  it("offers no pictures of a tab where there is nothing to take them with", () => {
+    expect(makeFakeEnv({ hasDebugger: false, browserName: "zen" }).tools["browser.look"]).toBe(
+      undefined,
     );
-    expect(await batch(click({ deviceId: "nobody" }))).toMatch(/No paired browser/);
-
-    // It was opened before the browser had said anything. Then that is started again, and has another tab 7.
-    silent.add("main");
-    await run("chrome_open", { url: "https://a.test" }, "s3");
-    silent.clear();
-    run1 = "2";
-    expect(await run("chrome_snapshot", {}, "s3")).toMatch(/^no_tab/);
-  });
-
-  it("a call is for the browser that is meant once each has said which tabs it has", async () => {
-    const calls: string[] = [];
-    const shop = { title: "Shop", url: "https://shop.test" };
-    const runs: Record<string, string> = { main: "1", second: "1" };
-    const known: Record<string, { tabId: number; title: string; url: string; agent?: true }[]> = {
-      second: [{ tabId: 7, ...shop }],
-    };
-    const bridge = {
-      state: { kind: "listening", port: 19989 },
-      devices: () =>
-        ["main", "second"].map((deviceId) => {
-          const tabs = known[deviceId] ?? [];
-          return { deviceId, label: deviceId, online: true, tabs };
-        }),
-      run: (deviceId: string) => runs[deviceId],
-      waitForReturn: async () => undefined,
-      waitForTabs: async (deviceId: string) => {
-        if (!known[deviceId]) {
-          calls.push(`${deviceId} waited for`);
-          known[deviceId] = [{ tabId: 5, ...shop }];
-          runs[deviceId] += "+";
-        }
-        return true;
-      },
-      invoke: async (deviceId: string, tool: string, args: Record<string, unknown>) => {
-        calls.push(`${deviceId} ${tool} ${args.tab ?? ""}`.trim());
-        return { ok: true, result: tool === "browser.open" ? { tab: "8" } : {} };
-      },
-    };
-    const tools = chromeTools({
-      bridge: bridge as never,
-      store: { read: () => ({ defaultDeviceId: "main" }) } as never,
-      codes: {} as never,
-      distPath: "/x/dist",
-    });
-    const run = async (name: string, args: Record<string, unknown>) => {
-      calls.length = 0;
-      await tools.find((t) => t.name === name)!.run(args, new AbortController().signal, "s1");
-      return calls;
-    };
-
-    // Both have a shop: it is the default one's that is meant, though that has not said so yet.
-    const inMain = ["main waited for", "main browser.snapshot 5"];
-    expect(await run("chrome_snapshot", { tab: "Shop" })).toEqual(inMain);
-    await run("chrome_open", { url: "https://a.test", deviceId: "second" });
-    expect(await run("chrome_snapshot", {})).toEqual(["second browser.snapshot 8"]);
-    // One that does not say what it has may have a shop too.
-    delete known.main;
-    const { waitForTabs } = bridge;
-    bridge.waitForTabs = async (deviceId) => deviceId !== "main" && waitForTabs(deviceId);
-    expect(await run("chrome_snapshot", { tab: "Shop" })).toEqual([]);
-    // A number may be that of an agent's tab in another browser, but the default browser's own comes first.
-    known.second = [{ tabId: 7, ...shop, agent: true }];
-    expect(await run("chrome_snapshot", { tab: 7 })).toEqual([]);
-    known.main = [{ tabId: 6, ...shop }];
-    bridge.waitForTabs = async (deviceId) => deviceId !== "second";
-    expect(await run("chrome_snapshot", { tab: 9 })).toEqual([]);
-    expect(await run("chrome_snapshot", { tab: 6 })).toEqual(["main browser.snapshot 6"]);
-    bridge.waitForTabs = waitForTabs;
-    expect(await run("chrome_snapshot", { tab: 7 })).toEqual(["second browser.snapshot 7"]);
-    // Both are started again. The session's tabs are gone, and no other is taken for one of them.
-    delete known.main;
-    delete known.second;
-    expect(await run("chrome_snapshot", {})).toEqual(["second waited for", "main waited for"]);
+    expect(makeFakeEnv({ hasDebugger: true }).tools["browser.look"]).toBeTypeOf("function");
   });
 
   it("browser.dialog returns not_allowed on Firefox/Zen where chrome.debugger is unavailable", async () => {

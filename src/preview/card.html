@@ -715,6 +715,18 @@
         if (!now.state && id) now = { ...now, state: hidden, views, view: id, current: id };
         draw();
       }
+      /** When the last answer came, and what follows when there is none any more, also while a question is still open. */
+      let answeredAt;
+      let over;
+      function heard() {
+        answeredAt = Date.now();
+        clearTimeout(over);
+        over = setTimeout(finish, OVER_MS);
+      }
+      function finish() {
+        now = { ...now, state: "done", views: [...names.values()], version: "" };
+        draw();
+      }
       function lose() {
         expect();
         if (/live|late/.test(now.state)) now = { ...now, state: "lost", version: "" };
@@ -723,15 +735,16 @@
 
       /** One question at a time, for as long as somebody can see the card. */
       async function follow() {
-        let answeredAt = Date.now();
+        heard();
         let isFailing = false;
         let isKnown = false;
         let painting;
         while (!isOver) {
           if (!isSeen()) {
+            clearTimeout(over);
             leave(document.hidden ? "hidden" : "scrolled");
             await woken();
-            answeredAt = Date.now();
+            heard();
             continue;
           }
           const slow = isKnown ? setTimeout(lose, SLOW_MS) : setTimeout(expect, FIRST_MS);
@@ -753,7 +766,7 @@
               isAnswered = !!answer;
             }
             if (!isAnswered) continue;
-            answeredAt = Date.now();
+            heard();
             isFailing = false;
             isKnown = true;
           } catch ({ message }) {
@@ -762,17 +775,16 @@
             isFailing = true;
             const silent = Date.now() - answeredAt;
             const isStopped = /not running|unknown resource/i.test(message);
-            const isGone = silent > (isStopped ? LOST_MS : OVER_MS);
-            if (isGone || (isStopped && !isKnown)) {
-              isOver = isStopped;
-              now = { ...now, state: "done", views: [...names.values()], version: "" };
-              draw();
+            if (isStopped && (!isKnown || silent > LOST_MS)) {
+              isOver = true;
+              finish();
             } else if (silent > LOST_MS) lose();
-            await Promise.race([sleep(isGone ? 10_000 : 500), woken()]);
+            await Promise.race([sleep(now.state === "done" ? 10_000 : 500), woken()]);
           } finally {
             clearTimeout(slow);
           }
         }
+        clearTimeout(over);
       }
 
       function pick(id) {
@@ -806,6 +818,7 @@
           const seen = $("tile-" + id)?.dataset.seen;
           const answer = await Promise.race([ask({ view: id, seen, small: 1 }), woken()]);
           if (!answer) return false;
+          heard();
           if (!isGrid || !isSeen()) return true;
           const { views, current, final, picture: taken } = answer;
           // Its state is that of one tile.
@@ -869,6 +882,8 @@
       $("follow").onclick = () => pick(now.current);
       $("full").onclick = () => setFull(!isFull);
       addEventListener("keydown", ({ key }) => {
+        // Of the line that is left there is nothing to turn.
+        if (isOver || now.state === "done") return;
         if (isGrid) key === "Escape" && setGrid(false);
         else if (now.views.length > 1 && /^Arrow(Left|Right)$/.test(key))
           turn((key === "ArrowRight") === (document.documentElement.dir !== "rtl") ? 1 : -1);

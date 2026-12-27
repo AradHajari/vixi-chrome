@@ -2,7 +2,7 @@
 
 While an agent works in a tab or an app, the chat shows it: a card with the real picture of that tab or window, with
 Vixi's own border, cursor and bar in it. When the user sees neither the chat nor the real thing, the same picture is in a
-small [floating window](#the-floating-window) (on a Mac with Vixi Computer Use).
+small [floating window](#the-floating-window) (with Vixi Computer Use, on macOS and Windows).
 
 ## Rules
 
@@ -47,7 +47,8 @@ and there is no polling interval to tune. A viewer has one question open: the ne
 
 While things move, pictures are JPEG at quality 90, up to 25 a second for a tab, and no wider than the largest card that
 shows them has pixels (`px`): more would only make them late. Once the view has looked the same for 0.6 seconds, it follows
-as PNG with every pixel. A PNG over 3 MB is sent as JPEG at quality 98 instead. Each picture says how wide the real thing is,
+as PNG with every pixel. A PNG over 3 MB is sent as JPEG at quality 98 instead, and any picture still over that at half
+the size. Each picture says how wide the real thing is,
 so that a small window is not blown up to the width of the card.
 
 Chrome sends the frames of a tab as it draws them (`Page.startScreencast`), and none while nothing changes. That is also so
@@ -65,8 +66,10 @@ tab. When the browser was closed and opened again, none of its tabs belongs to a
 T3 Code and Vixi show a card for every finished call of a tool that names a `ui://` document, and read that document once
 per call. If the read answers with no document, they show a plain tool row. So every tool that works in a tab or window
 names the document, and the session hands it out once per reply (`claim`), when there is a first picture or after 1.5
-seconds without one. This is on with `VIXI_PREVIEW_HOST=t3`, which Vixi Computer Use's `install --write` sets, and in every
-server that T3 Code starts with its own environment (`T3CODE_THREAD_ID`).
+seconds without one, and not at all when the call has used nothing that can be seen. This is on in every server that T3 Code
+or Vixi starts, which has `T3CODE_THREAD_ID` in its environment. `VIXI_PREVIEW_HOST=t3` turns it on elsewhere.
+
+The list of resources is empty. Hosts know the document from the tools, and a model that read it would take the card.
 
 Other hosts read the document once and use it for every call. There only the tools that open something name it, the result
 says which card it is (`_meta["vixi/card"]`), and a card that is not the live one takes no space.
@@ -81,8 +84,8 @@ It belongs to Vixi Computer Use, which is what can draw on the screen, on a Mac 
 well when both run as one server (`--chrome`). As long as there is work, the MCP server says what its agent is in, and
 sends pictures only when asked. What is on the screens decides whether it shows: not while the app with the chat is in
 front, not while the real window can be seen or the browser window with the tab on top (its `bounds`), not over a film,
-slides or a call, and not while the screen is locked, shared or recorded. In a client that can show no card, it shows in
-front of that too.
+slides or a call, and not while the screen is locked, shared or recorded. In a client that shows no card, such as an agent
+in a terminal, it shows in front of that too.
 
 It is one window for all chats, never takes the keyboard, and stays in the corner it was dragged to. A click on the picture
 brings the real thing forward. × hides it for the rest of the reply.

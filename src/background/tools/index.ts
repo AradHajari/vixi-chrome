@@ -580,7 +580,8 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
   for (const [name, fn] of Object.entries(all))
     if (name !== "browser.evaluate")
       all[name] = async (args, ctx) => redactUrlFields(await fn(args, ctx));
-  return Object.assign(all, lookTools(d));
+  // Without the debugger, as in Firefox, there is nothing to look with.
+  return Object.assign(all, cdp.supported ? lookTools(d) : {});
 }
 
 export { isRestrictedUrl };

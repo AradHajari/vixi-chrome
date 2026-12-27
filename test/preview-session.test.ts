@@ -500,7 +500,7 @@ const app = (perCall: boolean) => {
 
 it("per call: the document of the first call of a turn is the card, and the others have none", async () => {
   const { made, run, read } = app(true);
-  const { uri } = made.resource;
+  const { uri } = made;
   const work = (name: string, turn: string) =>
     settle(made.work(name, { "x-codex-turn-metadata": JSON.stringify({ turn_id: turn }) }, run));
   await work("chrome_status", "1");
@@ -519,7 +519,7 @@ it("per call: the document of the first call of a turn is the card, and the othe
 
 it("elsewhere: one document for all, and the result says which card it is", async () => {
   const { made, run, read } = app(false);
-  const { uri } = made.resource;
+  const { uri } = made;
   const first = await settle(made.work("chrome_open", undefined, run));
   expect(first).toMatchObject({ _meta: { "vixi/card": 1 } });
   expect(await settle(made.work("chrome_open", undefined, run))).toMatchObject({
@@ -561,4 +561,55 @@ it("a card of an earlier connection is over, and nothing else can be read", asyn
   const old = `ui://vixi-preview/${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}/look?card=1`;
   expect(JSON.parse((await read(old))!)).toMatchObject({ state: "done", final: true });
   await expect(made.read("file:///etc/passwd")).rejects.toThrow("Unknown resource");
+});
+
+it("says soon that there is no card when a call has used nothing that can be seen", async () => {
+  const { tabs, session, work } = start();
+  const { end } = session.begin("1", true);
+  end();
+  const at = Date.now();
+  expect(await settle(session.claim())).toBeUndefined();
+  expect(Date.now() - at).toBeLessThan(700);
+  // The next call has it, also when the list is a little late.
+  session.begin("1", true).end();
+  const claimed = session.claim();
+  await pass(300);
+  tabs.use("t");
+  expect(await settle(claimed)).toMatchObject({ card: 1, views: [{ id: "t" }] });
+  await work("t", "2");
+  // One that does not answer may have something.
+  tabs.list = [];
+  tabs.isSilent = true;
+  session.begin("3", true).end();
+  const later = Date.now();
+  expect(await settle(session.claim())).toBeUndefined();
+  expect(Date.now() - later).toBeGreaterThanOrEqual(1500);
+});
+
+it("asks for no lists once the work is over, until it goes on", async () => {
+  const { tabs, session, work } = start();
+  const views = vi.spyOn(tabs, "views");
+  await work("t");
+  await pass(91_000);
+  const over = await settle(session.look(ask()));
+  expect(over.state).toBe("done");
+  views.mockClear();
+  const waiting = session.look(ask({ version: over.version }));
+  await pass(4000);
+  expect(views.mock.calls.length).toBeLessThan(2);
+  await work("t");
+  // It has another card now.
+  expect((await settle(waiting)).final).toBe(true);
+});
+
+it("takes a client that never asks for the document for one without a card", async () => {
+  for (const isChat of [true, false]) {
+    const { made, run, read } = app(true);
+    expect(made.hasCard).toBe(true);
+    await settle(made.work("chrome_open", undefined, run));
+    expect(made.hasCard).toBe(true);
+    if (isChat) await read(made.uri);
+    await pass(6000);
+    expect(made.hasCard).toBe(isChat);
+  }
 });

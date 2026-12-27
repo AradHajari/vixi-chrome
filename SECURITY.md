@@ -59,6 +59,19 @@ daemon's while it runs). You will get an answer within a week.
 - **Screenshots target one tab by ID**, never the tab in front. If the address changes during a capture on Firefox or
   Zen, the image is discarded. Chromium without a debugger refuses to capture.
 
+## The live preview
+
+In T3 Code, Vixi and other apps that show MCP Apps, the chat has [a live picture](docs/PREVIEW.md) of the tab your agent
+works in.
+
+- **Everyone who has the chat open sees it**, on every device: your phone too, if the chat is open there. It is the tab
+  as you would see it, signed in and **not redacted**.
+- **Take over**, **Stop**, a handoff and pages Vixi may not read remove the picture at once. It returns when Vixi works
+  in the tab again.
+- **Vixi stores no picture** and sends them nowhere but to the app with the chat, over the connection that runs the
+  agent's tools. The agent's model does not get them. Its own screenshots are separate.
+- Only tabs an agent has worked in are shown, and only while it does: 90 seconds after its last call the picture is gone.
+
 ## Uploads
 
 The `cli.mjs` process reads the files, on the machine it runs on: at most 10 files and 50 MiB in total. Paths must be

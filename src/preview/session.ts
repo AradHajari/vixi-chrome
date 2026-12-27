@@ -118,6 +118,8 @@ export interface Glance {
 /** The longest an answer waits for something new, and for the first picture of a view. */
 const WAIT_MS = 5000;
 const FIRST_MS = 1500;
+/** A tab or a window that a call has used is known this long after its end. */
+const SETTLED_MS = 350;
 /** How often the sources are asked what there is, while somebody looks. */
 const REFRESH_MS = 250;
 /** The longest one look waits for something new, and the longest it may take. */
@@ -272,6 +274,8 @@ export class PreviewSession {
   private readonly viewers = new Map<string, Viewer>();
   private readonly sources: readonly Source[];
   private readonly known: View[][];
+  /** When each source was asked for the last list it has given. */
+  private readonly heardAt: number[];
   private readonly reading: Array<Promise<void> | undefined> = [];
   private refreshedAt = 0;
   private readonly waiting = new Set<() => void>();
@@ -279,6 +283,7 @@ export class PreviewSession {
   constructor(sources: readonly Source[]) {
     this.sources = sources;
     this.known = sources.map(() => []);
+    this.heardAt = sources.map(() => 0);
   }
 
   /**
@@ -315,7 +320,7 @@ export class PreviewSession {
     card = this.card,
     { isBlank = false, signal }: { isBlank?: boolean; signal?: AbortSignal | undefined } = {},
   ): Promise<{ card: number; views: Shown[] } | undefined> {
-    const until = Date.now() + FIRST_MS;
+    const start = Date.now();
     this.changed(true);
     for (;;) {
       await this.refresh();
@@ -324,13 +329,16 @@ export class PreviewSession {
       const feed = view?.state === "live" ? this.feed(view) : undefined;
       // Nothing to wait for: the user has it, or it is private.
       if (view && this.stateOf(view) !== "live" && !isBlank) return undefined;
-      const isLate = Date.now() >= until;
+      const isLate = Date.now() >= start + FIRST_MS;
+      // Whatever the call did, it was nothing that can be seen.
+      const isNothing =
+        !view && !this.running && this.heardAt.every((at) => at >= start + SETTLED_MS);
       // A page may take long to draw itself: rather a card without a picture than none for the whole reply.
       if (view && (isBlank || feed?.picture || (feed && isLate))) {
         this.due = false;
         return { card, views: [...this.names.values()] };
       }
-      if (isLate) return undefined;
+      if (isLate || isNothing) return undefined;
       feed?.want("", LINGER_MS);
       await this.change(REFRESH_MS);
     }
@@ -357,7 +365,8 @@ export class PreviewSession {
       const isCard = ask.card !== undefined && answer.state !== "done";
       viewer.until = isCard ? Date.now() + GLANCE_MS : 0;
       if (answer.final || waited >= ms || (isNew && !isEarly)) return answer;
-      void this.refresh();
+      // Once the work is over there is nothing new until a call starts, which wakes this.
+      if (!this.isOver) void this.refresh();
       await this.change(Math.min(REFRESH_MS, ms - waited));
     }
     if (viewer.ask === ask) viewer.until = 0;
@@ -500,9 +509,11 @@ export class PreviewSession {
   }
 
   private async read(i: number): Promise<void> {
+    const at = Date.now();
     const late = new Promise<undefined>((resolve) => void setTimeout(resolve, SOURCE_MS));
     const views = await Promise.race([this.sources[i]!.views().catch(() => undefined), late]);
     if (!views) return;
+    this.heardAt[i] = at;
     this.known[i] = views;
     this.arrange();
   }

@@ -74,7 +74,7 @@ export class Views {
   }
 
   private open(session: string, device: string, tab: number): Visit | undefined {
-    const run = this.bridge.run(device);
+    const run = this.bridge.canLook(device) ? this.bridge.run(device) : undefined;
     return run
       ? { id: randomUUID(), session, device, tab, run, call: 0, at: 0, title: "", state: "live" }
       : undefined;

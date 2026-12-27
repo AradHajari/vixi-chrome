@@ -19,6 +19,9 @@ const browser = () => {
     run: () => state.run,
     waitForReturn: async () => undefined,
     waitForTabs: async () => true,
+    isReady: () => true,
+    canLook: () => true,
+    connection: () => state,
     devices: () => [{ deviceId: "d", online: !!state.run, tabs: state.run ? state.tabs : [] }],
     invoke: async (_: string, tool: string, args: object): Promise<ToolOutcome> => {
       state.asked.push([tool, args]);
@@ -53,6 +56,14 @@ it("lists the tabs a connection works in, while Vixi is using them", () => {
     { title: "example.com", state: "live" },
   ]);
   state.tabs = [tab(1, "One")];
+  expect(views.list("a")).toEqual([]);
+});
+
+it("has nothing to show of a browser that cannot take pictures", () => {
+  const { state, tab, use, views, bridge } = browser();
+  bridge.canLook = () => false;
+  state.tabs = [tab(1, "One", "on")];
+  use("a", 1);
   expect(views.list("a")).toEqual([]);
 });
 

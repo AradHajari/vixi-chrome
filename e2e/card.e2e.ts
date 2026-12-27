@@ -158,9 +158,19 @@ it("ends as a line with every name, also when that is said while all are shown",
   await card.locator("#count").click();
   opened.push(tabOf(await open("moving", "c2")));
   await until(async () => (await card.locator("#grid img").count()) === 3);
+  await press("Fixture widgets", "takeover");
+  await until(async () => (await card.locator("#grid img").count()) === 2);
   chat.lost(true);
   await until(async () => await card.locator("#line").isVisible());
   expect(await text(card, "#line")).toMatch(/Moving\s*and 2 more/);
+  // The arrow keys, which the frame still gets, have nothing left to turn.
+  await card.locator("body").evaluate(() => {
+    for (const key of ["ArrowRight", "ArrowRight"])
+      dispatchEvent(new KeyboardEvent("keydown", { key }));
+  });
+  expect(await card.locator("#line").isVisible()).toBe(true);
+  expect(await card.locator("#deck").isVisible()).toBe(false);
+  await press("Fixture widgets", "handback");
   chat.lost(false);
   for (const tab of opened) await chat.call("chrome_close", { tab }, "c2");
 });
@@ -176,5 +186,21 @@ it("says at least what it is about when its first answer does not come", async (
   chat.silent(false);
   await until(async () => (await pictures(card)) === 1);
   expect(await text(card, "#status")).toBe("Live");
+  expect(chat.errors).toEqual([]);
+});
+
+it("shows no picture that is older than half a minute, also while a question is still open", async () => {
+  await chat.page.clock.install();
+  await open("widgets", "e");
+  const card = chat.card(5);
+  await until(async () => (await pictures(card)) === 1);
+  chat.silent(true);
+  await until(async () => (await text(card, "#status")) === "Reconnecting");
+  expect(await pictures(card)).toBe(1);
+  await chat.page.clock.fastForward(30_000);
+  await card.locator("#line").waitFor({ timeout: 3000 });
+  expect(await pictures(card)).toBe(0);
+  chat.silent(false);
+  await until(async () => (await pictures(card)) === 1);
   expect(chat.errors).toEqual([]);
 });

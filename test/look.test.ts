@@ -71,6 +71,11 @@ function browser() {
       if ("dialog" in next) ({ dialog } = next);
     },
     frame,
+    /** The same document at another address, which it has not drawn yet. */
+    go: (next: string) => {
+      page = next;
+      emit(7, "Page.navigatedWithinDocument", { frameId: "main", url: "" });
+    },
     navigated: () => emit(7, "Page.frameNavigated", { frame: { id: "main" } }),
     show: (next: string) => {
       page = next;
@@ -247,26 +252,75 @@ it("lets Chrome send frames only while somebody looks", async () => {
   expect(said.at(-1)).toMatchObject(["startScreencast", { maxWidth: 800 }]);
 });
 
-it("has smaller frames sent of a tab whose frames are too large", async () => {
+/** Pictures of `data` that are half as wide each time, and weigh a quarter. */
+function shrinks() {
+  const sizes: number[] = [];
+  vi.stubGlobal("fetch", async (url: string) => ({ blob: async () => url.split(",")[1] }));
+  const close = () => undefined;
+  vi.stubGlobal("createImageBitmap", async (data: string) => ({ width: data.length, close }));
+  vi.stubGlobal(
+    "OffscreenCanvas",
+    class {
+      private size = 0;
+      getContext = () => ({
+        drawImage: ({ width }: { width: number }) => sizes.push((this.size = width / 4)),
+      });
+      convertToBlob = async () => new Blob(["x".repeat((this.size * 3) / 4)]);
+    },
+  );
+  return sizes;
+}
+
+it("makes a picture that is too large to send smaller, without asking Chrome again", async () => {
   const { said, show, look } = browser();
+  const sizes = shrinks();
   const { hash } = await look();
-  show("x".repeat(3_100_000));
-  const next = look({ hash });
-  await vi.advanceTimersByTimeAsync(100);
-  const starts = said.filter(([method]) => method === "startScreencast");
-  expect(starts.map(([, { quality }]) => quality).slice(0, 3)).toEqual([90, 60, 30]);
-  show("smaller");
-  expect(await next).toMatchObject({ state: "live", data: "smaller" });
+  show("x".repeat(16_000_000));
+  const moving = await look({ hash });
+  expect(sizes).toEqual([4_000_000, 1_000_000]);
+  expect(moving).toMatchObject({ state: "live", sharp: false, mime: "image/jpeg" });
+  expect(moving.data).toHaveLength(1_000_000);
+  // Nor is there one with every pixel.
+  const still = await look({ hash: moving.hash });
+  expect(still).toMatchObject({ hash: moving.hash, sharp: true, mime: "image/jpeg" });
+  expect(still.data!.length).toBeLessThan(3_000_000);
+  expect(names(said).filter((name) => name === "startScreencast")).toHaveLength(1);
 });
 
-it("takes a smaller picture of a tab that is too large and sends no frames", async () => {
-  const { said, set, show, look } = browser();
-  set({ isStill: true });
-  show("x".repeat(3_100_000));
-  const next = look();
-  await vi.advanceTimersByTimeAsync(600);
-  const shots = said.filter(([method]) => method === "captureScreenshot");
-  expect(shots.map(([, { quality }]) => quality).slice(0, 2)).toEqual([90, 60]);
-  show("smaller");
-  expect(await next).toMatchObject({ state: "live", data: "smaller" });
+it("stops Chrome after a dialog that was open when nobody looked any more", async () => {
+  const { said, set, look } = browser();
+  await look();
+  set({ dialog: {} });
+  said.length = 0;
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(names(said)).toEqual([]);
+  set({ dialog: undefined });
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(names(said)).toEqual(["stopScreencast"]);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(names(said)).toEqual(["stopScreencast"]);
+});
+
+it("takes no screenshot while Vixi's border is off the page", async () => {
+  const { said, set, look } = browser();
+  set({ isStill: true, shotMs: 300 });
+  const asked = look({ ms: 100 });
+  await vi.advanceTimersByTimeAsync(50);
+  // It is away when the screenshot is asked for, and back when that is there.
+  set({ isBare: true });
+  await vi.advanceTimersByTimeAsync(150);
+  expect(names(said).at(-1)).toBe("captureScreenshot");
+  set({ isBare: false });
+  expect((await asked).state).toBe("busy");
+  expect(await look()).toMatchObject({ state: "live", data: "every pixel of one" });
+});
+
+it("shows nothing of what the same page had at another address", async () => {
+  const { show, go, look } = browser();
+  const { hash } = await look();
+  // It goes there and back between two looks.
+  show("another screen");
+  go("another screen");
+  go("the first one again");
+  expect((await look({ hash })).data).toBe("every pixel of the first one again");
 });

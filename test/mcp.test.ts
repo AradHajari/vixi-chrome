@@ -451,7 +451,7 @@ describe("vixi-chrome MCP bridge", () => {
     await new Promise((r) => setTimeout(r, 50));
     ready();
     const { invokes } = await second;
-    expect((await call).content[0]!.text).toMatch(/no open tab/);
+    expect((await call).content[0]!.text).toMatch(/started again/);
     expect(invokes).toHaveLength(0);
   });
 
@@ -610,7 +610,7 @@ describe("vixi-chrome MCP bridge", () => {
       },
     ];
     expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "mail" })).toEqual({
-      deviceId: "a",
+      error: 'Several open tabs match "mail" (1, 2). Pass the id of one, from chrome_tabs.',
     });
     expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "settings" })).toEqual({
       deviceId: "a",

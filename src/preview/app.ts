@@ -1,6 +1,6 @@
 // The preview as an MCP App (io.modelcontextprotocol/ui): which tools have a card, the card's document, and its questions.
-// The card asks with `resources/read`, so there is no port, no socket and no address anybody else could open, and no
-// picture ever reaches the model.
+// The card asks with `resources/read`, so there is no port, no socket and no address anybody else could open. The model gets
+// neither the pictures nor the address: only the tools name the document, and hosts keep that to themselves.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { PreviewSession, type Shown, type Source } from "./session.ts";
@@ -26,6 +26,8 @@ const NO_CARD = new Set([
 ]);
 /** What work begins with, for hosts that show a card for every call. */
 const OPENS = new Set(["chrome_open", "computer_app"]);
+/** A host that shows the card has asked for its document this long after the first call that brings one. */
+const ASKED_MS = 5000;
 
 type Json = Record<string, unknown>;
 const record = (value: unknown): Json =>
@@ -73,9 +75,13 @@ export function createPreviewApp(o: {
   const id = randomUUID();
   const base = `ui://vixi-preview/${id}/look`;
   let hasApps = false;
+  let isAsked = false;
+  /** When the first call that brings a card had ended. */
+  let broughtAt = Infinity;
 
   /** Whether a call of this tool can put a card in the chat. */
-  const brings = (tool: string) => (o.perCall ? !NO_CARD.has(tool) : OPENS.has(tool));
+  const brings = (tool: string) =>
+    o.sources.length > 0 && (o.perCall ? !NO_CARD.has(tool) : OPENS.has(tool));
 
   const html = (text: string) => ({
     contents: [{ uri, mimeType: MIME, text, _meta: { ui: { prefersBorder: false } } }],
@@ -107,11 +113,11 @@ export function createPreviewApp(o: {
 
   return {
     session,
-    resource: { uri, name: "Vixi live preview", mimeType: MIME },
+    uri,
 
-    /** Whether the client can show the card. */
+    /** Whether the client shows the card. An agent in a terminal of T3 Code's looks like one in its chat, but has none. */
     get hasCard(): boolean {
-      return !!o.perCall || hasApps;
+      return o.perCall ? isAsked || Date.now() - broughtAt < ASKED_MS : hasApps;
     },
 
     initialize(params: Json): void {
@@ -163,6 +169,7 @@ export function createPreviewApp(o: {
         result = await run();
       } finally {
         end();
+        if (brings(name)) broughtAt = Math.min(broughtAt, Date.now());
       }
       if (o.perCall || !OPENS.has(name)) return result;
       const claimed = await session.claim(card, { isBlank: true, signal });
@@ -178,6 +185,7 @@ export function createPreviewApp(o: {
 
     async read(address: unknown, signal?: AbortSignal): Promise<Json> {
       if (address === uri) {
+        isAsked = true;
         if (!o.perCall) return html(document({ base }));
         const card = await session.claim(undefined, { signal });
         return card ? html(document({ base, ...card })) : { contents: [] };

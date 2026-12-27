@@ -21,7 +21,7 @@ export const MAX_TIMEOUT_S = 960;
 const MAX_RPC_BODY = 80 * 1024 * 1024;
 const GRACE_MS = 5_000;
 /** The longest a call waits for the tabs of a browser that has just connected. */
-const TABS_MS = 2_000;
+export const TABS_MS = 2_000;
 /** The longest a call waits for a browser to connect again: the extension tries after 1 to 15 s. */
 export const RETURN_MS = 20_000;
 
@@ -299,11 +299,20 @@ export class Bridge {
    * Waits for a browser that has just connected to say which tabs it has. It may have been started again since the last
    * time, and then a number that somebody remembers is another tab's. Resolves with whether it has.
    */
-  async waitForTabs(deviceId: string, signal?: AbortSignal): Promise<boolean> {
-    const live = () => this.live.get(deviceId);
-    const isKnown = () => !!live()?.tabs && !!live()!.tools.length;
-    await this.until(() => !live() || isKnown(), TABS_MS, signal);
-    return isKnown();
+  async waitForTabs(deviceId: string, signal?: AbortSignal, ms = TABS_MS): Promise<boolean> {
+    await this.until(() => !this.live.has(deviceId) || this.isReady(deviceId), ms, signal);
+    return this.isReady(deviceId);
+  }
+
+  /** Whether a browser is connected and has said which tabs it has. */
+  isReady(deviceId: string): boolean {
+    const live = this.live.get(deviceId);
+    return !!live?.tabs && live.tools.length > 0;
+  }
+
+  /** The same thing for as long as a browser stays connected. After that it may be another run of it, with other tabs. */
+  connection(deviceId: string): object | undefined {
+    return this.live.get(deviceId);
   }
 
   private async until(is: () => boolean, ms: number, signal?: AbortSignal): Promise<boolean> {
@@ -333,10 +342,14 @@ export class Bridge {
     this.live.get(deviceId)?.ws.close(CLOSE_UNAUTHORIZED, "unpaired");
   }
 
-  /** The browser's run, if it is connected and can show its tabs. */
+  /** The browser's run, if it is connected and has said so. */
   run(deviceId: string): string | undefined {
-    const live = this.live.get(deviceId);
-    return live?.tools.includes("browser.look") ? live.run : undefined;
+    return this.live.get(deviceId)?.run;
+  }
+
+  /** Whether the browser is connected and can show what its tabs look like. Firefox cannot. */
+  canLook(deviceId: string): boolean {
+    return this.live.get(deviceId)?.tools.includes("browser.look") === true;
   }
 
   devices(): DeviceView[] {
