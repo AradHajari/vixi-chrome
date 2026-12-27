@@ -14,6 +14,7 @@ import { chromeKV } from "./store";
 import { createChromeTools } from "./tools";
 import { CdpManager } from "./tools/cdp";
 import { handoffs, heldButtons } from "./tools/extra";
+import { standing } from "./tools/look";
 import { setOwnOrigins } from "./tools/policy";
 import { afterDrag, allKnownTabs } from "./tools/tabs";
 import { Workspace } from "./workspace";
@@ -23,7 +24,7 @@ const UPDATED = "filesVersion";
 const local = chromeKV(chrome.storage.local);
 const sessionKV = chromeKV(chrome.storage.session);
 const cdp = new CdpManager(typeof chrome.debugger !== "undefined" ? chrome.debugger : undefined);
-const workspace = new Workspace(sessionKV, cdp);
+const workspace = new Workspace(sessionKV, cdp, Date.now, () => tabsChanged(30));
 const ua = navigator.userAgent;
 const nav = navigator as { brave?: unknown };
 let browserInfo: RuntimeBrowserInfo | undefined;
@@ -130,13 +131,33 @@ node = new BrowserNode({
   defaultLabel: () => defaultDeviceName(ua, nav, browserInfo),
 });
 
+/** Whether Vixi is using the tab, or the user has taken it: for the live preview. */
+const workOf = (tab: chrome.tabs.Tab) => {
+  const work = standing({ workspace }, tab);
+  return work ? { work } : {};
+};
+
+/** Chrome counts its tabs anew each time it starts, and forgets this then. */
+const browserRun = (async () => {
+  const run = (await sessionKV.get<string>("run")) ?? crypto.randomUUID();
+  await sessionKV.set("run", run);
+  return run;
+})();
+
 // `tabs.update` notifications: debounced snapshot of open tabs for the daemon.
 let sentTabs = "";
 async function sendTabs(force = false): Promise<void> {
   if (!node.conn?.isOpen) return;
   const mine = await workspace.ownedIds();
   const tabs = await allKnownTabs(mine);
+  const windows = (await chrome.windows?.getAll().catch(() => undefined)) ?? [];
+  /** Where on the screen a tab is that is the one on top in its window. */
+  const boundsOf = (t: chrome.tabs.Tab) => {
+    const w = t.active ? windows.find(({ id }) => id === t.windowId) : undefined;
+    return w && w.state !== "minimized" ? { bounds: [w.left, w.top, w.width, w.height] } : {};
+  };
   const params = {
+    run: await browserRun,
     tabs: tabs
       .filter((t) => t.id != null)
       .map((t) => ({
@@ -145,6 +166,8 @@ async function sendTabs(force = false): Promise<void> {
         url: redactUrl(t.url ?? t.pendingUrl ?? ""),
         active: !!t.active,
         ...(mine.has(t.id!) ? { agent: true } : {}),
+        ...workOf(t),
+        ...boundsOf(t),
       })),
   };
   const json = JSON.stringify(params);
@@ -153,9 +176,9 @@ async function sendTabs(force = false): Promise<void> {
   node.notify("tabs.update", params);
 }
 let tabsTimer: ReturnType<typeof setTimeout> | undefined;
-const tabsChanged = () => {
+const tabsChanged = (ms = 300) => {
   clearTimeout(tabsTimer);
-  tabsTimer = setTimeout(() => void sendTabs(), 300);
+  tabsTimer = setTimeout(() => void sendTabs(), ms);
 };
 
 // No tool runs before the paired server's own origin and browser identity are loaded.
@@ -208,7 +231,11 @@ try {
 }
 (globalThis as unknown as EventTarget).addEventListener?.("online", wake);
 
-chrome.windows?.onFocusChanged.addListener(wake);
+chrome.windows?.onBoundsChanged?.addListener(() => tabsChanged());
+chrome.windows?.onFocusChanged.addListener(() => {
+  tabsChanged();
+  wake();
+});
 
 chrome.tabs.onCreated.addListener((tab) => {
   void workspace.onTabCreated(tab);

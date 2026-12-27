@@ -27,8 +27,9 @@ The agent calls `chrome_act {kind: "click", name: "Rename", near: "report.pdf"}`
 
 1. **Check the arguments** ([`mcp.ts`](../src/mcp/mcp.ts)). Unknown or missing arguments and bad enum values never reach
    the browser.
-2. **Choose the browser and tab** ([`mcp/tools.ts`](../src/mcp/tools.ts)): the online default or only connected browser,
-   and this session's current tab there.
+2. **Choose the browser and tab** ([`mcp/route.ts`](../src/mcp/route.ts)): this session's current tab, in the browser it
+   worked in last. Browsers number their tabs from the start each time, so a number from before a restart is refused until
+   the agent has read the new list.
 3. **Check permissions** (`tabTool` in [`common.ts`](../src/background/tools/common.ts)). Pause, Stop, Take over or a
    blocked URL ends the call here.
 4. **Find the element and wait until it is ready** ([`target.ts`](../src/background/tools/target.ts)): "Rename" in the
@@ -272,7 +273,8 @@ drawn during a capture for a changed size or a missing red edge. [CONTRIBUTING.m
 
 ## Where to start reading
 
-- **Tool arguments and tab routing:** [`src/mcp/tools.ts`](../src/mcp/tools.ts)
+- **The tools and their arguments:** [`tools.ts`](../src/mcp/tools.ts)
+- **Which browser and tab a call goes to:** [`route.ts`](../src/mcp/route.ts)
 - **What happens around every call on a tab:** `tabTool` in [`common.ts`](../src/background/tools/common.ts)
 - **Tabs, windows, popups, Stop and Take over:** [`workspace.ts`](../src/background/workspace.ts)
 - **The debugger's life:** [`cdp.ts`](../src/background/tools/cdp.ts)

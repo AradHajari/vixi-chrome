@@ -170,8 +170,16 @@ export async function aim(
   return true;
 }
 
-/** Whether the user can see the tab. */
+/** Tabs seen in the live preview, and until when that is known. */
+const inPreview = new Map<number, number>();
+export function watched(tabId: number): void {
+  inPreview.set(tabId, Date.now() + 2000);
+}
+
+/** Whether the user can see the tab, in its window or in the live preview. */
 export async function isShown(tabId: number): Promise<boolean> {
+  if (Date.now() < (inPreview.get(tabId) ?? 0)) return true;
+  inPreview.delete(tabId);
   try {
     const t = await chrome.tabs.get(tabId);
     return t.active && (await chrome.windows.get(t.windowId)).state !== "minimized";
@@ -183,7 +191,7 @@ export async function isShown(tabId: number): Promise<boolean> {
 /** How often a moving pointer moves the cursor on the page (about 25 times a second). */
 const FOLLOW_MS = 40;
 
-/** Moves the cursor along with the real pointer. Nobody sees it in a background tab: there it sends nothing. */
+/** Moves the cursor along with the real pointer, if anybody can see it. */
 export async function follower(
   d: ToolDeps,
   tabId: number,

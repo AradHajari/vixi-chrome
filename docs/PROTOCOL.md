@@ -28,7 +28,7 @@ The daemon sends no CORS headers and checks every request:
 | `GET /pair?code=…`                 | User's browser | HTML pairing page (`CSP`, `X-Frame-Options: DENY`). Emits `<meta name="vixi-browser-pair">` only while `code` is valid and unspent                                                                                                  |
 | `POST /api/browser-extension/pair` | Extension      | `{ code, label, browser, extensionVersion }` → `{ deviceId, token, serverKey }`. Codes last 10 minutes or one use. Ten invalid guesses cancel all open codes                                                                        |
 | `GET /health`                      | Health probe   | `{ ok: true, online: boolean }`                                                                                                                                                                                                     |
-| `POST /mcp-rpc`                    | `cli.mjs`      | `Authorization: Bearer <bridge.json token>`. `{ name, arguments, sessionId? }` → `{ ok: true, result }` or `{ ok: false, error }`. Closing the connection early cancels pending work. Admin methods: `vixi.shutdown`, `vixi.unpair` |
+| `POST /mcp-rpc`                    | `cli.mjs`      | `Authorization: Bearer <bridge.json token>`. `{ name, arguments, sessionId? }` → `{ ok: true, result }` or `{ ok: false, error }`. Closing the connection early cancels pending work. Admin methods: `vixi.shutdown`, `vixi.unpair`. `vixi.views` answers a session's [live preview](PREVIEW.md) |
 
 `serverKey` is the ECDSA P-256 public JWK (`{ kty: "EC", crv: "P-256", x, y }`) of `server-key.pem`.
 
@@ -51,7 +51,7 @@ The daemon sends no CORS headers and checks every request:
 | --------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `node.register` | Ext → Daemon | `{ deviceId, label, browser, extensionVersion, tools }` → `{ ok: true }`. `tools` lists what is implemented; some need a debugger and can still return `not_allowed` |
 | `node.ping`     | Both         | `{}` → `{ ok: true }`. The extension pings every 20 s. Two intervals without inbound traffic close the socket with `4900`                                            |
-| `tabs.update`   | Ext → Daemon | Notification `{ tabs: [{ tabId, title, url, active, agent? }] }`, debounced 300 ms, URLs redacted                                                                    |
+| `tabs.update`   | Ext → Daemon | Notification `{ run, tabs: [{ tabId, title, url, active, agent?, work?, bounds? }] }`, debounced 300 ms, URLs redacted. `run` is new each time the browser starts, when tab IDs begin again. `work` is `on`, `held` or `private` in tabs Vixi uses, `bounds` where the front tab of a window is on the screen                                                                    |
 | `tool.invoke`   | Daemon → Ext | `{ call_id, tool, args, timeout_s }` → `{ call_id, ok, result, truncated }`. A duplicate ID joins the running call or reuses a cached result (up to 32, for 120 s)   |
 | `tool.cancel`   | Daemon → Ext | Notification `{ call_id }`: aborts that call                                                                                                                         |
 | `node.unpair`   | Ext → Daemon | `{}` → `{ ok: true }`: revokes the device token at once                                                                                                              |
@@ -95,6 +95,13 @@ An action returns what it did, plus any of these that apply:
 - `appeared`: a dialog, alert or message that came up.
 - `failed_requests` (such as `POST /orders 422`, only with a debugger) and `still_loading`.
 - `new_tabs`, `dialog_open`, and `user_activity` if the user did something in the tab since the last call.
+
+## Live preview
+
+- `browser.look` takes `{ tab, hash?, sharp?, ms, px? }` and answers when the tab no longer looks like the picture with that
+  `hash`, at the latest after `ms`: `{ state: "live", hash, sharp, mime?, data?, width? }`, or `{ state }` with `held`,
+  `private`, `gone` or `busy`. Without `data` nothing has changed. Only browsers with a debugger offer it.
+- `browser.show` brings `{ tab }` to the front.
 
 ## Batches
 

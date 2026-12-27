@@ -22,3 +22,5 @@ export const BATCH_STEPS: ReadonlySet<string> = new Set([
   "text",
   "find",
 ]);
+
+export const MAX_BATCH = 50;

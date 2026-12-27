@@ -28,9 +28,9 @@ _**1× real time**, 1 min 37 s · 119 steps in 16 batches · Gemini Helium · 1.
 
 You need Node.js 22+ and Chrome 116+ (or another Chromium browser), Firefox 140+, or Zen based on Firefox 140+.
 
-**1. Get the files.** Download **`vixi-chrome-1.4.0.zip`** from the
+**1. Get the files.** Download **`vixi-chrome-1.5.0.zip`** from the
 [latest release](https://github.com/AradHajari/vixi-chrome/releases/latest) and unpack it somewhere it can stay. It has
-both extensions and the MCP server. (`vixi-browser-firefox-1.4.0.zip` is the Firefox/Zen add-on alone, without the
+both extensions and the MCP server. (`vixi-browser-firefox-1.5.0.zip` is the Firefox/Zen add-on alone, without the
 server.)
 
 Or build from source:
@@ -96,6 +96,20 @@ scripted actions still work. Other tabs can go on using it.
 To hide the bar on macOS, quit Chrome and start it with
 `open -a "Google Chrome" --args --silent-debugger-extension-api`. That hides it for every extension, so do it only if
 you trust all of yours.
+
+## Watch it live
+
+In T3 Code and Vixi, the chat shows the tab your agent is in: the real picture, with Vixi's border, cursor and bar.
+Several tabs make a stack. Take over, or open a page Vixi may not read, and it's gone from the card at once.
+
+![Claude Sonnet 5.6 orders a cake: the tab in Chrome and the same tab in the chat, side by side](docs/media/live-demo.gif)
+
+_Claude Sonnet 5.6 in T3 Code, some scenes at up to 1.3× speed. [Full video, and one of the setup](https://tavix.dev/chrome)._
+
+In these two apps there is nothing to set up. It works with Codex, and with Claude Code 2.1.301 or later. With
+[Vixi Computer Use](https://github.com/AradHajari/vixi-computer), windows of other apps are in the same stack, and a small
+floating window has the picture while you're elsewhere, on macOS and Windows. Not in Firefox and Zen yet.
+[How it works](docs/PREVIEW.md) · [Who can see it](SECURITY.md#the-live-preview)
 
 ## See it work
 
@@ -213,8 +227,8 @@ claude mcp add vixi-chrome -- ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -i ~
 ## Development
 
 ```sh
-npm test                   # 445 unit tests
-npm run test:e2e           # 49 end-to-end tests in Chromium, with the real server
+npm test                   # unit tests
+npm run test:e2e           # end-to-end tests in Chromium, with the real server
 npm run bench:tasks        # the scripted benchmark
 npm run bench:agents       # the same with a real agent (needs Google's agy CLI; a fresh run costs about $7)
 ```

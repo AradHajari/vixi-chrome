@@ -159,6 +159,17 @@ describe("Connection", () => {
     expect(tooBig("字".repeat(MAX_FRAME_BYTES / 3 - 1))).toBe(false);
   });
 
+  it("says that a result is too large to send, and not that the call was refused", async () => {
+    const { conn, ws } = setup();
+    await conn.opened;
+    const result = { call_id: "c1", ok: true, result: { text: "字".repeat(3_000_000) } };
+    conn.sendFrame({ jsonrpc: "2.0", id: 7, result });
+    expect(ws().rpcs().at(-1)).toMatchObject({
+      id: 7,
+      result: { call_id: "c1", ok: false, result: { error: { code: "too_large" } } },
+    });
+  });
+
   it("rate-limits outgoing frames", async () => {
     vi.useFakeTimers();
     const { conn, ws } = setup(60_000, 5);

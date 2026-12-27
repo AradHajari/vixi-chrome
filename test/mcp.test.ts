@@ -9,12 +9,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { PassThrough } from "node:stream";
 import { serveStdio } from "../src/mcp/mcp";
+import type { DeviceView } from "../src/mcp/bridge";
 import { UNPAIR, VERSION, createServer, isOlder } from "../src/mcp/server";
 import { DeviceStore } from "../src/mcp/store";
 import { briefSteps } from "../src/mcp/steps";
-import { resolveTarget } from "../src/mcp/tools";
+import { type Asked, resolve } from "../src/mcp/route";
 
 type Json = Record<string, any>;
+
+const modeOf = (path: string) => statSync(path).mode & 0o777;
+/** For its owner only. Windows has no such modes: there the folder of the user is what protects it. */
+const PRIVATE = process.platform === "win32" ? 0o666 : 0o600;
 
 let home: string;
 let srv: ReturnType<typeof createServer>;
@@ -57,8 +62,13 @@ const pair = async (code: string) =>
 const mintCode = async () =>
   JSON.parse((await callTool("chrome_connect")).content[0]!.text).code as string;
 
-/** A fake extension: registers, publishes tabs and answers tool.invoke with `answer`. */
-const connectExtension = (token: string, answer: (p: Json) => Json, port = srv.bridge.port) =>
+/** A fake extension: registers, publishes tabs (once `isReady`) and answers tool.invoke with `answer`. */
+const connectExtension = (
+  token: string,
+  answer: (p: Json) => Json,
+  port = srv.bridge.port,
+  { run, isReady }: { run?: string; isReady?: Promise<void> } = {},
+) =>
   new Promise<{ ws: WebSocket; invokes: Json[]; closed: Promise<number> }>((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/browser-extension`, [
       "vixi-browser-2",
@@ -80,12 +90,12 @@ const connectExtension = (token: string, answer: (p: Json) => Json, port = srv.b
             label: "Work Chrome",
             browser: "chrome",
             extensionVersion: "1.2.3",
-            tools: ["browser.snapshot"],
+            tools: ["browser.snapshot", "browser.look"],
           },
         }),
       );
     ws.on("open", () => expect(ws.protocol).toBe("vixi-browser-2"));
-    ws.on("message", (raw) => {
+    ws.on("message", async (raw) => {
       const m = JSON.parse(raw.toString()) as Json;
       // The signed handshake (the extension checks the signature; see handshake.test.ts), then the token.
       if (m.method === "auth.hello")
@@ -95,11 +105,13 @@ const connectExtension = (token: string, answer: (p: Json) => Json, port = srv.b
       else if (m.id === "a1") register();
       else if (m.id === "b1") {
         expect(m.result).toEqual({ ok: true });
+        await isReady;
         ws.send(
           JSON.stringify({
             jsonrpc: "2.0",
             method: "tabs.update",
             params: {
+              ...(run ? { run } : {}),
               tabs: [{ tabId: 7, title: "Docs", url: "https://docs.example/", active: true }],
             },
           }),
@@ -143,7 +155,7 @@ describe("vixi-chrome MCP bridge", () => {
     expect(stored.defaultDeviceId).toBe(deviceId);
     expect(stored.devices[0]!.tokenHash).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(stored)).not.toContain(token);
-    expect(statSync(join(home, "tokens.json")).mode & 0o777).toBe(0o600);
+    expect(modeOf(join(home, "tokens.json"))).toBe(PRIVATE);
 
     const ext = await connectExtension(token, (p) =>
       p.tool === "browser.snapshot"
@@ -249,6 +261,7 @@ describe("vixi-chrome MCP bridge", () => {
       result: {
         ok: true,
         tab: "7",
+        results: [{ tool: "browser.click", ok: true }],
         snapshot: {
           tab: "7",
           url: "https://docs.example/",
@@ -377,9 +390,11 @@ describe("vixi-chrome MCP bridge", () => {
     while (srv.bridge.devices().some((d) => d.online)) await new Promise((r) => setTimeout(r, 5));
     // Waiting for the browser to come back ends with the call, not 15 s later.
     const waiting = new AbortController();
-    const wait = srv.bridge.waitForOnline(60_000, waiting.signal);
+    const start = Date.now();
+    const wait = srv.bridge.waitForReturn(deviceId, waiting.signal);
     waiting.abort();
-    expect(await wait).toBe(false);
+    await wait;
+    expect(Date.now() - start).toBeLessThan(5000);
   });
 
   it("passes a client's cancellation on to the browser and sends no response", async () => {
@@ -409,6 +424,76 @@ describe("vixi-chrome MCP bridge", () => {
     expect(await pending).toBeNull();
     while (!cancels.length) await new Promise((r) => setTimeout(r, 5));
     expect(cancels[0]!.call_id).toBe(ext.invokes[0]!.call_id);
+  });
+
+  it("does not start a call that was cancelled as it came in", async () => {
+    const res = await pair(await mintCode());
+    const { token } = (await res.json()) as { token: string };
+    const ext = await connectExtension(token, () => ({ ok: true, result: {}, truncated: false }));
+    const params = { name: "chrome_snapshot", arguments: { tab: "7" } };
+    const pending = srv.handle({ jsonrpc: "2.0", id: 78, method: "tools/call", params });
+    const cancel = { method: "notifications/cancelled", params: { requestId: 78 } };
+    await srv.handle({ jsonrpc: "2.0", ...cancel });
+    expect(await pending).toBeNull();
+    expect(ext.invokes).toHaveLength(0);
+  });
+
+  it("after Chrome was started again, waits for its tabs and forgets the old ones", async () => {
+    const res = await pair(await mintCode());
+    const { token } = (await res.json()) as { token: string };
+    const answer = () => ({ ok: true, result: { tab: "7" }, truncated: false });
+    const { port } = srv.bridge;
+    const first = await connectExtension(token, answer, port, { run: "1" });
+    expect((await callTool("chrome_open", { url: "https://docs.example/" })).isError).toBeFalsy();
+    expect((await callTool("chrome_snapshot")).isError).toBeFalsy();
+    first.ws.close();
+    // The server hears of it a little later than the browser.
+    while (srv.bridge.devices().some((d) => d.online)) await new Promise((r) => setTimeout(r, 5));
+    let ready = () => {};
+    const isReady = new Promise<void>((resolve) => (ready = resolve));
+    const second = connectExtension(token, answer, port, { run: "2", isReady });
+    while (!srv.bridge.devices().some((d) => d.online)) await new Promise((r) => setTimeout(r, 5));
+    const call = callTool("chrome_snapshot");
+    await new Promise((r) => setTimeout(r, 50));
+    ready();
+    const { invokes } = await second;
+    expect((await call).content[0]!.text).toMatch(/started again/);
+    expect(invokes).toHaveLength(0);
+  });
+
+  it("waits for the browser of the session that has gone for a moment, also when another one is there", async () => {
+    const answer = () => ({ ok: true, result: { tab: "7" }, truncated: false });
+    const { port } = srv.bridge;
+    const join = async () => {
+      const paired = (await (await pair(await mintCode())).json()) as { token: string };
+      return () => connectExtension(paired.token, answer, port, { run: "1" });
+    };
+    const [other, mine] = [await join(), await join()];
+    const { invokes: elsewhere } = await other();
+    const first = await mine();
+    const { deviceId } = srv.bridge.devices().at(-1)!;
+    await callTool("chrome_open", { url: "https://docs.example/", deviceId });
+    first.ws.close();
+    while (srv.bridge.devices().every((d) => d.online)) await new Promise((r) => setTimeout(r, 5));
+    const calls = [callTool("chrome_snapshot"), callTool("chrome_tabs", { deviceId })];
+    await new Promise((r) => setTimeout(r, 50));
+    const { invokes } = await mine();
+    for (const r of await Promise.all(calls)) expect(r.isError).toBeFalsy();
+    expect(invokes.map((i) => i.tool).sort()).toEqual(["browser.snapshot", "browser.tabs"]);
+    expect(elsewhere).toHaveLength(0);
+  });
+
+  it("does nothing in a tab before the browser has said which ones it has", async () => {
+    const res = await pair(await mintCode());
+    const { token } = (await res.json()) as { token: string };
+    const never = connectExtension(token, () => ({ ok: true }), srv.bridge.port, {
+      isReady: new Promise(() => undefined),
+    });
+    never.catch(() => undefined);
+    while (!srv.bridge.devices().some((d) => d.online)) await new Promise((r) => setTimeout(r, 5));
+    const r = await callTool("chrome_snapshot", { tab: 7 });
+    expect(r.isError).toBe(true);
+    expect(r.content[0]!.text).toMatch(/^busy: .*Try again/);
   });
 
   it("refuses uploads outside the allowed folders before anything is sent", async () => {
@@ -531,7 +616,7 @@ describe("vixi-chrome MCP bridge", () => {
       },
     ];
     expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "mail" })).toEqual({
-      deviceId: "a",
+      error: 'Several open tabs match "mail" (1, 2). Pass the id of one, from chrome_tabs.',
     });
     expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "settings" })).toEqual({
       deviceId: "a",
@@ -564,6 +649,15 @@ describe("vixi-chrome MCP bridge", () => {
     });
     // Tab ids are per browser: an id the default lacks is not another browser's tab with the same number.
     expect(resolveTarget({ devices, defaultDeviceId: "a", tab: "2" })).toEqual({ deviceId: "a" });
+    // Unless an agent works in that other tab: after a restart of the server the number is all that is left to go by.
+    const working = [
+      devices[0]!,
+      { ...devices[1]!, tabs: devices[1]!.tabs.map((t) => ({ ...t, agent: true })) },
+    ];
+    expect(resolveTarget({ devices: working, defaultDeviceId: "a", tab: 2 })).toEqual({
+      deviceId: "b",
+      tabId: 2,
+    });
     expect(resolveTarget({ devices, defaultDeviceId: "c" })).toHaveProperty("error");
     expect(resolveTarget({ devices, defaultDeviceId: null, deviceId: "c" })).toHaveProperty(
       "error",
@@ -573,6 +667,14 @@ describe("vixi-chrome MCP bridge", () => {
     });
   });
 });
+
+/** What a call means to the browsers there are. */
+const resolveTarget = ({
+  devices,
+  defaultDeviceId,
+  ...asked
+}: Asked & { devices: DeviceView[]; defaultDeviceId: string | null }) =>
+  resolve(devices, defaultDeviceId, asked).target;
 
 const freePort = () =>
   new Promise<number>((resolve) => {
@@ -596,7 +698,7 @@ describe("several vixi-chrome processes on one port", () => {
       expect(second.role).toBe("proxy");
       const info = JSON.parse(readFileSync(join(dir, "bridge.json"), "utf8"));
       expect(info).toMatchObject({ pid: process.pid, port });
-      expect(statSync(join(dir, "bridge.json")).mode & 0o777).toBe(0o600);
+      expect(modeOf(join(dir, "bridge.json"))).toBe(PRIVATE);
 
       const call = async (s: typeof first, name: string, args: Json = {}) =>
         (await s.handle({

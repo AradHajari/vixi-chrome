@@ -1,5 +1,6 @@
-// Just enough MCP (JSON-RPC 2.0 over newline-delimited stdio) for tools: initialize, tools/list, tools/call, ping.
+// Just enough MCP (JSON-RPC 2.0 over newline-delimited stdio) for tools and the live preview's resource.
 import type { Readable, Writable } from "node:stream";
+import type { PreviewApp } from "../preview/app";
 
 export const SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 export const DEFAULT_PROTOCOL = "2025-11-25";
@@ -51,7 +52,9 @@ export function createMcpHandler(o: {
   version: string;
   tools: ToolDef[];
   instructions?: string;
+  preview?: PreviewApp | undefined;
 }) {
+  const { preview } = o;
   const byName = new Map(o.tools.map((t) => [t.name, t]));
   const inflight = new Map<unknown, AbortController>();
   return async function handle(msg: unknown): Promise<Json | null> {
@@ -64,8 +67,23 @@ export function createMcpHandler(o: {
     const isNote = !("id" in m) || m.id === null;
     const params = (m.params && typeof m.params === "object" ? m.params : {}) as Json;
     const ok = (result: unknown) => (isNote ? null : { jsonrpc: "2.0", id: m.id, result });
+    /** Runs what may take a while. The client may cancel it from now on, and then gets no answer. */
+    const cancellable = async (run: (signal: AbortSignal) => Promise<Json | null>) => {
+      const ac = new AbortController();
+      if (!isNote) inflight.set(m.id, ac);
+      try {
+        const reply = await run(ac.signal);
+        return ac.signal.aborted ? null : reply;
+      } catch (e) {
+        if (ac.signal.aborted) return null;
+        throw e;
+      } finally {
+        inflight.delete(m.id);
+      }
+    };
     switch (m.method) {
       case "initialize": {
+        preview?.initialize(params);
         const asked = params.protocolVersion;
         const protocolVersion =
           typeof asked === "string" && SUPPORTED_PROTOCOLS.includes(asked)
@@ -73,7 +91,7 @@ export function createMcpHandler(o: {
             : DEFAULT_PROTOCOL;
         return ok({
           protocolVersion,
-          capabilities: { tools: {} },
+          capabilities: { tools: {}, ...(preview ? { resources: {} } : {}) },
           serverInfo: { name: o.name, version: o.version },
           ...(o.instructions ? { instructions: o.instructions } : {}),
         });
@@ -83,47 +101,56 @@ export function createMcpHandler(o: {
       case "notifications/cancelled":
         inflight.get(params.requestId)?.abort(new Error("cancelled by the client"));
         return null;
-      case "tools/list":
-        return ok({
-          tools: o.tools.map(({ name, title, description, inputSchema, annotations }) => ({
-            name,
-            ...(title ? { title } : {}),
-            description,
-            inputSchema,
-            ...(annotations
-              ? { annotations: { ...(title ? { title } : {}), ...annotations } }
-              : {}),
-          })),
+      case "resources/list":
+        // The card's document is for the host, which knows it from the tools. In the list, the model might read it.
+        return ok({ resources: [] });
+      case "resources/templates/list":
+        return ok({ resourceTemplates: [] });
+      case "resources/read":
+        return cancellable(async (signal) => {
+          try {
+            if (preview) return ok(await preview.read(params.uri, signal));
+          } catch {
+            /* not one of its addresses */
+          }
+          return isNote ? null : rpcError(m.id, -32002, "Unknown resource");
         });
-      case "tools/call": {
-        const tool = typeof params.name === "string" ? byName.get(params.name) : undefined;
-        if (!tool)
-          return isNote ? null : rpcError(m.id, -32602, `Unknown tool: ${String(params.name)}`);
-        const given = (
-          params.arguments && typeof params.arguments === "object" ? params.arguments : {}
-        ) as Json;
-        const args = tool.understand?.(given) ?? given;
-        // The schema is the contract: a missing required argument or a value outside an enum is an error, never a
-        // silent default (a close without `tab` must not pick one; `kind` must not reach a tool the schema leaves out).
-        const problem = checkArgs(tool.inputSchema, args);
-        if (problem)
-          return isNote ? null : ok({ content: [{ type: "text", text: problem }], isError: true });
-        const ac = new AbortController();
-        if (!isNote) inflight.set(m.id, ac);
-        try {
-          const result = await tool.run(args, ac.signal);
-          // A cancelled request gets no response (MCP cancellation).
-          return ac.signal.aborted ? null : ok(result);
-        } catch (e) {
-          if (ac.signal.aborted) return null;
-          return ok({
-            content: [{ type: "text", text: (e as Error)?.message ?? String(e) }],
-            isError: true,
-          });
-        } finally {
-          inflight.delete(m.id);
-        }
+      case "tools/list": {
+        const tools = o.tools.map(({ name, title, description, inputSchema, annotations }) => ({
+          name,
+          ...(title ? { title } : {}),
+          description,
+          inputSchema,
+          ...(annotations ? { annotations: { ...(title ? { title } : {}), ...annotations } } : {}),
+        }));
+        return ok({
+          tools: preview ? [...tools.map((t) => preview.describe(t)), ...preview.tools] : tools,
+        });
       }
+      case "tools/call":
+        return cancellable(async (signal) => {
+          const shown = await preview?.callTool(String(params.name), params.arguments, signal);
+          if (shown) return ok(shown);
+          const tool = typeof params.name === "string" ? byName.get(params.name) : undefined;
+          if (!tool)
+            return isNote ? null : rpcError(m.id, -32602, `Unknown tool: ${String(params.name)}`);
+          const failed = (text: string) => ok({ content: [{ type: "text", text }], isError: true });
+          const given = (
+            params.arguments && typeof params.arguments === "object" ? params.arguments : {}
+          ) as Json;
+          const args = tool.understand?.(given) ?? given;
+          // The schema is the contract: a missing required argument or a value outside an enum is an error, never a
+          // silent default (a close without `tab` must not pick one; `kind` must not reach a tool the schema leaves out).
+          const problem = checkArgs(tool.inputSchema, args);
+          if (problem) return failed(problem);
+          signal.throwIfAborted();
+          const run = () => tool.run(args, signal);
+          try {
+            return ok(await (preview ? preview.work(tool.name, params._meta, run, signal) : run()));
+          } catch (e) {
+            return failed((e as Error)?.message ?? String(e));
+          }
+        });
       default:
         if (isNote) return null;
         return rpcError(m.id, -32601, `Method not found: ${m.method}`);

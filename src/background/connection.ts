@@ -433,8 +433,9 @@ function shrink(frame: Json): string | null {
         ? params
         : null;
   if (!target) return null;
+  // Not "invalid", as for a call that was refused: this one was carried out.
   const error = {
-    code: "invalid",
+    code: "too_large",
     message: "the result is larger than 8 MB; ask for less (max_chars) or a smaller screenshot",
   };
   const small = { ...target, ok: false, truncated: false, result: { error } };

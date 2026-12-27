@@ -52,7 +52,7 @@ export async function startSite() {
   };
 }
 
-export async function startVixi() {
+export async function startVixi(env: Record<string, string> = {}) {
   const work = mkdtempSync(join(tmpdir(), "vixi-e2e-"));
   const dist = join(work, "dist");
   execFileSync(process.execPath, [join(root, "scripts/build.mjs"), `--outdir=${dist}`], {
@@ -60,7 +60,7 @@ export async function startVixi() {
   });
   process.env.VIXI_CHROME_UPLOAD_ROOTS = fixtures;
   const srv = createServer({
-    env: { VIXI_CHROME_HOME: join(work, "home") },
+    env: { ...env, VIXI_CHROME_HOME: join(work, "home") },
     port: 0,
     distPath: dist,
   });

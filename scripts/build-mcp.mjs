@@ -1,7 +1,7 @@
-// Bundles the stdio MCP server (src/mcp) into dist-mcp/cli.mjs: one file, no runtime dependencies.
+// Bundles the stdio MCP server (src/mcp) into dist-mcp/: cli.mjs, index.mjs for Vixi Computer Use, and the preview card.
 //   node scripts/build-mcp.mjs
 // Register it with any MCP client as {command: "node", args: ["<abs>/dist-mcp/cli.mjs"]}.
-import { chmod, readFile } from "node:fs/promises";
+import { chmod, copyFile, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
@@ -14,8 +14,9 @@ const wsLicense = (await readFile(join(root, "node_modules/ws/LICENSE"), "utf8")
 
 await esbuild.build({
   absWorkingDir: root,
-  entryPoints: ["src/mcp/cli.ts"],
-  outfile,
+  entryPoints: { cli: "src/mcp/cli.ts", index: "src/mcp/client.ts" },
+  outdir: dirname(outfile),
+  outExtension: { ".js": ".mjs" },
   bundle: true,
   platform: "node",
   format: "esm",
@@ -35,4 +36,5 @@ await esbuild.build({
   logLevel: "warning",
 });
 await chmod(outfile, 0o755);
+await copyFile(join(root, "src/preview/card.html"), join(dirname(outfile), "card.html"));
 console.log(`built ${outfile}`);

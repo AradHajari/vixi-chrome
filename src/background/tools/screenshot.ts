@@ -169,7 +169,7 @@ export async function cdpScreenshot(
 const HIGH_RES_B64 = 936_000;
 const MAX_SHOT_WIDTH = 1568;
 
-async function blobToB64(blob: Blob): Promise<string> {
+export async function blobToB64(blob: Blob): Promise<string> {
   const buf = new Uint8Array(await blob.arrayBuffer());
   let bin = "";
   for (let j = 0; j < buf.length; j += 0x8000)

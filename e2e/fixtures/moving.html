@@ -1,0 +1,27 @@
+<!doctype html>
+<title>Moving</title>
+<style>
+  body {
+    font: 16px system-ui;
+    margin: 40px;
+    height: 3000px;
+  }
+  #box {
+    width: 90px;
+    height: 90px;
+    background: #36c;
+    border-radius: 12px;
+  }
+  .go {
+    animation: go 1.2s linear infinite alternate;
+  }
+  @keyframes go {
+    to {
+      transform: translateX(700px);
+    }
+  }
+</style>
+<h1>Moving</h1>
+<button id="start" onclick="box.classList.toggle('go')">Start or stop</button>
+<button id="other" style="margin-left: 700px">Far away</button>
+<p id="box"></p>

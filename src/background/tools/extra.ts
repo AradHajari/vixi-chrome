@@ -15,7 +15,7 @@ import {
   trusted,
   withCdpAction,
 } from "./common";
-import { BATCH_STEPS } from "../../shared/batch";
+import { BATCH_STEPS, MAX_BATCH } from "../../shared/batch";
 import { modMask } from "./keymap";
 import { MAX_GLIDE_MS, follower, isShown } from "./cursor";
 import { agentCall } from "./page";
@@ -208,7 +208,8 @@ export async function runBatch(
   const { steps, tab } = args;
   if (!Array.isArray(steps) || steps.length === 0)
     throw new ToolError("invalid", "steps must be a non-empty array of {tool, args}");
-  if (steps.length > 50) throw new ToolError("invalid", "at most 50 steps per batch");
+  if (steps.length > MAX_BATCH)
+    throw new ToolError("invalid", `at most ${MAX_BATCH} steps per batch`);
   const inTab = tab != null ? { tab } : {};
   let pictures = 0;
   let acted: { since: number; actedAt?: number } | undefined; // until a step has waited for the page (settle.ts)

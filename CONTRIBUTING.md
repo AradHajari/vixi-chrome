@@ -29,8 +29,8 @@ Chromium with the extension already paired.
 npm run format:check  # npm run format fixes it
 npm run typecheck
 npm run build:all
-npm test              # 445 unit tests in v1.4.0
-npm run test:e2e      # 49 end-to-end tests, Chromium only
+npm test              # unit tests
+npm run test:e2e      # end-to-end tests, Chromium only
 ```
 
 [CI](.github/workflows/ci.yml) runs the same checks on Node.js 22 and 24.

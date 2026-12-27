@@ -8,3 +8,4 @@ coverage/
 dist-zip/
 .playwright-mcp/
 bench/results/raw/
+test-results/

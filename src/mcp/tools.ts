@@ -1,104 +1,33 @@
 // The chrome_* MCP tools: routing to a paired browser and mapping to the extension's browser.* tools.
 import {
   type Bridge,
-  type DeviceView,
   type ToolOutcome,
   MAX_TIMEOUT_S,
   ToolCallError,
   firefoxManifestPath,
   isRecord,
 } from "./bridge";
-import { BATCH_STEPS } from "../shared/batch";
+import { BATCH_STEPS, MAX_BATCH } from "../shared/batch";
 import { briefSteps } from "./steps";
+import {
+  type Asked,
+  CONNECT_HINT,
+  JUST_CONNECTED,
+  type Route,
+  Router,
+  askedIn,
+  findDevice,
+  isTabId,
+} from "./route";
 import { type CallResult, type Content, type ToolDef, checkArgs } from "./mcp";
 import type { DeviceStore, PairingCodes } from "./store";
+import type { Views } from "./views";
 import { readUploads, uploadRoots } from "./upload";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
-const CONNECT_HINT =
-  "No Chrome is connected. Call chrome_connect and give the user the pairing link it returns.";
-
+/** A browser that has connected and says nothing for this long is not going to. */
+const LATE_MS = 60_000;
 type Args = Record<string, unknown>;
-type Target = { deviceId: string; tabId?: number } | { error: string };
-
-const isTabId = (tab: string | number) => /^\d+$/.test(String(tab));
-
-/** A tab by id, or by text found in exactly one tab's URL or title (two matches could be the wrong tab, so neither wins). */
-const findTab = (d: DeviceView, tab: string | number) => {
-  const byId = d.tabs.find((t) => String(t.tabId) === String(tab));
-  if (byId || isTabId(tab)) return byId;
-  const needle = String(tab).toLowerCase();
-  const hits = d.tabs.filter(
-    (t) => t.url.toLowerCase().includes(needle) || t.title.toLowerCase().includes(needle),
-  );
-  return hits.length === 1 ? hits[0] : undefined;
-};
-
-/** A paired browser by id or label. Of several with one label (an old pairing and its replacement), the one that is online. */
-function findDevice(devices: DeviceView[], name: string): DeviceView | { error: string } {
-  const byId = devices.find((d) => d.deviceId === name);
-  if (byId) return byId;
-  const named = devices.filter((d) => d.label.toLowerCase() === name.toLowerCase());
-  const online = named.filter((d) => d.online);
-  if (online.length > 1)
-    return {
-      error: `Several online browsers are named "${name}" (${online.map((d) => d.deviceId).join(", ")}). Pass the deviceId.`,
-    };
-  return (
-    online[0] ??
-    named[0] ?? { error: `No paired browser matches "${name}". chrome_status lists them.` }
-  );
-}
-
-/**
- * Explicit deviceId (id or label) wins and is never swapped for another browser. Otherwise the default when online, else
- * the only online browser; a tab named by URL or title that browser lacks is looked for in the other online browsers. A
- * numeric id never moves: every browser numbers its own tabs, so another one's tab 42 is a different tab.
- */
-export function resolveTarget(input: {
-  devices: DeviceView[];
-  defaultDeviceId: string | null;
-  deviceId?: string | undefined;
-  tab?: string | number | undefined;
-}): Target {
-  const withTab = (d: DeviceView): Target => {
-    const t = input.tab === undefined ? undefined : findTab(d, input.tab);
-    return { deviceId: d.deviceId, ...(t ? { tabId: t.tabId } : {}) };
-  };
-  if (input.deviceId !== undefined) {
-    const d = findDevice(input.devices, input.deviceId);
-    if ("error" in d) return d;
-    if (!d.online)
-      return {
-        error: `${d.label} is offline. Ask the user to open that browser, or omit deviceId.`,
-      };
-    return withTab(d);
-  }
-  const online = input.devices.filter((d) => d.online);
-  if (!online.length)
-    return {
-      error: input.devices.length
-        ? "No paired browser is connected. If Chrome is open, it connects by itself within 30 seconds: try again. Otherwise ask the user to open it (or call chrome_connect to pair another)."
-        : CONNECT_HINT,
-    };
-  const chosen =
-    online.find((d) => d.deviceId === input.defaultDeviceId) ??
-    (online.length === 1 ? online[0] : undefined);
-  if (input.tab !== undefined && !isTabId(input.tab) && !(chosen && findTab(chosen, input.tab))) {
-    const elsewhere = online.filter((d) => findTab(d, input.tab!));
-    if (elsewhere.length === 1) return withTab(elsewhere[0]!);
-    if (elsewhere.length > 1) {
-      return {
-        error: `Tab "${String(input.tab)}" matches tabs in several browsers (${elsewhere.map((d) => `${d.label} = ${d.deviceId}`).join(", ")}). Pass deviceId.`,
-      };
-    }
-  }
-  if (!chosen)
-    return {
-      error: `Several browsers are connected (${online.map((d) => `${d.label} = ${d.deviceId}`).join(", ")}). Pass deviceId or call chrome_set_default.`,
-    };
-  return withTab(chosen);
-}
 
 const text = (s: string, isError = false): CallResult => ({
   content: [{ type: "text", text: s }],
@@ -256,14 +185,18 @@ const oneValue = (a: Args): Args => {
   return { ...rest, value: values };
 };
 
-const common = {
+const inBrowser = {
   deviceId: {
     type: "string",
-    description: "Paired browser id or label (default browser if omitted).",
+    description: "Paired browser id or label. Default: the default browser.",
   },
 };
 const withTab = {
-  ...common,
+  deviceId: {
+    type: "string",
+    description:
+      "Paired browser id or label. Default: the one with your tab, else the default browser.",
+  },
   tab: {
     type: "string",
     description:
@@ -317,60 +250,49 @@ export interface ToolEnv {
   store: DeviceStore;
   codes: PairingCodes;
   distPath: string;
+  views?: Views;
 }
 
-const MAX_SESSIONS = 64;
+const errorOf = ({ ok, result }: Pick<ToolOutcome, "ok" | "result">): Args =>
+  !ok && isRecord(result) && isRecord(result.error) ? result.error : {};
+const listOf = (list: unknown): Args[] => (Array.isArray(list) ? list.filter(isRecord) : []);
+const numbersIn = (tabs: unknown): number[] =>
+  listOf(tabs).flatMap(({ tab }) => (isTabId(tab) ? [Number(tab)] : []));
 
-interface SessionTabState {
-  current?: number;
-  owned: number[];
+/** The tabs that a call has worked in, in that order, and those that were not there. */
+function visits(tool: string, p: Args, o: ToolOutcome): { worked: number[]; gone: number[] } {
+  const r = isRecord(o.result) ? o.result : {};
+  const at = (...tabs: unknown[]) => tabs.filter(isTabId).map(Number);
+  if (!o.ok) return { worked: [], gone: errorOf(o).code === "no_tab" ? at(p.tab) : [] };
+  if (tool === "browser.tabs") return { worked: [], gone: [] };
+  if (tool === "browser.close") return { worked: [], gone: at(p.tab) };
+  if (tool === "browser.open") return { worked: at(r.tab), gone: [] };
+  if (tool !== "browser.batch") return { worked: at(p.tab), gone: [] };
+  // Its steps may name tabs of their own, and each may fail.
+  const tabs = listOf(p.steps).map(({ args }) => (isRecord(args) ? args.tab : undefined) ?? p.tab);
+  const steps = listOf(r.results).map(({ ok, error }, i) => ({ tab: tabs[i], ok, error }));
+  // The snapshot is one more, in the batch's own tab.
+  if (isRecord(r.snapshot)) {
+    const { error } = r.snapshot;
+    steps.push({ tab: p.tab, ok: !error, error });
+  }
+  return {
+    worked: at(...steps.filter(({ ok }) => ok).map(({ tab }) => tab)),
+    gone: at(
+      ...steps
+        .filter((step) => errorOf({ ok: false, result: step }).code === "no_tab")
+        .map(({ tab }) => tab),
+    ),
+  };
 }
 
 export function chromeTools(env: ToolEnv): ToolDef[] {
-  const { bridge, store, codes, distPath } = env;
-  /** Per-MCP-session tab affinity (sessionId -> deviceId -> { current, owned }), so concurrent agents stay isolated. */
-  const sessions = new Map<string, Map<string, SessionTabState>>();
+  const { bridge, store, codes, distPath, views } = env;
+  const router = new Router(bridge, store);
 
-  const sessionState = (sessionId: string, deviceId: string): SessionTabState => {
-    let byDevice = sessions.get(sessionId);
-    if (!byDevice) {
-      byDevice = new Map();
-      sessions.set(sessionId, byDevice);
-      while (sessions.size > MAX_SESSIONS) {
-        const oldest = sessions.keys().next().value;
-        if (oldest !== undefined) sessions.delete(oldest);
-      }
-    } else {
-      // Refresh LRU position.
-      sessions.delete(sessionId);
-      sessions.set(sessionId, byDevice);
-    }
-    let st = byDevice.get(deviceId);
-    if (!st) {
-      st = { owned: [] };
-      byDevice.set(deviceId, st);
-    }
-    return st;
-  };
-
-  const rememberTab = (st: SessionTabState, tabId: number, makeCurrent: boolean, own: boolean) => {
-    if (own) {
-      st.owned = st.owned.filter((id) => id !== tabId);
-      st.owned.push(tabId);
-    }
-    if (makeCurrent) st.current = tabId;
-  };
-
-  const forgetTab = (st: SessionTabState, tabId: number) => {
-    st.owned = st.owned.filter((id) => id !== tabId);
-    if (st.current === tabId) st.current = undefined;
-  };
-
-  const outcomeErrorCode = (o: ToolOutcome): string | null => {
-    if (o.ok || !o.result || typeof o.result !== "object") return null;
-    const r = o.result as { error?: { code?: unknown } };
-    return typeof r.error?.code === "string" ? r.error.code : null;
-  };
+  /** There was no such tab. One that was closed only while the call worked in it says so: it must not go to another. */
+  const isGone = (o: ToolOutcome) =>
+    errorOf(o).code === "no_tab" && /^no tab \d+/i.test(String(errorOf(o).message));
 
   const bridgeDown = (): CallResult | null =>
     bridge.state.kind === "listening"
@@ -395,123 +317,103 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       /** false: the tool is not about a tab; "optional": it can do without one. */
       tabArg?: boolean | "optional";
       sessionId?: string;
+      /** Where it goes, if that is known already. */
+      to?: Route;
+      /** Of several routes, the ones that were tried have to be told so, which only the outcome says. */
+      mean?: (o?: ToolOutcome) => void;
     } = {},
   ): Promise<CallResult> => {
     const down = bridgeDown();
     if (down) return down;
-    const tab = args.tab as string | number | undefined;
-    const target = resolveTarget({
-      devices: bridge.devices(),
-      defaultDeviceId: store.read().defaultDeviceId,
-      deviceId: typeof args.deviceId === "string" && args.deviceId ? args.deviceId : undefined,
-      tab: tab === "" || tab === null ? undefined : tab,
-    });
+    const asked = askedIn(args);
+    const kind = tool === "browser.open" ? "open" : opts.tabArg === false ? "list" : "tab";
+    const target = opts.to ?? (await router.route(asked, opts.sessionId, signal, kind));
     if ("error" in target) return text(target.error, true);
-    const payload = { ...extArgs };
-    const st = opts.sessionId ? sessionState(opts.sessionId, target.deviceId) : null;
-    const explicitTab = opts.tabArg !== false && tab !== undefined && tab !== "";
-    if (explicitTab) {
-      if (target.tabId !== undefined) payload.tab = target.tabId;
-      else if (isTabId(tab)) payload.tab = Number(tab);
-      else
-        return text(
-          `No single open tab matches "${String(tab)}". Pass its id from chrome_tabs.`,
-          true,
-        );
-    }
+    const { deviceId, connection, isKnown } = target;
+    const { tab: _, ...payload } = extArgs;
+    const { sessionId } = opts;
+    /** The session's tabs there, before the call. */
+    const its = sessionId ? router.tabs(sessionId, deviceId) : undefined;
+    const explicitTab = opts.tabArg !== false && asked.tab !== undefined;
+    if (explicitTab) payload.tab = target.tabId;
+    const isSameConnection = () => bridge.connection(deviceId) === connection;
 
-    const invoke = (p: Args) =>
-      bridge.invoke(target.deviceId, tool, p, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal);
+    /** For the live preview, if the call works in a tab. */
+    const isWork = tool === "browser.open" || (opts.tabArg !== false && tool !== "browser.close");
+    const seen =
+      views && sessionId && isWork ? { views, sessionId, call: views.call() } : undefined;
 
-    const recordNewTabs = (list: unknown) => {
-      if (!st || !Array.isArray(list)) return;
-      for (const nt of list) {
-        const id = (nt as { tab?: unknown } | null)?.tab;
-        if (id != null && isTabId(String(id))) rememberTab(st, Number(id), false, true);
+    /** Remembers which tabs the session has since `turn`. The numbers are from the run that the browser is in. */
+    const record = (p: Args, o: ToolOutcome, turn: number) => {
+      if (!sessionId) return;
+      const its = router.tabs(sessionId, deviceId);
+      const { worked, gone } = visits(tool, p, o);
+      const { tabs, new_tabs, results } = isRecord(o.result) ? o.result : ({} as Args);
+      if (o.ok && tool === "browser.tabs") its.read(numbersIn(tabs), turn);
+      for (const opened of [
+        new_tabs,
+        ...listOf(results).map(({ result }) => isRecord(result) && result.new_tabs),
+      ])
+        for (const tab of numbersIn(opened)) its.open(tab, turn);
+      for (const tab of worked) {
+        if (tool === "browser.open") its.open(tab, turn);
+        its.use(tab, turn);
+        seen?.views.end(seen.sessionId, deviceId, tab, seen.call, true);
+      }
+      // Last: a batch can have worked in a tab that is gone by its end.
+      for (const tab of gone) its.forget(tab);
+    };
+    /** Until the browser has said which tabs it has, nobody knows which run of it the numbers are from. */
+    const recordLater = async (p: Args, o: ToolOutcome, turn: number) => {
+      if (sessionId)
+        for (const tab of visits(tool, p, o).worked)
+          router.tabs(sessionId, deviceId).lose(tab, turn);
+      const isReady = await bridge.waitForTabs(deviceId, undefined, LATE_MS);
+      if (isReady && isSameConnection()) record(p, o, turn);
+    };
+
+    const run = async (p: Args): Promise<ToolOutcome> => {
+      const ms = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+      const tab = isTabId(p.tab) ? Number(p.tab) : undefined;
+      if (!isSameConnection()) throw new ToolCallError("disconnected", "The browser reconnected.");
+      // Then nothing is sent, so nothing has been tried.
+      if (signal?.aborted) throw new ToolCallError("cancelled", `${tool} was cancelled.`);
+      if (tab !== undefined) seen?.views.start(seen.sessionId, deviceId, tab, seen.call);
+      if (!opts.mean) target.mean();
+      try {
+        const o = await bridge.invoke(deviceId, tool, p, ms, signal);
+        opts.mean?.(o);
+        const turn = router.next();
+        if (bridge.isReady(deviceId)) record(p, o, turn);
+        else await Promise.race([recordLater(p, o, turn), bridge.waitForTabs(deviceId, signal)]);
+        return o;
+      } catch (e) {
+        // Otherwise it was never sent.
+        if (!(e instanceof ToolCallError && e.code === "offline")) opts.mean?.();
+        throw e;
+      } finally {
+        if (tab !== undefined) seen?.views.end(seen.sessionId, deviceId, tab, seen.call, false);
       }
     };
 
-    const recordResult = (p: Args, o: ToolOutcome) => {
-      if (!st || !o.ok || !o.result || typeof o.result !== "object" || Array.isArray(o.result))
-        return;
-      const r = o.result as Args;
-      if (tool === "browser.open" && r.tab != null && isTabId(String(r.tab))) {
-        rememberTab(st, Number(r.tab), true, true);
-        return;
-      }
-      if (tool === "browser.close") {
-        if (p.tab != null && isTabId(String(p.tab))) forgetTab(st, Number(p.tab));
-        return;
-      }
-      if (p.tab != null && isTabId(String(p.tab))) {
-        rememberTab(st, Number(p.tab), true, false);
-      }
-      recordNewTabs(r.new_tabs);
-      if (tool === "browser.batch" && Array.isArray(r.results)) {
-        for (const step of r.results) {
-          const sr = (step as { result?: { new_tabs?: unknown } } | null)?.result;
-          if (sr?.new_tabs) recordNewTabs(sr.new_tabs);
-        }
-      }
-    };
+    // A new tab goes in the window of the session's last one.
+    if (tool === "browser.open" && isKnown && its?.current !== undefined)
+      payload.anchor_tab ??= its.current;
 
-    // Pass this session's current tab as an anchor so `browser.open` stays in the same window.
-    if (tool === "browser.open" && st?.current != null && payload.anchor_tab === undefined) {
-      payload.anchor_tab = st.current;
-    }
-
+    // Without a tab it is the session's last one, or if that has gone already, the one before.
+    const own = its && opts.tabArg !== false && !explicitTab ? its.own : [];
+    // Not whichever tab the extension used last: it may be another agent's.
+    if (its && opts.tabArg !== false && opts.tabArg !== "optional" && !explicitTab && !own.length)
+      return text(
+        "no_tab: no tab given and this session has no open tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one that is open",
+        true,
+      );
     try {
       let o: ToolOutcome;
-      if (opts.tabArg !== false && !explicitTab && st) {
-        const candidates: number[] = [];
-        if (st.current != null) candidates.push(st.current);
-        for (let i = st.owned.length - 1; i >= 0; i--) {
-          const id = st.owned[i]!;
-          if (!candidates.includes(id)) candidates.push(id);
-        }
-        if (candidates.length) {
-          let chosen: number | undefined;
-          let last: ToolOutcome | undefined;
-          for (const cid of candidates) {
-            chosen = cid;
-            last = await invoke({ ...payload, tab: cid });
-            if (outcomeErrorCode(last) === "no_tab") {
-              forgetTab(st, cid);
-              // Only fall back to another owned tab when the tab was already gone pre-dispatch (`no tab <id>`),
-              // never when a tab closed mid-action (`tab <id> was closed`), which would replay the call in another tab.
-              const msg =
-                typeof (last.result as { error?: { message?: unknown } } | null)?.error?.message ===
-                "string"
-                  ? (last.result as { error: { message: string } }).error.message
-                  : "";
-              if (/^no tab \d+/i.test(msg)) continue;
-            }
-            break;
-          }
-          o = last!;
-          recordResult({ ...payload, tab: chosen }, o);
-        } else if (opts.tabArg !== "optional") {
-          // Not whichever tab the extension used last: it may be another agent's.
-          return text(
-            "no_tab: no tab given and this session has no open tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one that is open",
-            true,
-          );
-        } else {
-          o = await invoke(payload);
-          recordResult(payload, o);
-        }
-      } else {
-        o = await invoke(payload);
-        if (
-          st &&
-          outcomeErrorCode(o) === "no_tab" &&
-          payload.tab != null &&
-          isTabId(String(payload.tab))
-        ) {
-          forgetTab(st, Number(payload.tab));
-        }
-        recordResult(payload, o);
-      }
+      do {
+        const tab = own.shift();
+        o = await run(tab === undefined ? payload : { ...payload, tab });
+      } while (own.length && isGone(o));
       const batch = o.result as { results?: unknown } | null;
       const images: Content[] = [];
       if (tool === "browser.batch" && o.ok && Array.isArray(batch?.results))
@@ -613,7 +515,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       name: "chrome_tabs",
       title: "List tabs",
       description: "Lists the open tabs (id, title, URL, which is active, which you opened).",
-      inputSchema: schema(common),
+      inputSchema: schema(inBrowser),
       annotations: READ,
       run: (args, signal, sessionId) =>
         call("browser.tabs", args, signal, {}, { tabArg: false, sessionId }),
@@ -623,7 +525,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       title: "Open a tab",
       description:
         "Opens a URL in a background tab (in the red Vixi group), without switching the tab the user is looking at, and makes it your current tab. Returns its id as `tab`. snapshot:true also reads the page. foreground:true only when the user asks to see it.",
-      inputSchema: schema({ ...common, url: TEXT, snapshot: FLAG, foreground: FLAG }, ["url"]),
+      inputSchema: schema({ ...inBrowser, url: TEXT, snapshot: FLAG, foreground: FLAG }, ["url"]),
       annotations: { ...ACT, destructiveHint: false },
       run: (args, signal, sessionId) =>
         call("browser.open", args, signal, pick(args, ["url", "snapshot", "foreground"]), {
@@ -890,7 +792,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     {
       name: "chrome_batch",
       title: "Run several steps",
-      description: `Runs up to 50 steps in one round trip, stopping at the first failure unless continueOnError; snapshot:true returns a fresh compact snapshot at the end. Steps wait for what they need, so no waits in between. Steps: ${[...BATCH_STEPS].join(", ")} (args as in chrome_act / chrome_wait / chrome_read / chrome_screenshot).`,
+      description: `Runs up to ${MAX_BATCH} steps in one round trip, stopping at the first failure unless continueOnError; snapshot:true returns a fresh compact snapshot at the end. Steps wait for what they need, so no waits in between. Steps: ${[...BATCH_STEPS].join(", ")} (args as in chrome_act / chrome_wait / chrome_read / chrome_screenshot).`,
       inputSchema: schema(
         {
           ...withTab,
@@ -924,21 +826,18 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       annotations: ACT,
       understand: (args) =>
         Array.isArray(args.steps) ? { ...args, steps: args.steps.map(stepOf) } : args,
-      run: (args, signal, sessionId) => {
+      run: async (args, signal, sessionId) => {
         const steps = Array.isArray(args.steps) ? (args.steps as Args[]) : [];
         const names = steps.map((st) => String(st?.tool ?? ""));
         const bad = names.filter((n) => !BATCH_STEPS.has(n));
-        if (!steps.length) return Promise.resolve(text("steps must be a non-empty array.", true));
+        if (!steps.length) return text("steps must be a non-empty array.", true);
+        if (steps.length > MAX_BATCH) return text(`At most ${MAX_BATCH} steps per batch.`, true);
         if (bad.includes(""))
-          return Promise.resolve(
-            text(`Every step needs its tool, one of: ${[...BATCH_STEPS].join(", ")}`, true),
-          );
+          return text(`Every step needs its tool, one of: ${[...BATCH_STEPS].join(", ")}`, true);
         if (bad.length)
-          return Promise.resolve(
-            text(
-              `Not allowed in a batch: ${[...new Set(bad)].join(", ")}. Use its own chrome_* tool.`,
-              true,
-            ),
+          return text(
+            `Not allowed in a batch: ${[...new Set(bad)].join(", ")}. Use its own chrome_* tool.`,
+            true,
           );
         const given = steps.map((st, i) => stepArgs(names[i]!, (st.args ?? {}) as Args));
         for (const [i, name] of names.entries()) {
@@ -949,21 +848,51 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           const problem = isRecord(steps[i]!.args ?? {})
             ? checkArgs({ ...inputSchema, properties, required }, given[i]!)
             : "args must be an object";
-          if (problem) return Promise.resolve(text(`Step ${i + 1} (${name}): ${problem}`, true));
+          if (problem) return text(`Step ${i + 1} (${name}): ${problem}`, true);
         }
+        // All its steps are sent to one browser, so it has to be the one that each of them means.
+        const outer = askedIn(args);
+        const own = given.map(askedIn);
+        const routes: Route[] = [];
+        for (const step of outer.tab === undefined ? own : [...own, outer]) {
+          const { tab = outer.tab, deviceId = outer.deviceId } = step;
+          const its = await router.route({ tab, deviceId }, sessionId, signal);
+          if ("error" in its) return text(its.error, true);
+          routes.push(its);
+        }
+        // The batch is about the tab that it names, or else that of the steps which name none, or else the last one's.
+        const other = own.findIndex(({ tab }) => tab === undefined);
+        const to = (outer.tab === undefined && routes[other]) || routes.at(-1)!;
+        if (routes.some(({ deviceId }) => deviceId !== to.deviceId))
+          return text("The steps are for tabs in different browsers. Use a batch for each.", true);
+        if (routes.some(({ connection }) => connection !== to.connection))
+          return text(JUST_CONNECTED, true);
+        // The steps that were tried are those with a result. A batch whose results are lost has none, and nobody can
+        // tell. One that was refused has tried nothing but its own tab.
+        const mean = (o?: ToolOutcome) => {
+          const lost = /^(cancelled|timeout|disconnected|too_large)$/;
+          const isLost = !o || lost.test(String(errorOf(o).code));
+          const { results, snapshot } = isRecord(o?.result) ? o.result : ({} as Args);
+          const tried = isLost ? routes.length : listOf(results).length;
+          for (const [i, route] of routes.entries())
+            if (i < tried || (route === to && (!o?.ok || snapshot))) route.mean();
+        };
         return call(
           "browser.batch",
-          args,
+          { ...args, tab: to.tabId },
           signal,
           {
-            steps: steps.map((_, i) => ({
-              tool: `browser.${names[i]}`,
-              args: extArgs(names[i]!, given[i]!),
-            })),
+            steps: steps.map((_, i) => {
+              const { tab: _tab, deviceId: _device, ...rest } = extArgs(names[i]!, given[i]!);
+              return {
+                tool: `browser.${names[i]}`,
+                args: { ...rest, ...(own[i]!.tab === undefined ? {} : { tab: routes[i]!.tabId }) },
+              };
+            }),
             ...pick(args, ["continueOnError", "snapshot"]),
             ...(args.snapshot === true ? { interactiveOnly: args.interactiveOnly !== false } : {}),
           },
-          { timeoutMs: toolTimeoutMs("chrome_batch", args), sessionId },
+          { timeoutMs: toolTimeoutMs("chrome_batch", args), sessionId, to, mean },
         );
       },
     },
@@ -1162,7 +1091,11 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       inputSchema: schema(
         {
           ...withTab,
-          message: { type: "string", description: "What the user should do." },
+          message: {
+            type: "string",
+            description:
+              "What the user should do, in a few words. That they then click Continue is said for you.",
+          },
           timeoutMs: { type: "number", description: "Default 300000." },
         },
         ["message"],

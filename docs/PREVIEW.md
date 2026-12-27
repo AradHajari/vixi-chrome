@@ -1,0 +1,91 @@
+# The live preview
+
+While an agent works in a tab or an app, the chat shows it: a card with the real picture of that tab or window, with
+Vixi's own border, cursor and bar in it. When the user sees neither the chat nor the real thing, the same picture is in a
+small [floating window](#the-floating-window) (with Vixi Computer Use, on macOS and Windows).
+
+## Rules
+
+1. **Real pixels only.** A picture is what the browser or the window server drew. Nothing is painted on top of it later.
+2. **One live card per reply.** Work in a new reply gets a new card, and the earlier one folds into one line.
+3. **No card without work.** Looking up the status or the list of tabs shows nothing.
+4. **A missed picture is not the end.** The last one stays. After three seconds the card says "Reconnecting", or after
+   eight when it has no answer at all.
+5. **Private is private at once.** When the user takes over, during a handoff, and on pages and windows Vixi may not read,
+   the next answer (well under a second later) has no picture, and the session and the card forget the ones they have. A
+   picture that was being made at that moment is thrown away. A card that is scrolled out of sight keeps none, one that gets
+   no answers drops its last after 30 seconds, and the session forgets a picture three seconds after the last question. So
+   who comes back, or has the next card, starts with a new one.
+6. **Looking does not change the work.** Looking at a tab never attaches the debugger, never keeps a tab in use, and is not
+   in the activity log. The cursor glides to its next target as it does in a tab the user has in front.
+
+## Parts
+
+```
+agent ──tools/call──▶ MCP server ─────────────▶ Chrome extension / computer daemon
+                        │  PreviewSession             │
+card in the chat ──resources/read──▶ │ ◀── pictures ──┘
+floating window  ──look────────────▶ │
+```
+
+| Part | File | Does |
+| --- | --- | --- |
+| Session | `src/preview/session.ts` | One per MCP connection. Decides which card is live, the stack and its order, and whether a picture may be shown. One loop of captures per view, however many devices look, and none when nobody does. |
+| Host side | `src/preview/app.ts` | The MCP Apps surface: which tools have a card, the card's document, and its questions. |
+| Card | `src/preview/card.html` | Draws the last answer. Holds no state of its own except which view the user picked. |
+| Tabs | `src/mcp/views.ts` | In the process that has the browser: which tabs each connection has used. |
+| Capture | `src/background/tools/look.ts` | In the extension: has Chrome send the frames of a tab while somebody looks, and passes on the newest. |
+
+`src/preview/` is the same in Vixi for Chrome and Vixi Computer Use. With `--chrome`, one MCP server has both, and tabs and
+windows share one card.
+
+## One question at a time
+
+The card asks `ui://vixi-preview/<session>/look?card=3&viewer=…&version=…&seen=…`. The answer comes when something differs
+from what the card has, or after five seconds. So a change is on its way as soon as it happens, a still page sends nothing,
+and there is no polling interval to tune. A viewer has one question open: the next one ends it.
+
+While things move, pictures are JPEG at quality 90, up to 25 a second for a tab, and no wider than the largest card that
+shows them has pixels (`px`): more would only make them late. Once the view has looked the same for 0.6 seconds, it follows
+as PNG with every pixel. A PNG over 3 MB is sent as JPEG at quality 98 instead, and any picture still over that at half
+the size. Each picture says how wide the real thing is,
+so that a small window is not blown up to the width of the card.
+
+Chrome sends the frames of a tab as it draws them (`Page.startScreencast`), and none while nothing changes. That is also so
+in a background tab. The frames of a page or a turn that is over are thrown away: every new one starts them again.
+
+A tab that cannot be reached for a moment, because Chrome has put the extension to sleep or the network is gone, stays in
+the stack for 20 seconds. One source or browser that is slow or gone holds up no picture of another.
+
+A tab belongs to the connection whose call went through there last. While a connection's first call in a tab is still
+running, the tab shows once the browser says the work in it has begun. A refused call, or a refused step of a batch, takes no
+tab. When the browser was closed and opened again, none of its tabs belongs to anybody.
+
+## Which call gets the card
+
+T3 Code and Vixi show a card for every finished call of a tool that names a `ui://` document, and read that document once
+per call. If the read answers with no document, they show a plain tool row. So every tool that works in a tab or window
+names the document, and the session hands it out once per reply (`claim`), when there is a first picture or after 1.5
+seconds without one, and not at all when the call has used nothing that can be seen. This is on in every server that T3 Code
+or Vixi starts, which has `T3CODE_THREAD_ID` in its environment. `VIXI_PREVIEW_HOST=t3` turns it on elsewhere.
+
+The list of resources is empty. Hosts know the document from the tools, and a model that read it would take the card.
+
+Other hosts read the document once and use it for every call. There only the tools that open something name it, the result
+says which card it is (`_meta["vixi/card"]`), and a card that is not the live one takes no space.
+
+A new reply is known by the turn id Codex sends with each call. Claude Code sends none. There, a new card starts when the
+last one's work was over (90 seconds without a call, when Vixi lets go of its tabs), or when the last card is out of sight
+and there has been a pause of 8 seconds since it came.
+
+## The floating window
+
+It belongs to Vixi Computer Use, which is what can draw on the screen, on a Mac and on Windows, and works for tabs as
+well when both run as one server (`--chrome`). As long as there is work, the MCP server says what its agent is in, and
+sends pictures only when asked. What is on the screens decides whether it shows: not while the app with the chat is in
+front, not while the real window can be seen or the browser window with the tab on top (its `bounds`), not over a film,
+slides or a call, and not while the screen is locked, shared or recorded. In a client that shows no card, such as an agent
+in a terminal, it shows in front of that too.
+
+It is one window for all chats, never takes the keyboard, and stays in the corner it was dragged to. A click on the picture
+brings the real thing forward. × hides it for the rest of the reply.

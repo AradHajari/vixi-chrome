@@ -1,0 +1,71 @@
+<!doctype html><meta charset="utf-8" /><title>Chat</title>
+<style>
+  body {
+    margin: 0;
+    padding: 20px;
+    background: #fff;
+    font: 14px system-ui;
+  }
+  main {
+    max-width: 728px;
+    margin: auto;
+  }
+  .dark {
+    background: #161618;
+  }
+  iframe {
+    display: block;
+    width: 100%;
+    border: 0;
+    margin: 10px 0;
+  }
+</style>
+<main></main>
+<script>
+  const frames = new Map();
+  let context = {
+    theme: "light",
+    displayMode: "inline",
+    availableDisplayModes: ["inline", "fullscreen"],
+  };
+  function mount(html, result) {
+    const frame = document.createElement("iframe");
+    frame.sandbox = "allow-scripts allow-forms";
+    frame.style.height = "320px";
+    frame.srcdoc = html;
+    document.querySelector("main").append(frame);
+    frames.set(frame, result);
+    return frames.size;
+  }
+  addEventListener("message", async ({ source, data }) => {
+    const frame = [...frames.keys()].find((f) => f.contentWindow === source);
+    if (!frame) return;
+    const reply = (answer) => source.postMessage({ jsonrpc: "2.0", id: data.id, ...answer }, "*");
+    switch (data.method) {
+      case "ui/initialize":
+        return reply({
+          result: {
+            protocolVersion: "2026-01-26",
+            hostCapabilities: { serverTools: {}, serverResources: {} },
+            hostContext: context,
+          },
+        });
+      case "ui/notifications/initialized":
+        return source.postMessage(
+          { jsonrpc: "2.0", method: "ui/notifications/tool-result", params: frames.get(frame) },
+          "*",
+        );
+      case "ui/notifications/size-changed":
+        return void (frame.style.height = Math.min(2000, Math.max(80, data.params.height)) + "px");
+      case "ui/request-display-mode":
+        context.displayMode = data.params.mode;
+        return reply({ result: { mode: data.params.mode } });
+      case "resources/read":
+        try {
+          reply({ result: await read(data.params.uri) });
+        } catch (e) {
+          reply({ error: { code: -32000, message: String(e) } });
+        }
+    }
+  });
+</script>

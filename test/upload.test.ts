@@ -21,7 +21,8 @@ const setup = () => {
   writeFileSync(join(root, ".ssh", "id_ed25519"), "secret");
   writeFileSync(join(root, ".env"), "TOKEN=1");
   writeFileSync(join(outside, "notes.txt"), "outside");
-  symlinkSync(join(outside, "notes.txt"), join(root, "link.txt"));
+  // A link to a folder, as Windows lets nobody make one to a file without being asked.
+  symlinkSync(outside, join(root, "link"), "junction");
   return { root, outside };
 };
 
@@ -37,7 +38,7 @@ describe("readUploads", () => {
     expect(() => readUploads([join(root, ".ssh", "id_ed25519")], [root])).toThrow(/hidden/);
     expect(() => readUploads([join(root, ".env")], [root])).toThrow(/hidden/);
     expect(() => readUploads([join(outside, "notes.txt")], [root])).toThrow(/outside/);
-    expect(() => readUploads([join(root, "link.txt")], [root])).toThrow(/outside/);
+    expect(() => readUploads([join(root, "link", "notes.txt")], [root])).toThrow(/outside/);
   });
 
   it("refuses relative paths, folders, missing files, too many files and too much", () => {

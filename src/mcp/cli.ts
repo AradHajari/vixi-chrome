@@ -1,7 +1,6 @@
 // vixi-chrome: a stdio MCP server that drives the user's Chrome through the Vixi extension.
 // As an MCP server, stdout carries only MCP frames; logs go to stderr.
-import { spawn } from "node:child_process";
-import { homedir } from "node:os";
+import { log, startChrome } from "./client";
 import { serveStdio } from "./mcp";
 import { SHUTDOWN, UNPAIR, VERSION, createServer, forward, readBridgeFile } from "./server";
 import { DeviceStore, homeDir } from "./store";
@@ -12,29 +11,6 @@ const USAGE = `vixi-chrome ${VERSION}
   cli.mjs unpair <id|label|all>    revoke a paired browser
   cli.mjs stop                     stop the daemon (the next agent call starts it again)
   cli.mjs serve                    run the daemon in the foreground`;
-
-const log = (m: string) => process.stderr.write(`[vixi-chrome] ${m}\n`);
-
-/** The daemon outlives this agent session: it gets only what it needs, not the agent's API keys and tokens. */
-const daemonEnv = () =>
-  Object.fromEntries(
-    Object.entries(process.env).filter(([k]) =>
-      /^(HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|PATH|TMPDIR|TEMP|TMP|SystemRoot|LANG|LC_ALL|VIXI_CHROME_HOME|VIXI_CHROME_PORT)$/i.test(
-        k,
-      ),
-    ),
-  );
-
-const spawnDaemon = () => {
-  const child = spawn(process.execPath, [process.argv[1]!, "serve"], {
-    detached: true,
-    stdio: "ignore",
-    env: daemonEnv(),
-    cwd: homedir(),
-  });
-  child.on("error", (e) => log(`daemon spawn failed: ${e.message}`));
-  child.unref();
-};
 
 function onSignal(stop: () => void) {
   process.on("SIGINT", stop);
@@ -66,11 +42,7 @@ async function serve() {
 }
 
 async function stdio() {
-  const server = createServer({
-    log,
-    ...(process.env.VIXI_CHROME_INPROCESS === "1" ? {} : { spawnDaemon }),
-  });
-  void server.start();
+  const server = startChrome();
   const done = serveStdio(server.handle, process.stdin, process.stdout);
   let stopping = false;
   const stop = () => {

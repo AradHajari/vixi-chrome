@@ -48,6 +48,9 @@ export interface DispatcherOptions {
   maxTimeoutS?: number;
 }
 
+/** The live preview looks many times a minute. That is no activity of the agent's, and nothing to answer twice. */
+const QUIET = new Set(["browser.look"]);
+
 const INVALID_REQUEST = -32600;
 const METHOD_NOT_FOUND = -32601;
 const INVALID_PARAMS = -32602;
@@ -145,11 +148,16 @@ export class Dispatcher {
     this.inflight.set(callId, run);
     try {
       const out = await run;
-      this.remember(out);
+      if (!QUIET.has(p.tool)) this.remember(out);
       return out;
     } finally {
       this.inflight.delete(callId);
     }
+  }
+
+  /** A call of the agent's is running. */
+  get isBusy(): boolean {
+    return [...this.runningTool.values()].some((tool) => !QUIET.has(tool));
   }
 
   private async run(callId: string, tool: string, p: Json): Promise<InvokeResult> {
@@ -174,7 +182,8 @@ export class Dispatcher {
     const ac = new AbortController();
     this.running.set(callId, ac);
     this.runningTool.set(callId, tool);
-    this.o.onActivity?.({ phase: "start", callId, tool, args });
+    const report = QUIET.has(tool) ? undefined : this.o.onActivity;
+    report?.({ phase: "start", callId, tool, args });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let out: InvokeResult;
     try {
@@ -201,7 +210,7 @@ export class Dispatcher {
       this.runningTool.delete(callId);
     }
     const code = out.ok ? undefined : (out.result as { error: { code: string } }).error.code;
-    this.o.onActivity?.({ phase: "end", callId, tool, args, ok: out.ok, code });
+    report?.({ phase: "end", callId, tool, args, ok: out.ok, code });
     return out;
   }
 }

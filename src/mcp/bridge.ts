@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { redactUrl } from "../shared/redact";
 import { WebSocket, WebSocketServer } from "ws";
 import { type DeviceStore, type PairingCodes, normalizeCode } from "./store";
+import type { Bounds } from "../preview/session";
 
 export const RPC_PATH = "/mcp-rpc";
 export const PAIR_PATH = "/api/browser-extension/pair";
@@ -19,6 +20,15 @@ export const MAX_TIMEOUT_S = 960;
 /** A call from another process of the same user, with the files of an upload in it (upload.ts). */
 const MAX_RPC_BODY = 80 * 1024 * 1024;
 const GRACE_MS = 5_000;
+/** The longest a call waits for the tabs of a browser that has just connected. */
+export const TABS_MS = 2_000;
+/** The longest a call waits for a browser to connect again: the extension tries after 1 s, and then less and less often. */
+const RETURN_MS = 5000;
+/** The same when this server has only just started: it may have tried many times. */
+export const START_MS = 20_000;
+
+const WORK = ["on", "held", "private"] as const;
+export type Work = (typeof WORK)[number];
 
 export interface Tab {
   tabId: number;
@@ -26,6 +36,10 @@ export interface Tab {
   url: string;
   active: boolean;
   agent?: true;
+  /** Set while Vixi is using it. held: the user has it. private: it shows what Vixi may not read. */
+  work?: Work;
+  /** Of the one on top in a window: where on the screen that is, as left, top, width and height. */
+  bounds?: Bounds;
 }
 
 export interface ToolOutcome {
@@ -35,8 +49,11 @@ export interface ToolOutcome {
 }
 
 interface Live {
+  /** From when the browser started until it closes: only so long does a number mean the same tab. */
+  run?: string;
   ws: WebSocket;
-  tabs: Tab[];
+  /** None before the browser has said which there are, soon after it has connected. */
+  tabs?: Tab[];
   tools: string[];
   extensionVersion: string;
   pending: Map<number, (o: ToolOutcome) => void>;
@@ -74,6 +91,9 @@ const sameSecret = (a: string, b: string) =>
 export const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
+const isBounds = (v: unknown): v is Bounds =>
+  Array.isArray(v) && v.length === 4 && v.every((n) => Number.isFinite(n));
+
 const toTab = (v: unknown): Tab | undefined => {
   if (!isRecord(v) || typeof v.tabId !== "number") return undefined;
   return {
@@ -82,6 +102,8 @@ const toTab = (v: unknown): Tab | undefined => {
     url: typeof v.url === "string" ? redactUrl(v.url) : "",
     active: v.active === true,
     ...(v.agent === true ? { agent: true as const } : {}),
+    ...(WORK.includes(v.work as Work) ? { work: v.work as Work } : {}),
+    ...(isBounds(v.bounds) ? { bounds: v.bounds } : {}),
   };
 };
 
@@ -184,9 +206,13 @@ export class Bridge {
     maxPayload: 16 * 1024 * 1024,
     handleProtocols: (protocols) => (protocols.has(SUBPROTOCOL_V2) ? SUBPROTOCOL_V2 : false),
   });
+  private startedAt = 0;
+  /** When each browser was last there. */
+  private readonly leftAt = new Map<string, number>();
   private nextId = 0;
   private rpc: RpcRoute | null = null;
-  private onlineWaiters = new Set<() => void>();
+  /** Whoever waits for a browser to connect, or to say which tabs it has. */
+  private waiters = new Set<() => void>();
 
   constructor(private o: BridgeOptions) {
     this.server = createServer((req, res) => void this.http(req, res));
@@ -228,6 +254,7 @@ export class Bridge {
         const addr = this.server.address();
         const port = typeof addr === "object" && addr ? addr.port : this.o.port;
         this.state = { kind: "listening", port };
+        this.startedAt = Date.now();
         this.log(`bridge: listening on http://127.0.0.1:${port}`);
         resolve(this.state);
       };
@@ -258,29 +285,76 @@ export class Bridge {
     this.state = { kind: "starting" };
   }
 
-  /** Resolves true once a browser is connected, false after `ms` or as soon as `signal` aborts. */
-  waitForOnline(ms: number, signal?: AbortSignal): Promise<boolean> {
-    if (this.live.size) return Promise.resolve(true);
-    if (signal?.aborted) return Promise.resolve(false);
-    return new Promise((resolve) => {
-      const done = (v: boolean) => {
-        clearTimeout(timer);
-        this.onlineWaiters.delete(wake);
-        signal?.removeEventListener("abort", stop);
-        resolve(v);
-      };
-      const wake = () => done(true);
-      const stop = () => done(false);
-      const timer = setTimeout(stop, ms);
-      this.onlineWaiters.add(wake);
-      signal?.addEventListener("abort", stop, { once: true });
-    });
+  /**
+   * Waits for a browser, or without `deviceId` for any, that is about to connect again: it was there a moment ago, or this
+   * server has only just taken over. An update of the extension or of the server takes no longer.
+   */
+  async waitForReturn(deviceId?: string, signal?: AbortSignal): Promise<void> {
+    const paired = this.o.store.read().devices.map((d) => d.deviceId);
+    const meant = deviceId === undefined ? paired : paired.filter((id) => id === deviceId);
+    const end = (id: string) => {
+      const leftAt = this.leftAt.get(id);
+      return leftAt === undefined ? this.startedAt + START_MS : leftAt + RETURN_MS;
+    };
+    const isBack = () => meant.some((id) => this.live.has(id));
+    if (!isBack()) await this.until(isBack, Math.max(...meant.map(end)) - Date.now(), signal);
+  }
+
+  /**
+   * Waits for a browser that has just connected to say which tabs it has. It may have been started again since the last
+   * time, and then a number that somebody remembers is another tab's. Resolves with whether it has.
+   */
+  async waitForTabs(deviceId: string, signal?: AbortSignal, ms = TABS_MS): Promise<boolean> {
+    await this.until(() => !this.live.has(deviceId) || this.isReady(deviceId), ms, signal);
+    return this.isReady(deviceId);
+  }
+
+  /** Whether a browser is connected and has said which tabs it has. */
+  isReady(deviceId: string): boolean {
+    const live = this.live.get(deviceId);
+    return !!live?.tabs && live.tools.length > 0;
+  }
+
+  /** The same thing for as long as a browser stays connected. After that it may be another run of it, with other tabs. */
+  connection(deviceId: string): object | undefined {
+    return this.live.get(deviceId);
+  }
+
+  private async until(is: () => boolean, ms: number, signal?: AbortSignal): Promise<boolean> {
+    if (ms <= 0) return is();
+    const late = AbortSignal.timeout(ms);
+    const over = signal ? AbortSignal.any([signal, late]) : late;
+    while (!is() && !over.aborted)
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          this.waiters.delete(wake);
+          over.removeEventListener("abort", wake);
+          resolve();
+        };
+        this.waiters.add(wake);
+        over.addEventListener("abort", wake, { once: true });
+      });
+    return is();
+  }
+
+  private wake() {
+    for (const wake of [...this.waiters]) wake();
   }
 
   /** Unpairs a browser: its token stops working and a live socket is closed as unauthorized, so the extension shows it. */
   revoke(deviceId: string) {
     this.o.store.remove(deviceId);
     this.live.get(deviceId)?.ws.close(CLOSE_UNAUTHORIZED, "unpaired");
+  }
+
+  /** The browser's run, if it is connected and has said so. */
+  run(deviceId: string): string | undefined {
+    return this.live.get(deviceId)?.run;
+  }
+
+  /** Whether the browser is connected and can show what its tabs look like. Firefox cannot. */
+  canLook(deviceId: string): boolean {
+    return this.live.get(deviceId)?.tools.includes("browser.look") === true;
   }
 
   devices(): DeviceView[] {
@@ -458,7 +532,12 @@ export class Bridge {
 
   private admit(ws: WebSocket, deviceId: string) {
     const previous = this.live.get(deviceId);
-    const me: Live = { ws, tabs: [], tools: [], extensionVersion: "", pending: new Map() };
+    const me: Live = {
+      ws,
+      tools: [],
+      extensionVersion: "",
+      pending: new Map(),
+    };
     this.live.set(deviceId, me);
     if (previous) {
       this.failPending(previous, "The browser reconnected.");
@@ -472,7 +551,9 @@ export class Bridge {
     ws.on("close", () => {
       if (this.live.get(deviceId) !== me) return;
       this.live.delete(deviceId);
+      this.leftAt.set(deviceId, Date.now());
       this.failPending(me, "The browser disconnected.");
+      this.wake();
       this.log(`bridge: browser ${deviceId} disconnected`);
     });
   }
@@ -503,6 +584,8 @@ export class Bridge {
       const p = isRecord(m.params) ? m.params : {};
       if (m.method === "tabs.update") {
         l.tabs = (Array.isArray(p.tabs) ? p.tabs : []).flatMap((t) => toTab(t) ?? []);
+        if (typeof p.run === "string") l.run = p.run;
+        this.wake();
         return;
       }
       if (!hasId) return;
@@ -520,7 +603,7 @@ export class Bridge {
           ...(browser ? { browser } : {}),
         });
         reply({ result: { ok: true } });
-        for (const wake of [...this.onlineWaiters]) wake();
+        this.wake();
         return;
       }
       if (m.method === "node.ping") return reply({ result: { ok: true } });
@@ -596,10 +679,10 @@ export class Bridge {
         // Eagerly keep the cached tab list accurate before the 300 ms debounced tabs.update arrives.
         const closed = (args as { tab?: unknown } | null)?.tab;
         if (tool === "browser.close" && o.ok && closed != null) {
-          l.tabs = l.tabs.filter((t) => String(t.tabId) !== String(closed));
+          l.tabs = l.tabs?.filter((t) => String(t.tabId) !== String(closed));
         } else if (tool === "browser.open" && o.ok && isRecord(o.result)) {
           const openedId = Number(o.result.tab);
-          if (Number.isInteger(openedId) && !l.tabs.some((t) => t.tabId === openedId)) {
+          if (Number.isInteger(openedId) && l.tabs?.every((t) => t.tabId !== openedId)) {
             l.tabs = [
               ...l.tabs,
               {
@@ -608,6 +691,7 @@ export class Bridge {
                 url: typeof o.result.url === "string" ? redactUrl(o.result.url) : "",
                 active: (args as { foreground?: unknown } | null)?.foreground === true,
                 agent: true,
+                work: "on",
               },
             ];
           }
