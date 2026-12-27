@@ -33,6 +33,10 @@
         margin: 0;
         background: transparent;
       }
+      /* The chat makes room for the card a moment after it grew: no scrollbar in the meantime, it would make it narrower. */
+      html {
+        overflow: hidden;
+      }
       body {
         color: var(--fg);
         font: 13px/1.4 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
@@ -252,6 +256,8 @@
         grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
         gap: 12px;
         padding: 2px 13px 13px;
+        max-height: var(--most, 560px);
+        overflow: auto;
       }
       @media (max-width: 420px) {
         #grid {
@@ -368,7 +374,7 @@
       .full #grid {
         align-content: start;
         flex: 1;
-        overflow: auto;
+        max-height: none;
         grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
       }
     </style>
