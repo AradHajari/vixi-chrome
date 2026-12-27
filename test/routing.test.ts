@@ -2,8 +2,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Bridge, RETURN_MS, TABS_MS } from "../src/mcp/bridge";
 import { chromeTools } from "../src/mcp/tools";
+import { Views } from "../src/mcp/views";
 
-type Listed = { tab: number; title?: string; agent?: boolean };
+type Listed = { tab: number; title?: string; agent?: boolean; work?: string };
 
 function world(defaultDeviceId = "a") {
   const calls: string[] = [];
@@ -16,6 +17,7 @@ function world(defaultDeviceId = "a") {
   const store = { read: () => ({ devices, defaultDeviceId }), update: () => undefined };
   const bridge = new Bridge({ port: 1, store, codes: {}, distPath: "/x" } as never);
   bridge.state = { kind: "listening", port: 1 };
+  (bridge as unknown as { startedAt: number }).startedAt = Date.now();
   /** What the next call is answered with, once that is there. */
   let answer: (tool: string) => Promise<object> = async () => ({});
 
@@ -32,7 +34,8 @@ function world(defaultDeviceId = "a") {
         const { tab } = params.args;
         calls.push([deviceId, params.tool.slice(8), tab].join(" ").trim());
         const { steps = [] } = params.args;
-        for (const step of steps) calls.push(`  ${step.tool.slice(8)} ${step.args.tab ?? ""}`);
+        for (const step of steps)
+          calls.push(`  ${step.tool.slice(8)} ${JSON.stringify(step.args.tab) ?? ""}`.trimEnd());
         void answer(params.tool).then((result) => receive({ id, result: { ok: true, result } }));
       },
     };
@@ -46,12 +49,13 @@ function world(defaultDeviceId = "a") {
           method: "tabs.update",
           params: {
             run,
-            tabs: tabs.map(({ tab, title = "", agent }) => ({
+            tabs: tabs.map(({ tab, title = "", agent, work }) => ({
               tabId: tab,
               title,
               url: `https://${deviceId}.test/`,
               active: false,
               ...(agent ? { agent } : {}),
+              ...(work ? { work } : {}),
             })),
           },
         }),
@@ -59,7 +63,8 @@ function world(defaultDeviceId = "a") {
     };
   };
 
-  const tools = chromeTools({ bridge, store, codes: {}, distPath: "/x" } as never);
+  const views = new Views(bridge);
+  const tools = chromeTools({ bridge, store, codes: {}, distPath: "/x", views } as never);
   const start = (name: string, args: object = {}, session = "s") => {
     calls.length = 0;
     return tools
@@ -78,7 +83,8 @@ function world(defaultDeviceId = "a") {
     await run("open", { url: "https://x.test", deviceId }, session);
     answer = async () => ({});
   };
-  return { calls, connect, start, run, open, answers: (next: typeof answer) => (answer = next) };
+  const answers = (next: typeof answer) => (answer = next);
+  return { calls, connect, start, run, open, answers, views };
 }
 
 beforeEach(() => {
@@ -108,27 +114,34 @@ it("does not take another browser's tab for one of a browser that is started aga
     await vi.advanceTimersByTimeAsync(100);
     again.say("b2", { tab: 8 });
     await vi.advanceTimersByTimeAsync(100);
-    expect(await asked).toMatch(/^no_tab: the browser has been started again/);
+    expect(await asked).toMatch(/^no_tab: b has been started again/);
   }
 });
 
-it("says once that a number was that of a tab in an earlier run", async () => {
+it("does not go by a number from an earlier run until the browser's list has been read", async () => {
   const { connect, open, run } = world();
   connect("a").say("a1", { tab: 7 });
   connect("b").say("b1", { tab: 7 });
   await open("b", 7);
   connect("b").say("b2", { tab: 7 });
-  expect(await run("snapshot", { tab: 7 })).toMatch(/^no_tab: the browser has been started again/);
-  expect(await run("snapshot", { tab: 7 })).toBe("a snapshot 7");
-
-  await open("b", 7);
-  connect("b").say("b3", { tab: 7 });
-  expect(await run("snapshot", { tab: 7, deviceId: "b" })).toMatch(/^no_tab/);
-  await open("b", 7);
-  connect("b").say("b4", { tab: 7 });
-  // Whoever has read the list since knows which one it is.
+  const again = /^no_tab: b has been started again.*\(deviceId b\)/;
+  // Also not the second of two calls that were sent together, in another browser with that number.
+  expect(await run("close", { tab: 7 })).toMatch(again);
+  expect(await run("close", { tab: 7 })).toMatch(again);
+  expect(await run("snapshot", { tab: 7, deviceId: "b" })).toMatch(again);
+  // The default browser's list says nothing about it.
   await run("tabs");
+  expect(await run("snapshot", { tab: 7 })).toMatch(again);
+  await run("tabs", { deviceId: "b" });
   expect(await run("snapshot", { tab: 7, deviceId: "b" })).toBe("b snapshot 7");
+
+  await open("b", 8);
+  connect("b").say("b3", { tab: 7 }, { tab: 8 });
+  expect(await run("snapshot", { tab: 7 })).toMatch(again);
+  // One that it has opened since is its own.
+  await open("b", 7);
+  expect(await run("snapshot", { tab: 7 })).toBe("b snapshot 7");
+  expect(await run("snapshot", { tab: 8 })).toMatch(again);
 });
 
 it("remembers no tab that was opened in the run before", async () => {
@@ -159,11 +172,14 @@ it("goes to nobody when a browser that had said its tabs connects again before t
   }
 });
 
-it("takes no other browser's tab when several of the default one's have the text", async () => {
+it("takes no tab for a text that others have too, in whichever browser", async () => {
   const { connect, run } = world();
   connect("a").say("a1", { tab: 1, title: "Shop" }, { tab: 2, title: "Shop" });
   connect("b").say("b1", { tab: 3, title: "Shop" });
-  expect(await run("snapshot", { tab: "shop" })).toMatch(/Several open tabs match "shop" \(1, 2\)/);
+  expect(await run("snapshot", { tab: "shop" })).toMatch(/matches tabs in several browsers/);
+  expect(await run("snapshot", { tab: "shop", deviceId: "a" })).toMatch(
+    /Several open tabs match "shop" \(1, 2\)/,
+  );
   expect(await run("snapshot", { tab: "nothing" })).toMatch(/^No open tab matches "nothing"/);
 });
 
@@ -178,7 +194,7 @@ it("sends the steps of a batch where each of them would go by itself", async () 
   await run("snapshot", { tab: 7 });
   expect(await batch({}, click({ tab: 9 }))).toBe("a batch 9,  click 9");
   expect(await batch({}, click({ tab: 7 }))).toBe("b batch 7,  click 7");
-  expect(await batch({}, click())).toBe("b batch 7,  click ");
+  expect(await batch({}, click())).toBe("b batch 7,  click");
   expect(await batch({}, click({ tab: "Shop" }))).toBe("a batch 4,  click 4");
   expect(await batch({}, click({ tab: 7 }), click({ tab: 9 }))).toMatch(/different browsers/);
   await run("snapshot", { tab: 7 });
@@ -210,9 +226,9 @@ it("means the default browser's tab before another's, and an agent's before nobo
   const a = connect("a");
   const b = connect("b");
   b.say("b1", { tab: 7, title: "Shop", agent: true }, { tab: 5 });
-  const asked = start("snapshot", { tab: "Shop" });
+  const asked = start("snapshot", { tab: 5 });
   await vi.advanceTimersByTimeAsync(100);
-  a.say("a1", { tab: 5, title: "Shop" });
+  a.say("a1", { tab: 5 });
   await vi.advanceTimersByTimeAsync(100);
   expect(await asked).toBe("a snapshot 5");
   expect(await run("snapshot", { tab: 7 })).toBe("b snapshot 7");
@@ -231,14 +247,59 @@ it("takes no older tab of the session's when the browser it worked in last was s
   await open("a", 10);
   await open("b", 20);
   connect("b").say("b2", { tab: 20, title: "Bank" });
-  expect(await run("snapshot")).toMatch(/^no_tab: the browser has been started again/);
+  expect(await run("snapshot")).toMatch(/^no_tab: b has been started again/);
+  expect(await run("snapshot")).toMatch(/^no_tab: b has been started again/);
+  await run("tabs", { deviceId: "b" });
   expect(await run("snapshot")).toBe("a snapshot 10");
   connect("a").say("a2", { tab: 10 });
-  expect(await run("snapshot")).toMatch(/^no_tab: the browser has been started again/);
+  expect(await run("snapshot")).toMatch(/^no_tab: a has been started again/);
+  await run("tabs", { deviceId: "a" });
   expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
   // A tab that the session has closed is not lost.
   await open("a", 11);
   await run("close", { tab: 11 });
   connect("a").say("a3");
   expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+});
+
+it("takes no other browser for the default one while that connects again", async () => {
+  for (const [name, args, there] of [
+    ["open", { url: "https://x.test" }, /^a open$/],
+    ["snapshot", { tab: 7 }, /^a snapshot 7$/],
+    ["snapshot", { tab: "Mail" }, /matches tabs in several browsers/],
+  ] as const) {
+    const { connect, start } = world();
+    // The server has only just been started, and this one was faster.
+    connect("b").say("b1", { tab: 7, title: "Bank" }, { tab: 8, title: "Mail" });
+    const asked = start(name, args);
+    await vi.advanceTimersByTimeAsync(3000);
+    connect("a").say("a1", { tab: 7 }, { tab: 3, title: "Mail" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await asked).toMatch(there);
+  }
+  // It is closed: the only other one is meant.
+  const { connect, run } = world();
+  connect("b").say("b1", { tab: 8, title: "Mail" });
+  expect(await run("snapshot", { tab: "Mail" })).toBe("b snapshot 8");
+});
+
+it("takes an empty tab for none, also in a step", async () => {
+  const { connect, open, run } = world();
+  connect("a").say("a1", { tab: 1 }, { tab: 2 });
+  await open("a", 2);
+  const step = { tool: "click", args: { selector: "#x", tab: "", deviceId: "a" } };
+  expect(await run("snapshot", { tab: "" })).toBe("a snapshot 2");
+  expect(await run("batch", { tab: 1, steps: [step] })).toBe("a batch 1,  click");
+});
+
+it("shows a tab that was opened before the browser had said which it has", async () => {
+  const { connect, start, answers, views } = world();
+  const a = connect("a");
+  answers(async () => ({ tab: "7" }));
+  const opened = start("open", { url: "https://x.test" });
+  await vi.advanceTimersByTimeAsync(2100);
+  a.say("a1", { tab: 7, title: "Shop", work: "on" });
+  await vi.advanceTimersByTimeAsync(100);
+  await opened;
+  expect(views.list("s")).toMatchObject([{ title: "Shop", state: "live" }]);
 });

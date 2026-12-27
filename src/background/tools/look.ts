@@ -71,7 +71,7 @@ class Cast {
   /** The newest frame, and since when the tab has looked like that. */
   frame:
     { readonly data: string; readonly hash: Promise<string>; readonly since: number } | undefined;
-  /** The ones before are the last cast's. */
+  /** Whether the frames that come are this cast's: Chrome may still send those of the one before. */
   isOn = false;
   isOver = false;
   ready: Promise<void> = Promise.resolve();
@@ -160,7 +160,7 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
   const hasDialog = (id: number) => cdp.hasLog(id) && !!cdp.log(id).dialog;
   const stop = async (id: number) => {
     const cast = casts.get(id);
-    // Under a dialog Chrome cannot be told to: it is once that has gone.
+    // Under a dialog Chrome takes no commands: it is told once the dialog has gone.
     if (cast && hasDialog(id)) {
       cast.end();
       return stopLater(id, cast);
@@ -180,7 +180,7 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
       mine.ready = (async () => {
         // It may still run, also from before the extension was started again.
         await cdp.peek(id, "Page.stopScreencast", {}).catch(() => undefined);
-        // Nobody would stop it.
+        // It has ended meanwhile, so nobody would stop what is started now.
         if (mine.isOver) throw new Error("no longer wanted");
         mine.isOn = true;
         const size = { maxWidth: px, maxHeight: MOST_PX };
@@ -213,7 +213,7 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
   };
 
   /** A picture that is not the one `seen`, if there is one within `ms`. */
-  const next = async (
+  const newPicture = async (
     id: number,
     cast: Cast,
     seen: { hash: string; sharp: boolean },
@@ -248,9 +248,10 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
         // Chrome draws nothing by itself, as nothing moves.
         const { skips } = cast;
         const data = await capture(id, { format: "jpeg", quality: QUALITY });
-        // Unless something has moved after all.
-        if (!cast.frame && skips === cast.skips) cast.take(data);
-        else if (!cast.frame) throw new Error("no telling what it looks like");
+        // Something has moved after all.
+        if (cast.frame) continue;
+        if (skips !== cast.skips) throw new Error("no telling what it looks like");
+        cast.take(data);
       }
     }
   };
@@ -272,16 +273,17 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
           if (casts.has(id)) await stop(id);
           return { state: now ?? "gone" };
         }
-        // Under a dialog nothing moves, and Chrome takes no pictures.
+        // Under a dialog nothing moves.
         const isPaused = hasDialog(id);
+        const canLook = !isPaused && cdp.isAttached(id);
         let isSame = isPaused;
-        if (!isPaused && !workspace.isBare(id) && cdp.isAttached(id)) {
+        if (canLook && !workspace.isBare(id)) {
           watched(id);
           const { turns } = workspace;
           const ms = Math.min(CHECK_MS, Math.max(0, until - Date.now()));
           // It fails on a page that is just being replaced.
           const cast = await castOf(tab!, px).catch(() => undefined);
-          const picture = cast && (await next(id, cast, seen, ms).catch(() => null));
+          const picture = cast && (await newPicture(id, cast, seen, ms).catch(() => null));
           // The user may have had the tab, or the page gone elsewhere, while the picture was made.
           const after = await chrome.tabs.get(id).catch(() => null);
           const isValid =
@@ -296,7 +298,8 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
         }
         if (Date.now() >= until)
           return isSame && seen.hash ? { state: "live", ...seen } : { state: "busy" };
-        if (isPaused || !isSame) await sleep(isPaused ? CHECK_MS : AGAIN_MS, ctx.signal);
+        if (!canLook) await sleep(CHECK_MS, ctx.signal);
+        else if (!isSame) await sleep(AGAIN_MS, ctx.signal);
       }
     },
     "browser.show": async (args: ToolArgs) => {

@@ -9,10 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { PassThrough } from "node:stream";
 import { serveStdio } from "../src/mcp/mcp";
+import type { DeviceView } from "../src/mcp/bridge";
 import { UNPAIR, VERSION, createServer, isOlder } from "../src/mcp/server";
 import { DeviceStore } from "../src/mcp/store";
 import { briefSteps } from "../src/mcp/steps";
-import { resolveTarget } from "../src/mcp/tools";
+import { type Asked, resolve } from "../src/mcp/route";
 
 type Json = Record<string, any>;
 
@@ -661,6 +662,14 @@ describe("vixi-chrome MCP bridge", () => {
     });
   });
 });
+
+/** What a call means to the browsers there are. */
+const resolveTarget = ({
+  devices,
+  defaultDeviceId,
+  ...asked
+}: Asked & { devices: DeviceView[]; defaultDeviceId: string | null }) =>
+  resolve(devices, defaultDeviceId, asked).target;
 
 const freePort = () =>
   new Promise<number>((resolve) => {

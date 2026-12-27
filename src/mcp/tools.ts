@@ -1,134 +1,31 @@
 // The chrome_* MCP tools: routing to a paired browser and mapping to the extension's browser.* tools.
 import {
   type Bridge,
-  type DeviceView,
   type ToolOutcome,
   MAX_TIMEOUT_S,
-  TABS_MS,
   ToolCallError,
   firefoxManifestPath,
   isRecord,
 } from "./bridge";
 import { BATCH_STEPS } from "../shared/batch";
 import { briefSteps } from "./steps";
+import {
+  type Asked,
+  CONNECT_HINT,
+  JUST_CONNECTED,
+  type Route,
+  Router,
+  askedIn,
+  findDevice,
+  isTabId,
+} from "./route";
 import { type CallResult, type Content, type ToolDef, checkArgs } from "./mcp";
 import type { DeviceStore, PairingCodes } from "./store";
 import type { Views } from "./views";
 import { readUploads, uploadRoots } from "./upload";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
-const CONNECT_HINT =
-  "No Chrome is connected. Call chrome_connect and give the user the pairing link it returns.";
-
 type Args = Record<string, unknown>;
-type Target = { deviceId: string; tabId?: number } | { error: string };
-
-const isTabId = (tab: string | number) => /^\d+$/.test(String(tab));
-
-/** The tab with an id, or every one with a text in its URL or title. */
-const findTabs = (d: DeviceView, tab: string | number) => {
-  if (isTabId(tab)) return d.tabs.filter((t) => String(t.tabId) === String(tab));
-  const needle = String(tab).toLowerCase();
-  return d.tabs.filter(
-    (t) => t.url.toLowerCase().includes(needle) || t.title.toLowerCase().includes(needle),
-  );
-};
-
-/** A paired browser by id or label. Of several with one label (an old pairing and its replacement), the one that is online. */
-function findDevice(devices: DeviceView[], name: string): DeviceView | { error: string } {
-  const byId = devices.find((d) => d.deviceId === name);
-  if (byId) return byId;
-  const named = devices.filter((d) => d.label.toLowerCase() === name.toLowerCase());
-  const online = named.filter((d) => d.online);
-  if (online.length > 1)
-    return {
-      error: `Several online browsers are named "${name}" (${online.map((d) => d.deviceId).join(", ")}). Pass the deviceId.`,
-    };
-  return (
-    online[0] ??
-    named[0] ?? { error: `No paired browser matches "${name}". chrome_status lists them.` }
-  );
-}
-
-/**
- * Explicit deviceId (id or label) wins and is never swapped for another browser. Otherwise the default when online, else
- * the only online browser; a tab that browser lacks is looked for in the other online browsers. Every browser numbers its
- * own tabs, so another one's tab 42 is meant only if an agent works in it.
- */
-export function resolveTarget(input: {
-  devices: DeviceView[];
-  defaultDeviceId: string | null;
-  deviceId?: string | undefined;
-  tab?: string | number | undefined;
-}): Target {
-  const { tab } = input;
-  /** Of several tabs with a text any could be the wrong one, so none is taken. */
-  const withTab = (d: DeviceView): Target => {
-    const found = tab === undefined ? [] : findTabs(d, tab);
-    if (found.length > 1)
-      return {
-        error: `Several open tabs match "${String(tab)}" (${found
-          .slice(0, 5)
-          .map((t) => t.tabId)
-          .join(", ")}). Pass the id of one, from chrome_tabs.`,
-      };
-    return { deviceId: d.deviceId, ...(found[0] ? { tabId: found[0].tabId } : {}) };
-  };
-  if (input.deviceId !== undefined) {
-    const d = findDevice(input.devices, input.deviceId);
-    if ("error" in d) return d;
-    if (!d.online)
-      return {
-        error: `${d.label} is offline. Ask the user to open that browser, or open a page in another one with chrome_open.`,
-      };
-    return withTab(d);
-  }
-  const online = input.devices.filter((d) => d.online);
-  if (!online.length)
-    return {
-      error: input.devices.length
-        ? "No paired browser is connected. If Chrome is open, it connects by itself within 30 seconds: try again. Otherwise ask the user to open it (or call chrome_connect to pair another)."
-        : CONNECT_HINT,
-    };
-  const chosen =
-    online.find((d) => d.deviceId === input.defaultDeviceId) ??
-    (online.length === 1 ? online[0] : undefined);
-  if (tab !== undefined && !(chosen && findTabs(chosen, tab).length)) {
-    const elsewhere = online.filter((d) =>
-      findTabs(d, tab).some((found) => found.agent || !isTabId(tab)),
-    );
-    if (elsewhere.length === 1) return withTab(elsewhere[0]!);
-    if (elsewhere.length > 1) {
-      return {
-        error: `Tab "${String(tab)}" matches tabs in several browsers (${elsewhere.map((d) => `${d.label} = ${d.deviceId}`).join(", ")}). Pass deviceId.`,
-      };
-    }
-  }
-  if (!chosen)
-    return {
-      error: `Several browsers are connected (${online.map((d) => `${d.label} = ${d.deviceId}`).join(", ")}). Pass deviceId or call chrome_set_default.`,
-    };
-  return withTab(chosen);
-}
-
-const JUST_CONNECTED = "busy: the browser has only just connected. Try again in a moment.";
-const STARTED_AGAIN =
-  "no_tab: the browser has been started again since, and the number may be another tab's now. Find yours with chrome_tabs, or open it again.";
-
-/** The browser and the tab a call is for, as long as `connection` lasts. */
-interface Route {
-  readonly deviceId: string;
-  readonly tabId?: number;
-  readonly connection: object | undefined;
-  /** It has said which tabs it has. */
-  readonly isKnown: boolean;
-}
-type Asked = { tab?: string | number | undefined; deviceId?: string | undefined };
-
-const askedIn = ({ tab, deviceId }: Args): Asked => ({
-  tab: tab === "" ? undefined : ((tab ?? undefined) as Asked["tab"]),
-  deviceId: typeof deviceId === "string" && deviceId ? deviceId : undefined,
-});
 
 const text = (s: string, isError = false): CallResult => ({
   content: [{ type: "text", text: s }],
@@ -286,15 +183,18 @@ const oneValue = (a: Args): Args => {
   return { ...rest, value: values };
 };
 
-const common = {
+const inBrowser = {
+  deviceId: {
+    type: "string",
+    description: "Paired browser id or label. Default: the default browser.",
+  },
+};
+const withTab = {
   deviceId: {
     type: "string",
     description:
       "Paired browser id or label. Default: the one with your tab, else the default browser.",
   },
-};
-const withTab = {
-  ...common,
   tab: {
     type: "string",
     description:
@@ -351,173 +251,15 @@ export interface ToolEnv {
   views?: Views;
 }
 
-const MAX_SESSIONS = 64;
-
-interface SessionTabState {
-  /** The browser's, from its start to its end: the next one gives the same numbers to other tabs. */
-  run: string | undefined;
-  current?: number;
-  owned: number[];
-  /** What it had in the run before. The agent may still go by these numbers. */
-  lost: Set<number>;
-  /** Higher in the browser that the session worked in later, also if that was in the run before. */
-  turn: number;
-}
-
 export function chromeTools(env: ToolEnv): ToolDef[] {
   const { bridge, store, codes, distPath, views } = env;
-  /** Per-MCP-session tab affinity (sessionId -> deviceId -> { current, owned }), so concurrent agents stay isolated. */
-  const sessions = new Map<string, Map<string, SessionTabState>>();
+  const router = new Router(bridge, store);
 
-  let turn = 0;
-
-  const tabsOf = ({ current, owned }: SessionTabState) =>
-    current === undefined ? owned : [current, ...owned];
-
-  const sessionState = (sessionId: string, deviceId: string): SessionTabState => {
-    let byDevice = sessions.get(sessionId);
-    if (!byDevice) {
-      byDevice = new Map();
-      sessions.set(sessionId, byDevice);
-      while (sessions.size > MAX_SESSIONS) {
-        const oldest = sessions.keys().next().value;
-        if (oldest !== undefined) sessions.delete(oldest);
-      }
-    } else {
-      // Refresh LRU position.
-      sessions.delete(sessionId);
-      sessions.set(sessionId, byDevice);
-    }
-    let st = byDevice.get(deviceId);
-    const run = bridge.run(deviceId);
-    if (!st || (run && st.run && st.run !== run)) {
-      const lost = new Set(st && [...st.lost, ...tabsOf(st)]);
-      st = { run, owned: [], lost, turn: st?.turn ?? 0 };
-      byDevice.set(deviceId, st);
-    }
-    st.run ??= run;
-    return st;
-  };
-
-  const rememberTab = (st: SessionTabState, tabId: number, makeCurrent: boolean, own: boolean) => {
-    st.lost.delete(tabId);
-    if (own) {
-      st.owned = st.owned.filter((id) => id !== tabId);
-      st.owned.push(tabId);
-    }
-    if (makeCurrent) [st.current, st.turn] = [tabId, ++turn];
-  };
-
-  const forgetTab = (st: SessionTabState, tabId: number) => {
-    st.owned = st.owned.filter((id) => id !== tabId);
-    if (st.current === tabId) st.current = undefined;
-  };
-
-  /**
-   * The browser with the session's own tab, or with its last one: that need not be the default browser, and may have gone.
-   * Then nothing takes its place: another browser's tab of that number is a different one.
-   */
-  const homeOf = (sessionId: string, tab?: string | number): string | undefined =>
-    bridge
-      .devices()
-      .map(({ deviceId }) => deviceId)
-      .filter((deviceId) => hasTab(sessionId, deviceId, tab))
-      .sort((a, b) => sessionState(sessionId, b).turn - sessionState(sessionId, a).turn)[0];
-
-  const hasTab = (sessionId: string, deviceId: string, tab?: string | number): boolean => {
-    const tabs = tabsOf(sessionState(sessionId, deviceId));
-    return tab === undefined ? tabs.length > 0 : tabs.includes(Number(tab));
-  };
-
-  /**
-   * Whether what is meant was in an earlier run of a browser: a tab of the session's with that number, or without one, what
-   * it worked in last. The agent is told once.
-   */
-  const hasLost = (sessionId: string, { tab, deviceId }: Asked): boolean => {
-    const all = bridge
-      .devices()
-      .filter((d) => deviceId === undefined || d.deviceId === deviceId)
-      .map((d) => sessionState(sessionId, d.deviceId))
-      .sort((a, b) => b.turn - a.turn);
-    const lost =
-      tab === undefined
-        ? all.slice(0, 1).filter((st) => st.lost.size > 0 && !tabsOf(st).length)
-        : all.filter((st) => st.lost.has(Number(tab)));
-    for (const st of lost) st.lost.clear();
-    return lost.length > 0;
-  };
-
-  /**
-   * Which browser a call is for, and which of its tabs. Until a browser has said which tabs it has, every number that the
-   * session remembers may be another tab's, so each one that could be meant is waited for.
-   */
-  const route = async (
-    { tab, deviceId }: Asked,
-    sessionId: string | undefined,
-    signal: AbortSignal | undefined,
-    isAboutTab = true,
-  ): Promise<Route | { error: string }> => {
-    const named = deviceId ? findDevice(bridge.devices(), deviceId) : undefined;
-    if (named && "error" in named) return named;
-    const isNumber = tab !== undefined && isTabId(tab);
-    const home =
-      sessionId && !named && isAboutTab && (tab === undefined || isNumber)
-        ? homeOf(sessionId, tab)
-        : undefined;
-    const meant = named?.deviceId ?? home;
-    // It may have gone just now, and be about to come back: no other is taken for it meanwhile.
-    await bridge.waitForReturn(meant, signal);
-    const end = Date.now() + TABS_MS;
-    let late: string | undefined;
-    for (;;) {
-      const devices = bridge.devices();
-      const { defaultDeviceId } = store.read();
-      const target = resolveTarget({ devices, defaultDeviceId, deviceId: meant, tab });
-      const online = devices.filter((d) => d.online);
-      const main = online.find((d) => d.deviceId === defaultDeviceId);
-      // A title may be that of a tab in any browser, and so may a number that this session does not remember. Only the
-      // default browser's own number is meant, whatever the others have.
-      const isAnywhere = isAboutTab && tab !== undefined && !meant;
-      const isMains = isNumber && main && bridge.isReady(main.deviceId) && findTabs(main, tab)[0];
-      const asked =
-        isAnywhere && !isMains
-          ? online.map((d) => d.deviceId)
-          : "error" in target
-            ? []
-            : [target.deviceId];
-      const silent = asked.find((id) => !bridge.isReady(id));
-      if (silent !== undefined && silent !== late) {
-        // Meanwhile others may have come and gone: all of it is looked at again.
-        if (!(await bridge.waitForTabs(silent, signal, end - Date.now()))) late = silent;
-        continue;
-      }
-      if (silent !== undefined && isAboutTab) return { error: JUST_CONNECTED };
-      if ("error" in target) return target;
-      if (sessionId && isAboutTab) {
-        const isHere = isNumber && hasTab(sessionId, target.deviceId, tab);
-        const isMeant = tab === undefined ? !named : isNumber && !isHere;
-        if (isMeant && hasLost(sessionId, { tab, deviceId: named?.deviceId }))
-          return { error: STARTED_AGAIN };
-      }
-      if (isAboutTab && tab !== undefined && target.tabId === undefined && !isNumber)
-        return { error: `No open tab matches "${tab}". Pass its id from chrome_tabs.` };
-      // A number that is in no list may be that of a tab which has only just been opened.
-      const tabId = target.tabId ?? (isNumber ? Number(tab) : undefined);
-      const connection = bridge.connection(target.deviceId);
-      return {
-        deviceId: target.deviceId,
-        ...(tabId === undefined ? {} : { tabId }),
-        connection,
-        isKnown: silent === undefined,
-      };
-    }
-  };
-
-  const outcomeErrorCode = (o: ToolOutcome): string | null => {
-    if (o.ok || !o.result || typeof o.result !== "object") return null;
-    const r = o.result as { error?: { code?: unknown } };
-    return typeof r.error?.code === "string" ? r.error.code : null;
-  };
+  const errorOf = ({ ok, result }: ToolOutcome): Args =>
+    !ok && isRecord(result) && isRecord(result.error) ? result.error : {};
+  /** There was no such tab. One that was closed only while the call worked in it says so: it must not go to another. */
+  const isGone = (o: ToolOutcome) =>
+    errorOf(o).code === "no_tab" && /^no tab \d+/i.test(String(errorOf(o).message));
 
   const bridgeDown = (): CallResult | null =>
     bridge.state.kind === "listening"
@@ -549,31 +291,34 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     const down = bridgeDown();
     if (down) return down;
     const asked = askedIn(args);
-    const target = opts.to ?? (await route(asked, opts.sessionId, signal, opts.tabArg !== false));
+    const target =
+      opts.to ?? (await router.route(asked, opts.sessionId, signal, opts.tabArg !== false));
     if ("error" in target) return text(target.error, true);
-    const { connection, isKnown } = target;
-    const payload = { ...extArgs };
-    const st = opts.sessionId ? sessionState(opts.sessionId, target.deviceId) : null;
+    const { deviceId, connection, isKnown } = target;
+    const { tab: _, ...payload } = extArgs;
+    const { sessionId } = opts;
+    /** The session's tabs there, before the call. */
+    const its = sessionId ? router.tabs(sessionId, deviceId) : undefined;
     const explicitTab = opts.tabArg !== false && asked.tab !== undefined;
     if (explicitTab) payload.tab = target.tabId;
+    /** Whether a number that the browser has said is still that of the same tab. */
+    const isSameRun = () => bridge.connection(deviceId) === connection;
 
     /** For the live preview: which tabs the call works in. */
-    const { sessionId } = opts;
     const me = views?.call();
     const isWork = tool === "browser.open" || (opts.tabArg !== false && tool !== "browser.close");
     const tell = (id: unknown, isOk?: boolean) => {
       if (!views || !me || !sessionId || !isWork || !isTabId(String(id))) return;
-      if (isOk === undefined) views.start(sessionId, target.deviceId, Number(id), me);
-      else views.end(sessionId, target.deviceId, Number(id), me, isOk);
+      if (isOk === undefined) views.start(sessionId, deviceId, Number(id), me);
+      else views.end(sessionId, deviceId, Number(id), me, isOk);
     };
     const invoke = async (p: Args) => {
       const ms = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
       let used: unknown[] = [];
-      if (bridge.connection(target.deviceId) !== connection)
-        throw new ToolCallError("disconnected", "The browser reconnected.");
+      if (!isSameRun()) throw new ToolCallError("disconnected", "The browser reconnected.");
       tell(p.tab);
       try {
-        const o = await bridge.invoke(target.deviceId, tool, p, ms, signal);
+        const o = await bridge.invoke(deviceId, tool, p, ms, signal);
         const r = o.ok && isRecord(o.result) ? o.result : {};
         if (tool === "browser.batch") {
           // Its steps may name tabs of their own, and each may fail.
@@ -583,111 +328,63 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         } else if (o.ok) used = [r.tab ?? p.tab];
         return o;
       } finally {
-        for (const id of used) tell(id, true);
+        // A number says nothing until it is known which run of the browser it is from.
+        if (used.length && !isKnown) await bridge.waitForTabs(deviceId, signal);
+        if (isSameRun()) for (const id of used) tell(id, true);
         tell(p.tab, false);
       }
     };
 
-    const recordNewTabs = (st: SessionTabState, list: unknown) => {
-      if (!Array.isArray(list)) return;
-      for (const nt of list) {
-        const id = (nt as { tab?: unknown } | null)?.tab;
-        if (id != null && isTabId(String(id))) rememberTab(st, Number(id), false, true);
-      }
-    };
-
-    const recordResult = (p: Args, o: ToolOutcome) => {
-      // What it says is about the run of the browser that it was asked in.
-      if (!opts.sessionId || bridge.connection(target.deviceId) !== connection) return;
-      const st = sessionState(opts.sessionId, target.deviceId);
-      if (tool === "browser.tabs" && o.ok)
-        for (const d of bridge.devices()) sessionState(opts.sessionId, d.deviceId).lost.clear();
-      if (!o.ok || !o.result || typeof o.result !== "object" || Array.isArray(o.result)) return;
-      const r = o.result as Args;
-      if (tool === "browser.open" && r.tab != null && isTabId(String(r.tab))) {
-        rememberTab(st, Number(r.tab), true, true);
+    /** Remembers which tabs the session has now. */
+    const record = (p: Args, o: ToolOutcome) => {
+      if (!sessionId || !isSameRun() || !bridge.isReady(deviceId)) return;
+      const its = router.tabs(sessionId, deviceId);
+      if (!o.ok) {
+        if (errorOf(o).code === "no_tab" && isTabId(p.tab)) its.forget(Number(p.tab));
         return;
       }
+      // The agent knows the numbers of now.
+      if (tool === "browser.tabs") its.lost.clear();
+      if (!isRecord(o.result)) return;
+      const r = o.result;
       if (tool === "browser.close") {
-        if (p.tab != null && isTabId(String(p.tab))) forgetTab(st, Number(p.tab));
+        if (isTabId(p.tab)) its.forget(Number(p.tab));
         return;
       }
-      if (p.tab != null && isTabId(String(p.tab))) {
-        rememberTab(st, Number(p.tab), true, false);
+      const tab = tool === "browser.open" ? r.tab : p.tab;
+      if (isTabId(tab)) {
+        if (tool === "browser.open") its.open(Number(tab));
+        router.use(sessionId, deviceId, Number(tab));
       }
-      recordNewTabs(st, r.new_tabs);
-      if (tool === "browser.batch" && Array.isArray(r.results)) {
-        for (const step of r.results) {
-          const sr = (step as { result?: { new_tabs?: unknown } } | null)?.result;
-          if (sr?.new_tabs) recordNewTabs(st, sr.new_tabs);
-        }
-      }
+      const steps = Array.isArray(r.results) ? r.results.map((step) => step?.result) : [];
+      for (const { new_tabs } of [r, ...steps].filter(isRecord))
+        for (const opened of Array.isArray(new_tabs) ? new_tabs : [])
+          if (isTabId(opened?.tab)) its.open(Number(opened.tab));
     };
 
-    // Pass this session's current tab as an anchor so `browser.open` stays in the same window.
-    if (
-      tool === "browser.open" &&
-      isKnown &&
-      st?.current != null &&
-      payload.anchor_tab === undefined
-    ) {
-      payload.anchor_tab = st.current;
-    }
+    // A new tab goes in the window of the session's last one.
+    if (tool === "browser.open" && isKnown && its?.current !== undefined)
+      payload.anchor_tab ??= its.current;
 
+    const run = async (p: Args) => {
+      const o = await invoke(p);
+      record(p, o);
+      return o;
+    };
+    // Without a tab it is the session's last one, or if that has gone already, the one before.
+    const own = its && opts.tabArg !== false && !explicitTab ? its.own : [];
+    // Not whichever tab the extension used last: it may be another agent's.
+    if (its && opts.tabArg !== false && opts.tabArg !== "optional" && !explicitTab && !own.length)
+      return text(
+        "no_tab: no tab given and this session has no open tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one that is open",
+        true,
+      );
     try {
       let o: ToolOutcome;
-      if (opts.tabArg !== false && !explicitTab && st) {
-        const candidates: number[] = [];
-        if (st.current != null) candidates.push(st.current);
-        for (let i = st.owned.length - 1; i >= 0; i--) {
-          const id = st.owned[i]!;
-          if (!candidates.includes(id)) candidates.push(id);
-        }
-        if (candidates.length) {
-          let chosen: number | undefined;
-          let last: ToolOutcome | undefined;
-          for (const cid of candidates) {
-            chosen = cid;
-            last = await invoke({ ...payload, tab: cid });
-            if (outcomeErrorCode(last) === "no_tab") {
-              forgetTab(st, cid);
-              // Only fall back to another owned tab when the tab was already gone pre-dispatch (`no tab <id>`),
-              // never when a tab closed mid-action (`tab <id> was closed`), which would replay the call in another tab.
-              const msg =
-                typeof (last.result as { error?: { message?: unknown } } | null)?.error?.message ===
-                "string"
-                  ? (last.result as { error: { message: string } }).error.message
-                  : "";
-              if (/^no tab \d+/i.test(msg)) continue;
-            }
-            break;
-          }
-          o = last!;
-          recordResult({ ...payload, tab: chosen }, o);
-        } else if (opts.tabArg !== "optional") {
-          // Not whichever tab the extension used last: it may be another agent's.
-          return text(
-            "no_tab: no tab given and this session has no open tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one that is open",
-            true,
-          );
-        } else {
-          o = await invoke(payload);
-          recordResult(payload, o);
-        }
-      } else {
-        o = await invoke(payload);
-        if (
-          st &&
-          outcomeErrorCode(o) === "no_tab" &&
-          payload.tab != null &&
-          isTabId(String(payload.tab))
-        ) {
-          forgetTab(st, Number(payload.tab));
-        }
-        // A number from before the browser has said which tabs it has may be another tab's the next time it is started.
-        if (isKnown || (await bridge.waitForTabs(target.deviceId, signal)))
-          recordResult(payload, o);
-      }
+      do {
+        const tab = own.shift();
+        o = await run(tab === undefined ? payload : { ...payload, tab });
+      } while (own.length && isGone(o));
       const batch = o.result as { results?: unknown } | null;
       const images: Content[] = [];
       if (tool === "browser.batch" && o.ok && Array.isArray(batch?.results))
@@ -789,7 +486,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       name: "chrome_tabs",
       title: "List tabs",
       description: "Lists the open tabs (id, title, URL, which is active, which you opened).",
-      inputSchema: schema(common),
+      inputSchema: schema(inBrowser),
       annotations: READ,
       run: (args, signal, sessionId) =>
         call("browser.tabs", args, signal, {}, { tabArg: false, sessionId }),
@@ -799,7 +496,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       title: "Open a tab",
       description:
         "Opens a URL in a background tab (in the red Vixi group), without switching the tab the user is looking at, and makes it your current tab. Returns its id as `tab`. snapshot:true also reads the page. foreground:true only when the user asks to see it.",
-      inputSchema: schema({ ...common, url: TEXT, snapshot: FLAG, foreground: FLAG }, ["url"]),
+      inputSchema: schema({ ...inBrowser, url: TEXT, snapshot: FLAG, foreground: FLAG }, ["url"]),
       annotations: { ...ACT, destructiveHint: false },
       run: (args, signal, sessionId) =>
         call("browser.open", args, signal, pick(args, ["url", "snapshot", "foreground"]), {
@@ -1130,7 +827,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         // If each says where it works, the batch is about the last one's tab.
         const about = outer.tab === undefined && own.every(isSaid) ? own.at(-1)! : outer;
         const deviceId = about.deviceId ?? outer.deviceId;
-        const to = await route({ ...about, deviceId }, sessionId, signal);
+        const to = await router.route({ ...about, deviceId }, sessionId, signal);
         if ("error" in to) return text(to.error, true);
         const tabs: Asked["tab"][] = [];
         for (const { tab, deviceId = outer.deviceId } of own) {
@@ -1138,7 +835,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             tabs.push(undefined);
             continue;
           }
-          const its = await route({ tab, deviceId }, sessionId, signal);
+          const its = await router.route({ tab, deviceId }, sessionId, signal);
           if ("error" in its) return text(its.error, true);
           if (its.deviceId !== to.deviceId)
             return text(
@@ -1153,13 +850,13 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           about.tab === undefined ? args : { ...args, tab: about.tab },
           signal,
           {
-            steps: steps.map((_, i) => ({
-              tool: `browser.${names[i]}`,
-              args: {
-                ...extArgs(names[i]!, given[i]!),
-                ...(tabs[i] === undefined ? {} : { tab: tabs[i] }),
-              },
-            })),
+            steps: steps.map((_, i) => {
+              const { tab: _tab, deviceId: _device, ...rest } = extArgs(names[i]!, given[i]!);
+              return {
+                tool: `browser.${names[i]}`,
+                args: { ...rest, ...(tabs[i] === undefined ? {} : { tab: tabs[i] }) },
+              };
+            }),
             ...pick(args, ["continueOnError", "snapshot"]),
             ...(args.snapshot === true ? { interactiveOnly: args.interactiveOnly !== false } : {}),
           },
