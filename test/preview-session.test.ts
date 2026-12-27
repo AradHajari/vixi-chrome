@@ -119,6 +119,30 @@ it("stays with a card when one call does not say its turn", async () => {
   expect(await settle(session.claim())).toBeUndefined();
 });
 
+it("brings the card when a call goes on to something else in a window that was private", async () => {
+  const { tabs, session, work } = start();
+  const look = vi.spyOn(tabs, "look").mockResolvedValue({ state: "private" });
+  await work("a");
+  expect(await settle(session.claim())).toBeUndefined();
+  // The next one, while its pictures are still remembered as private.
+  await vi.advanceTimersByTimeAsync(1000);
+  look.mockRestore();
+  await work("a");
+  expect(await settle(session.claim())).toMatchObject({ card: 1 });
+});
+
+it("takes a call that does not say its turn for one of the same reply", async () => {
+  const { session, work } = start();
+  await work("a", "one");
+  const { card } = (await settle(session.claim()))!;
+  await vi.advanceTimersByTimeAsync(9000);
+  await work("a", "one");
+  await settle(session.look({ viewer: "v", card, ms: 0 }));
+  await settle(session.look({ viewer: "v", card, left: "scrolled" }));
+  await work("a");
+  expect(await settle(session.claim())).toBeUndefined();
+});
+
 it("without turns: a new card after the work was over, or when the user has scrolled on", async () => {
   const { session, work } = start();
   await work("t");

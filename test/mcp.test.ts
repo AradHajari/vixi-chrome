@@ -257,6 +257,7 @@ describe("vixi-chrome MCP bridge", () => {
       result: {
         ok: true,
         tab: "7",
+        results: [{ tool: "browser.click", ok: true }],
         snapshot: {
           tab: "7",
           url: "https://docs.example/",

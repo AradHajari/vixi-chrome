@@ -22,8 +22,10 @@ const MAX_RPC_BODY = 80 * 1024 * 1024;
 const GRACE_MS = 5_000;
 /** The longest a call waits for the tabs of a browser that has just connected. */
 export const TABS_MS = 2_000;
-/** The longest a call waits for a browser to connect again: the extension tries after 1 to 15 s. */
-export const RETURN_MS = 20_000;
+/** The longest a call waits for a browser to connect again: the extension tries after 1 s, and then less and less often. */
+const RETURN_MS = 5000;
+/** The same when this server has only just started: it may have tried many times. */
+export const START_MS = 20_000;
 
 const WORK = ["on", "held", "private"] as const;
 export type Work = (typeof WORK)[number];
@@ -290,9 +292,12 @@ export class Bridge {
   async waitForReturn(deviceId?: string, signal?: AbortSignal): Promise<void> {
     const paired = this.o.store.read().devices.map((d) => d.deviceId);
     const meant = deviceId === undefined ? paired : paired.filter((id) => id === deviceId);
-    const left = Math.max(...meant.map((id) => this.leftAt.get(id) ?? this.startedAt));
+    const end = (id: string) => {
+      const leftAt = this.leftAt.get(id);
+      return leftAt === undefined ? this.startedAt + START_MS : leftAt + RETURN_MS;
+    };
     const isBack = () => meant.some((id) => this.live.has(id));
-    if (!isBack()) await this.until(isBack, left + RETURN_MS - Date.now(), signal);
+    if (!isBack()) await this.until(isBack, Math.max(...meant.map(end)) - Date.now(), signal);
   }
 
   /**

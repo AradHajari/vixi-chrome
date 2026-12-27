@@ -163,6 +163,8 @@ class Feed {
   private readonly askers = new Map<string, { readonly until: number; readonly px: number }>();
   private isRunning = false;
   private answeredAt = 0;
+  /** When the look began that the present state is from (Date.now). */
+  askedAt = 0;
   private forget: ReturnType<typeof setTimeout> | undefined;
   private abort = new AbortController();
   private readonly take: (wish: Wish, signal: AbortSignal) => Promise<Look>;
@@ -211,8 +213,10 @@ class Feed {
   private async run(): Promise<void> {
     do {
       const { signal } = this.abort;
+      const askedAt = Date.now();
       let look = await this.once(signal);
       if (signal.aborted) continue;
+      this.askedAt = askedAt;
       // It has changed, and there is no picture of it that could be sent.
       if (look.state === "live" && !look.picture && look.hash !== this.seen?.hash)
         look = { state: "busy" };
@@ -297,9 +301,9 @@ export class PreviewSession {
     const rest = this.running ? 0 : Date.now() - this.lastEnd;
     this.hasPaused ||= rest > PAUSE_MS;
     const isNext =
-      turn === undefined || this.turn === undefined
-        ? rest > QUIET_MS || (this.hasPaused && this.hasMovedOn)
-        : turn !== this.turn;
+      turn !== undefined && this.turn !== undefined
+        ? turn !== this.turn
+        : rest > QUIET_MS || (this.turn === undefined && this.hasPaused && this.hasMovedOn);
     if (this.card === 0 || (brings && isNext)) this.open(turn);
     this.turn ??= turn;
     this.running++;
@@ -330,14 +334,15 @@ export class PreviewSession {
       if (!this.due || card !== this.card || signal?.aborted) return undefined;
       const view = this.current;
       const feed = view?.state === "live" ? this.feed(view) : undefined;
-      // Nothing to wait for: the user has it, or it is private.
-      if (view && this.stateOf(view) !== "live" && !isBlank) return undefined;
       const isLate = Date.now() >= start + FIRST_MS;
+      // The user has it, or it is private. If only its pictures say so, that may have been before this call.
+      const isHidden = view !== undefined && this.stateOf(view) !== "live";
+      if (isHidden && !isBlank && (isLate || !feed || feed.askedAt >= start)) return undefined;
       // Whatever the call did, it was nothing that can be seen.
       const isNothing =
         !view && !this.running && this.heardAt.every((at) => at >= start + SETTLED_MS);
       // A page may take long to draw itself: rather a card without a picture than none for the whole reply.
-      if (view && (isBlank || feed?.picture || (feed && isLate))) {
+      if (view && (isBlank || feed?.picture || (feed && !isHidden && isLate))) {
         this.due = false;
         return { card, views: [...this.names.values()] };
       }

@@ -1,6 +1,6 @@
 // Which browser and which tab a call goes to, with the real bridge, while browsers come, go and are started again.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Bridge, RETURN_MS, TABS_MS } from "../src/mcp/bridge";
+import { Bridge, START_MS, TABS_MS } from "../src/mcp/bridge";
 import { chromeTools } from "../src/mcp/tools";
 import { Views } from "../src/mcp/views";
 
@@ -75,7 +75,7 @@ function world(defaultDeviceId = "a") {
   /** The same, with the time it takes gone by. */
   const run = async (name: string, args: object = {}, session = "s") => {
     const done = start(name, args, session);
-    await vi.advanceTimersByTimeAsync(RETURN_MS + TABS_MS);
+    await vi.advanceTimersByTimeAsync(START_MS + TABS_MS);
     return done;
   };
   const open = async (deviceId: string, tab: number, session = "s") => {
@@ -155,7 +155,9 @@ it("remembers no tab that was opened in the run before", async () => {
   await vi.advanceTimersByTimeAsync(3000);
   await opened;
   answers(async () => ({}));
-  expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+  // Its number has been said to the agent, and is another tab's now.
+  for (const args of [{}, { tab: 7 }])
+    expect(await run("snapshot", args)).toMatch(/^no_tab: a has been started again/);
 });
 
 it("goes to nobody when a browser that had said its tabs connects again before the others have", async () => {
@@ -205,6 +207,96 @@ it("sends the steps of a batch where each of them would go by itself", async () 
     "a batch 9,  click 9",
   );
   expect(await batch({ tab: 7 }, click(), click({ tab: 9 }))).toMatch(/different browsers/);
+});
+
+it("means the tab that the session has last had to do with under a number", async () => {
+  const { connect, open, run, answers } = world();
+  connect("a").say("a1", { tab: 7 }, { tab: 9 });
+  connect("b").say("b1", { tab: 7 }, { tab: 9 });
+  await open("a", 7);
+  await open("b", 7);
+  connect("b").say("b2", { tab: 7 }, { tab: 9 });
+  // Not the one in the other browser, which it has used before.
+  expect(await run("close", { tab: 7 })).toMatch(/^no_tab: b has been started again/);
+
+  // The same for one that the agent has only read about.
+  answers(async (tool) => (tool === "browser.tabs" ? { tabs: [{ tab: "7" }, { tab: "9" }] } : {}));
+  await run("tabs", { deviceId: "b" });
+  expect(await run("snapshot", { tab: 9 })).toBe("b snapshot 9");
+  await run("tabs", { deviceId: "b" });
+  connect("b").say("b3", { tab: 7 }, { tab: 9 });
+  expect(await run("close", { tab: 9 })).toMatch(/^no_tab: b has been started again/);
+  // But one that it has worked in comes first.
+  await open("a", 7);
+  await run("tabs", { deviceId: "b" });
+  expect(await run("snapshot", { tab: 7 })).toBe("a snapshot 7");
+});
+
+it("remembers the tabs that a batch was in, and no others", async () => {
+  const { connect, open, run, answers } = world();
+  connect("a").say("a1", { tab: 1 }, { tab: 7 }, { tab: 8 });
+  connect("b").say("b1", { tab: 7 }, { tab: 8 });
+  const step = (tab?: number, deviceId?: string) => ({
+    tool: "click",
+    args: { selector: "#x", tab: tab ?? "", ...(deviceId ? { deviceId } : {}) },
+  });
+  answers(async () => ({ results: [{ ok: true }, { ok: true }] }));
+  await run("batch", { deviceId: "b", steps: [step(7), step(8)] });
+  answers(async () => ({}));
+  expect(await run("snapshot")).toBe("b snapshot 8");
+  expect(await run("close", { tab: 7 })).toBe("b close 7");
+  // It ended before the tab of the last step.
+  await open("a", 1);
+  answers(async () => ({ results: [{ ok: true }, { ok: false, error: { code: "not_found" } }] }));
+  await run("batch", { deviceId: "a", steps: [step(1), step(7), step(8)] });
+  answers(async () => ({}));
+  // Nor is the one where a step has failed the session's last, just as for a call by itself.
+  expect(await run("snapshot")).toBe("a snapshot 1");
+  // A step that names only a browser is about the session's tab there, not that of a later step.
+  const batch = (...steps: object[]) => run("batch", { steps });
+  expect(await batch(step(undefined, "a"), step(8))).toBe("a batch 1,  click,  click 8");
+  // And one that names nothing is about its last one, wherever the others are.
+  await open("b", 7);
+  await open("a", 1);
+  expect(await batch(step(8, "b"), step())).toMatch(/different browsers/);
+  // One that names a tab ends there, whatever its steps name.
+  expect(await run("batch", { tab: 7, deviceId: "a", steps: [step(8)] })).toBe(
+    "a batch 7,  click 8",
+  );
+});
+
+it("waits for each connection of a browser that comes and goes to say its tabs", async () => {
+  const { connect, open, start } = world();
+  connect("a").say("a1", { tab: 7 });
+  await open("a", 7);
+  const second = connect("a");
+  const asked = start("snapshot");
+  await vi.advanceTimersByTimeAsync(30);
+  second.leave();
+  await vi.advanceTimersByTimeAsync(50);
+  const third = connect("a");
+  await vi.advanceTimersByTimeAsync(20);
+  third.say("a1", { tab: 7 });
+  await vi.advanceTimersByTimeAsync(20);
+  expect(await asked).toBe("a snapshot 7");
+});
+
+it("lists no tabs before the browser has said which run they are from", async () => {
+  const { connect, run } = world();
+  connect("a");
+  expect(await run("tabs")).toMatch(/^busy: the browser has only just connected/);
+});
+
+it("does not wait long for a browser that somebody has closed", async () => {
+  const { connect, open, start } = world();
+  const a = connect("a");
+  a.say("a1", { tab: 7 });
+  await open("a", 7);
+  await vi.advanceTimersByTimeAsync(60_000);
+  a.leave();
+  const asked = start("snapshot");
+  await vi.advanceTimersByTimeAsync(5100);
+  expect(await asked).toMatch(/^a is offline/);
 });
 
 it("goes nowhere else when the browser that is meant has gone", async () => {
@@ -293,13 +385,16 @@ it("takes an empty tab for none, also in a step", async () => {
 });
 
 it("shows a tab that was opened before the browser had said which it has", async () => {
-  const { connect, start, answers, views } = world();
+  const { connect, start, run, answers, views } = world();
   const a = connect("a");
   answers(async () => ({ tab: "7" }));
   const opened = start("open", { url: "https://x.test" });
-  await vi.advanceTimersByTimeAsync(2100);
+  // Longer than the call itself waits for it.
+  await vi.advanceTimersByTimeAsync(9000);
+  answers(async () => ({}));
   a.say("a1", { tab: 7, title: "Shop", work: "on" });
   await vi.advanceTimersByTimeAsync(100);
   await opened;
   expect(views.list("s")).toMatchObject([{ title: "Shop", state: "live" }]);
+  expect(await run("snapshot")).toBe("a snapshot 7");
 });

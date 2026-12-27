@@ -25,6 +25,8 @@ import type { Views } from "./views";
 import { readUploads, uploadRoots } from "./upload";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
+/** A browser that has connected and says nothing for this long is not going to. */
+const LATE_MS = 60_000;
 type Args = Record<string, unknown>;
 
 const text = (s: string, isError = false): CallResult => ({
@@ -251,12 +253,38 @@ export interface ToolEnv {
   views?: Views;
 }
 
+const errorOf = ({ ok, result }: Pick<ToolOutcome, "ok" | "result">): Args =>
+  !ok && isRecord(result) && isRecord(result.error) ? result.error : {};
+const listOf = (list: unknown): Args[] => (Array.isArray(list) ? list.filter(isRecord) : []);
+const numbersIn = (tabs: unknown): number[] =>
+  listOf(tabs).flatMap(({ tab }) => (isTabId(tab) ? [Number(tab)] : []));
+
+/** The tabs that a call has worked in, in that order, and those that were not there. */
+function visits(tool: string, p: Args, o: ToolOutcome): { worked: number[]; gone: number[] } {
+  const r = isRecord(o.result) ? o.result : {};
+  const at = (...tabs: unknown[]) => tabs.filter(isTabId).map(Number);
+  if (!o.ok) return { worked: [], gone: errorOf(o).code === "no_tab" ? at(p.tab) : [] };
+  if (tool === "browser.tabs") return { worked: [], gone: [] };
+  if (tool === "browser.close") return { worked: [], gone: at(p.tab) };
+  if (tool === "browser.open") return { worked: at(r.tab), gone: [] };
+  if (tool !== "browser.batch") return { worked: at(p.tab), gone: [] };
+  // Its steps may name tabs of their own, and each may fail.
+  const tabs = listOf(p.steps).map(({ args }) => (isRecord(args) ? args.tab : undefined) ?? p.tab);
+  const steps = listOf(r.results).map(({ ok, error }, i) => ({ tab: tabs[i], ok, error }));
+  return {
+    worked: at(...steps.filter(({ ok }) => ok).map(({ tab }) => tab)),
+    gone: at(
+      ...steps
+        .filter((step) => errorOf({ ok: false, result: step }).code === "no_tab")
+        .map(({ tab }) => tab),
+    ),
+  };
+}
+
 export function chromeTools(env: ToolEnv): ToolDef[] {
   const { bridge, store, codes, distPath, views } = env;
   const router = new Router(bridge, store);
 
-  const errorOf = ({ ok, result }: ToolOutcome): Args =>
-    !ok && isRecord(result) && isRecord(result.error) ? result.error : {};
   /** There was no such tab. One that was closed only while the call worked in it says so: it must not go to another. */
   const isGone = (o: ToolOutcome) =>
     errorOf(o).code === "no_tab" && /^no tab \d+/i.test(String(errorOf(o).message));
@@ -291,8 +319,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     const down = bridgeDown();
     if (down) return down;
     const asked = askedIn(args);
-    const target =
-      opts.to ?? (await router.route(asked, opts.sessionId, signal, opts.tabArg !== false));
+    const kind = tool === "browser.open" ? "open" : opts.tabArg === false ? "list" : "tab";
+    const target = opts.to ?? (await router.route(asked, opts.sessionId, signal, kind));
     if ("error" in target) return text(target.error, true);
     const { deviceId, connection, isKnown } = target;
     const { tab: _, ...payload } = extArgs;
@@ -301,76 +329,60 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     const its = sessionId ? router.tabs(sessionId, deviceId) : undefined;
     const explicitTab = opts.tabArg !== false && asked.tab !== undefined;
     if (explicitTab) payload.tab = target.tabId;
-    /** Whether a number that the browser has said is still that of the same tab. */
-    const isSameRun = () => bridge.connection(deviceId) === connection;
+    const isSameConnection = () => bridge.connection(deviceId) === connection;
 
-    /** For the live preview: which tabs the call works in. */
-    const me = views?.call();
+    /** For the live preview, if the call works in a tab. */
     const isWork = tool === "browser.open" || (opts.tabArg !== false && tool !== "browser.close");
-    const tell = (id: unknown, isOk?: boolean) => {
-      if (!views || !me || !sessionId || !isWork || !isTabId(String(id))) return;
-      if (isOk === undefined) views.start(sessionId, deviceId, Number(id), me);
-      else views.end(sessionId, deviceId, Number(id), me, isOk);
+    const seen =
+      views && sessionId && isWork ? { views, sessionId, call: views.call() } : undefined;
+
+    /** Remembers which tabs the session has now. The numbers are from the run that the browser is in. */
+    const record = (p: Args, o: ToolOutcome) => {
+      if (!sessionId) return;
+      const its = router.tabs(sessionId, deviceId);
+      const { worked, gone } = visits(tool, p, o);
+      for (const tab of gone) its.forget(tab);
+      const { tabs, new_tabs, results } = isRecord(o.result) ? o.result : ({} as Args);
+      if (o.ok && tool === "browser.tabs") its.read(numbersIn(tabs), router.next());
+      for (const opened of [
+        new_tabs,
+        ...listOf(results).map(({ result }) => isRecord(result) && result.new_tabs),
+      ])
+        for (const tab of numbersIn(opened)) its.open(tab, router.next());
+      for (const tab of worked) {
+        if (tool === "browser.open") its.open(tab, router.next());
+        its.use(tab, router.next());
+        seen?.views.end(seen.sessionId, deviceId, tab, seen.call, true);
+      }
     };
-    const invoke = async (p: Args) => {
+    /** Until the browser has said which tabs it has, nobody knows which run of it the numbers are from. */
+    const recordLater = async (p: Args, o: ToolOutcome) => {
+      const isReady = await bridge.waitForTabs(deviceId, undefined, LATE_MS);
+      if (isReady && isSameConnection()) return record(p, o);
+      if (sessionId)
+        for (const tab of visits(tool, p, o).worked)
+          router.tabs(sessionId, deviceId).lose(tab, router.next());
+    };
+
+    const run = async (p: Args): Promise<ToolOutcome> => {
       const ms = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-      let used: unknown[] = [];
-      if (!isSameRun()) throw new ToolCallError("disconnected", "The browser reconnected.");
-      tell(p.tab);
+      const tab = isTabId(p.tab) ? Number(p.tab) : undefined;
+      if (!isSameConnection()) throw new ToolCallError("disconnected", "The browser reconnected.");
+      if (tab !== undefined) seen?.views.start(seen.sessionId, deviceId, tab, seen.call);
       try {
         const o = await bridge.invoke(deviceId, tool, p, ms, signal);
-        const r = o.ok && isRecord(o.result) ? o.result : {};
-        if (tool === "browser.batch") {
-          // Its steps may name tabs of their own, and each may fail.
-          const steps = p.steps as { args?: Args }[];
-          const results = (r.results ?? []) as { ok: boolean }[];
-          used = results.flatMap((step, i) => (step.ok ? [steps[i]?.args?.tab ?? p.tab] : []));
-        } else if (o.ok) used = [r.tab ?? p.tab];
+        if (bridge.isReady(deviceId)) record(p, o);
+        else await Promise.race([recordLater(p, o), bridge.waitForTabs(deviceId, signal)]);
         return o;
       } finally {
-        // A number says nothing until it is known which run of the browser it is from.
-        if (used.length && !isKnown) await bridge.waitForTabs(deviceId, signal);
-        if (isSameRun()) for (const id of used) tell(id, true);
-        tell(p.tab, false);
+        if (tab !== undefined) seen?.views.end(seen.sessionId, deviceId, tab, seen.call, false);
       }
-    };
-
-    /** Remembers which tabs the session has now. */
-    const record = (p: Args, o: ToolOutcome) => {
-      if (!sessionId || !isSameRun() || !bridge.isReady(deviceId)) return;
-      const its = router.tabs(sessionId, deviceId);
-      if (!o.ok) {
-        if (errorOf(o).code === "no_tab" && isTabId(p.tab)) its.forget(Number(p.tab));
-        return;
-      }
-      // The agent knows the numbers of now.
-      if (tool === "browser.tabs") its.lost.clear();
-      if (!isRecord(o.result)) return;
-      const r = o.result;
-      if (tool === "browser.close") {
-        if (isTabId(p.tab)) its.forget(Number(p.tab));
-        return;
-      }
-      const tab = tool === "browser.open" ? r.tab : p.tab;
-      if (isTabId(tab)) {
-        if (tool === "browser.open") its.open(Number(tab));
-        router.use(sessionId, deviceId, Number(tab));
-      }
-      const steps = Array.isArray(r.results) ? r.results.map((step) => step?.result) : [];
-      for (const { new_tabs } of [r, ...steps].filter(isRecord))
-        for (const opened of Array.isArray(new_tabs) ? new_tabs : [])
-          if (isTabId(opened?.tab)) its.open(Number(opened.tab));
     };
 
     // A new tab goes in the window of the session's last one.
     if (tool === "browser.open" && isKnown && its?.current !== undefined)
       payload.anchor_tab ??= its.current;
 
-    const run = async (p: Args) => {
-      const o = await invoke(p);
-      record(p, o);
-      return o;
-    };
     // Without a tab it is the session's last one, or if that has gone already, the one before.
     const own = its && opts.tabArg !== false && !explicitTab ? its.own : [];
     // Not whichever tab the extension used last: it may be another agent's.
@@ -821,40 +833,32 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           if (problem) return text(`Step ${i + 1} (${name}): ${problem}`, true);
         }
         // All its steps are sent to one browser, so it has to be the one that each of them means.
-        const own = given.map(askedIn);
         const outer = askedIn(args);
-        const isSaid = ({ tab, deviceId }: Asked) => tab !== undefined || deviceId !== undefined;
-        // If each says where it works, the batch is about the last one's tab.
-        const about = outer.tab === undefined && own.every(isSaid) ? own.at(-1)! : outer;
-        const deviceId = about.deviceId ?? outer.deviceId;
-        const to = await router.route({ ...about, deviceId }, sessionId, signal);
-        if ("error" in to) return text(to.error, true);
-        const tabs: Asked["tab"][] = [];
-        for (const { tab, deviceId = outer.deviceId } of own) {
-          if (tab === undefined && deviceId === outer.deviceId) {
-            tabs.push(undefined);
-            continue;
-          }
+        const own = given.map(askedIn);
+        const routes: Route[] = [];
+        for (const step of outer.tab === undefined ? own : [...own, outer]) {
+          const { tab = outer.tab, deviceId = outer.deviceId } = step;
           const its = await router.route({ tab, deviceId }, sessionId, signal);
           if ("error" in its) return text(its.error, true);
-          if (its.deviceId !== to.deviceId)
-            return text(
-              "The steps are for tabs in different browsers. Use a batch for each.",
-              true,
-            );
-          if (its.connection !== to.connection) return text(JUST_CONNECTED, true);
-          tabs.push(its.tabId);
+          routes.push(its);
         }
+        // The batch is about the tab that it names, or else that of the steps which name none, or else the last one's.
+        const other = own.findIndex(({ tab }) => tab === undefined);
+        const to = (outer.tab === undefined && routes[other]) || routes.at(-1)!;
+        if (routes.some(({ deviceId }) => deviceId !== to.deviceId))
+          return text("The steps are for tabs in different browsers. Use a batch for each.", true);
+        if (routes.some(({ connection }) => connection !== to.connection))
+          return text(JUST_CONNECTED, true);
         return call(
           "browser.batch",
-          about.tab === undefined ? args : { ...args, tab: about.tab },
+          { ...args, tab: to.tabId },
           signal,
           {
             steps: steps.map((_, i) => {
               const { tab: _tab, deviceId: _device, ...rest } = extArgs(names[i]!, given[i]!);
               return {
                 tool: `browser.${names[i]}`,
-                args: { ...rest, ...(tabs[i] === undefined ? {} : { tab: tabs[i] }) },
+                args: { ...rest, ...(own[i]!.tab === undefined ? {} : { tab: routes[i]!.tabId }) },
               };
             }),
             ...pick(args, ["continueOnError", "snapshot"]),

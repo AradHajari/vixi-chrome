@@ -8,7 +8,7 @@ import { request } from "node:http";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Bridge, RETURN_MS, RPC_PATH } from "./bridge";
+import { Bridge, RPC_PATH, START_MS } from "./bridge";
 import { createLanes } from "./lanes";
 import { createPreviewApp, isPerCall } from "../preview/app";
 import type { Look, Source, View, Wish } from "../preview/session";
@@ -395,7 +395,7 @@ export function createServer(
           `Port ${port} is held by a program that is not a vixi-chrome owner. Set VIXI_CHROME_PORT to a free port (the extension must then be re-paired).`,
         );
       }
-      const timeoutMs = toolTimeoutMs(t.name, args) + RETURN_MS + 10_000;
+      const timeoutMs = toolTimeoutMs(t.name, args) + START_MS + 10_000;
       for (let attempt = 0; attempt < 2; attempt++) {
         const r = await forward(o, t.name, args, timeoutMs, signal, sessionId);
         switch (r.kind) {

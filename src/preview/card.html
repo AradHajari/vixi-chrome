@@ -485,6 +485,8 @@
       /** No answer for this long: say so. And for this long: whatever it was, it is over. */
       const LOST_MS = 3000;
       const OVER_MS = 30_000;
+      /** A timer that is this late: the computer has slept. */
+      const SLEPT_MS = 5000;
 
       // ---------------------------------------------------------------------------------------------- the host
       const calls = new Map();
@@ -655,10 +657,10 @@
         // Before the first picture there is no telling how high the card will be.
         $("stage").hidden = isGrid || (!image && !isAway && !$("stage").style.length);
         $("grid").hidden = !isGrid;
+        const hadFocus = focused?.closest("#pages, #close, #grid");
         tiles();
         // The button with the focus has made way for another.
-        if (focused?.closest("#pages, #close, #grid") && !focused.checkVisibility())
-          $(isGrid ? "close" : "count").focus();
+        if (hadFocus && !focused.checkVisibility()) $(isGrid ? "close" : "count").focus();
         size();
       }
 
@@ -727,8 +729,8 @@
         const due = Date.now() + ms;
         clearTimeout(over);
         over = setTimeout(() => {
-          if (Date.now() < due + LATE_MS) return finish();
-          // The computer has slept: nobody has been asked since. But the picture is too old to be seen.
+          if (Date.now() < due + SLEPT_MS) return finish();
+          // Nobody has been asked since. But the picture is too old to be seen.
           clear();
           lose();
           endIn(LATE_MS);
@@ -755,7 +757,12 @@
             clearTimeout(over);
             leave(document.hidden ? "hidden" : "scrolled");
             await woken();
-            heard();
+            // The picture stays while the user is away for a moment only.
+            if (Date.now() - answeredAt > LATE_MS) {
+              clear();
+              draw();
+            }
+            endIn(OVER_MS);
             continue;
           }
           const slow = isKnown ? setTimeout(lose, SLOW_MS) : setTimeout(expect, FIRST_MS);

@@ -65,6 +65,10 @@ it("shows them all, and the one that is picked until the user follows again", as
   await until(async () => (await card.locator("#grid img").count()) === 3);
   await card.locator("#close").press("Escape");
   await until(async () => (await focused()) === "count");
+  await card.locator("#count").press("Enter");
+  await card.locator("#grid button").first().press("Enter");
+  await until(async () => (await focused()) === "count");
+  await card.locator("#follow").click();
   await card.locator("#count").click();
   await until(async () => (await card.locator("#grid img").count()) === 3);
   await card.locator("#grid button", { hasText: "Moving" }).click();
@@ -81,6 +85,7 @@ it("shows them all, and the one that is picked until the user follows again", as
 
 it("has no picture of a tab the user has taken, wherever there was one", async () => {
   const card = chat.card(0);
+  await card.locator("#stage img:not(.old)").waitFor();
   const before = (await card.locator("#stage").boundingBox())!;
   await press("Fixture widgets", "takeover");
   await until(
@@ -200,7 +205,7 @@ it("shows no picture that is older than half a minute, also while a question is 
   chat.silent(true);
   await until(async () => (await text(card, "#status")) === "Reconnecting");
   expect(await pictures(card)).toBe(1);
-  await chat.page.clock.fastForward(30_000);
+  await chat.page.clock.runFor(30_000);
   await card.locator("#line").waitFor({ timeout: 3000 });
   expect(await pictures(card)).toBe(0);
   chat.silent(false);
@@ -212,6 +217,21 @@ it("shows no picture that is older than half a minute, also while a question is 
   expect(await pictures(card)).toBe(0);
   expect(await card.locator("#line").isVisible()).toBe(false);
   await chat.page.clock.resume();
+  chat.silent(false);
+  await until(async () => (await pictures(card)) === 1);
+  // Nor is a chat that nobody has looked at for as long.
+  const hide = (isHidden: boolean) =>
+    card.locator("html").evaluate((_, hidden) => {
+      Object.defineProperty(document, "hidden", { get: () => hidden, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, isHidden);
+  await hide(true);
+  chat.silent(true);
+  await chat.page.clock.fastForward(3_600_000);
+  expect(await pictures(card)).toBe(1);
+  await hide(false);
+  await until(async () => (await pictures(card)) === 0, 2000);
+  expect(await card.locator("#line").isVisible()).toBe(false);
   chat.silent(false);
   await until(async () => (await pictures(card)) === 1);
   expect(chat.errors).toEqual([]);

@@ -103,9 +103,10 @@ export function resolve(
     online.find((d) => d.deviceId === defaultDeviceId) ??
     (online.length === 1 ? online[0] : undefined);
   let among = chosen ? [chosen] : [];
-  if (tab !== undefined && !(chosen && isTabId(tab) && findTabs(chosen, tab).length)) {
+  const isNumber = tab !== undefined && isTabId(tab);
+  if (tab !== undefined && !(isNumber && chosen && findTabs(chosen, tab).length)) {
     among = online;
-    const having = online.filter((d) => findTabs(d, tab).some((t) => t.agent || !isTabId(tab)));
+    const having = online.filter((d) => findTabs(d, tab).some((t) => t.agent || !isNumber));
     if (having.length === 1) return { target: withTab(having[0]!), among };
     if (having.length > 1)
       return failed(
@@ -120,26 +121,23 @@ export function resolve(
   );
 }
 
-/** The tabs that one session has worked in, in one run of a browser: from its start to its end. */
+/** What one session knows of the tabs in one run of a browser, from its start to its end. */
 class SessionTabs {
-  /** The last one. */
+  /** The tab it worked in last. */
   current: number | undefined;
   private opened: number[] = [];
-  private readonly used = new Set<number>();
+  /** Every number that the agent may go by, with how recent it is. One that it has only read counts less than any it used. */
+  private readonly known = new Map<number, number>();
+  /** Those of the runs before, which are other tabs' now. */
+  private readonly lost: Map<number, number>;
   /** Higher in the browser that the session worked in later. */
-  turn: number;
-  /** Those of the runs before. The agent may still go by these numbers, which are other tabs' now. */
-  readonly lost: Set<number>;
+  private turn: number;
   run: string | undefined;
 
   constructor(run: string | undefined, before?: SessionTabs) {
     this.run = run;
     this.turn = before?.turn ?? 0;
-    this.lost = new Set(before && [...before.lost, ...before.used]);
-  }
-
-  has(tab: string | number): boolean {
-    return this.used.has(Number(tab));
+    this.lost = new Map(before && [...before.lost, ...before.known]);
   }
 
   /** What a call without a tab may be about: the last one, then the others that it has opened, from the newest. */
@@ -149,22 +147,50 @@ class SessionTabs {
     return current === undefined ? others : [current, ...others];
   }
 
-  open(tab: number): void {
+  /** How recent what is meant is here, now or in a run before. Without a tab that is the session's last one. */
+  rank(tab: string | number | undefined): number | undefined {
+    if (tab !== undefined) return this.known.get(Number(tab)) ?? this.lost.get(Number(tab));
+    return this.own.length || this.lost.size ? this.turn : undefined;
+  }
+
+  /** Whether what is meant was in a run before. The agent has to read which tabs there are now. */
+  isLost(tab: string | number | undefined): boolean {
+    if (tab === undefined) return !this.own.length && this.lost.size > 0;
+    return !this.known.has(Number(tab)) && this.lost.has(Number(tab));
+  }
+
+  open(tab: number, turn: number): void {
     this.opened = [...this.opened.filter((id) => id !== tab), tab];
-    this.used.add(tab);
-    this.lost.delete(tab);
+    this.know(tab, turn);
   }
 
   use(tab: number, turn: number): void {
     [this.current, this.turn] = [tab, turn];
-    this.used.add(tab);
+    this.know(tab, turn);
+  }
+
+  know(tab: number, rank: number): void {
+    this.known.set(tab, rank);
     this.lost.delete(tab);
   }
 
+  /** The agent has read which tabs there are. */
+  read(tabs: number[], turn: number): void {
+    this.lost.clear();
+    for (const tab of tabs) if ((this.known.get(tab) ?? -1) < 0) this.know(tab, -1 / turn);
+  }
+
+  /** It has closed, or was never there. */
   forget(tab: number): void {
     this.opened = this.opened.filter((id) => id !== tab);
-    this.used.delete(tab);
+    this.known.delete(tab);
     if (this.current === tab) this.current = undefined;
+  }
+
+  /** The browser said this number, and nobody can tell in which run. */
+  lose(tab: number, turn: number): void {
+    this.forget(tab);
+    this.lost.set(tab, turn);
   }
 }
 
@@ -198,19 +224,20 @@ export class Router {
     return tabs;
   }
 
-  /** The session works in a tab. */
-  use(sessionId: string, deviceId: string, tab: number): void {
-    this.tabs(sessionId, deviceId).use(tab, ++this.turns);
+  /** For what happens now: higher than for anything before. */
+  next(): number {
+    return ++this.turns;
   }
 
-  /** `isAboutTab`: the call works in a tab. Without one it is the session's last. */
+  /** `kind`: whether the call works in a tab, the session's last if none is given, or lists them, or opens one. */
   async route(
     { tab, deviceId }: Asked,
     sessionId: string | undefined,
     signal: AbortSignal | undefined,
-    isAboutTab = true,
+    kind: "tab" | "list" | "open" = "tab",
   ): Promise<Route | { error: string }> {
     const { bridge } = this;
+    const isAboutTab = kind === "tab";
     const named = deviceId === undefined ? undefined : findDevice(bridge.devices(), deviceId);
     if (named && "error" in named) return named;
     const isNumber = tab !== undefined && isTabId(tab);
@@ -218,21 +245,21 @@ export class Router {
     const meant = named?.deviceId ?? (isOwn ? this.homeOf(sessionId, tab) : undefined);
     const asked = { tab: isAboutTab ? tab : undefined, deviceId: meant };
     const { target, isKnown } = await this.settle(asked, signal);
-    if (!isKnown && isAboutTab) return { error: JUST_CONNECTED };
+    if (!isKnown && kind !== "open") return { error: JUST_CONNECTED };
     if ("error" in target) return target;
-    const isSure = isNumber ? isOwn && this.tabs(sessionId, target.deviceId).has(tab) : !!named;
-    const lost =
-      isOwn && !isSure
-        ? this.startedAgain(sessionId, { tab, deviceId: named?.deviceId })
-        : undefined;
-    if (lost)
+    const its = isOwn ? this.tabs(sessionId, target.deviceId) : undefined;
+    if (its?.isLost(tab)) {
+      const { label } = bridge.devices().find((d) => d.deviceId === target.deviceId)!;
       return {
-        error: `no_tab: ${lost.label} has been started again since, and its tabs have other numbers now. Find yours with chrome_tabs (deviceId ${lost.deviceId}), or open it again.`,
+        error: `no_tab: ${label} has been started again since, and its tabs have other numbers now. Find yours with chrome_tabs (deviceId ${target.deviceId}), or open it again.`,
       };
+    }
     if (asked.tab !== undefined && target.tabId === undefined && !isNumber)
       return { error: `No open tab matches "${tab}". Pass its id from chrome_tabs.` };
     // A number that is in no list may be that of a tab which has only just been opened.
     const tabId = target.tabId ?? (isNumber ? Number(tab) : undefined);
+    // From now on it means this one, also if the call fails.
+    if (tabId !== undefined) its?.know(tabId, this.next());
     const connection = bridge.connection(target.deviceId);
     return {
       deviceId: target.deviceId,
@@ -252,48 +279,34 @@ export class Router {
   ): Promise<{ target: Target; isKnown: boolean }> {
     const { bridge } = this;
     let left = TABS_MS;
-    let late: string | undefined;
+    /** The connection of one that was silent for that long. */
+    let late: object | undefined;
     for (;;) {
       const { defaultDeviceId } = this.store.read();
       // It may have gone just now, and be about to come back: no other is taken for it meanwhile.
       await bridge.waitForReturn(asked.deviceId ?? defaultDeviceId ?? undefined, signal);
       const { target, among } = resolve(bridge.devices(), defaultDeviceId, asked);
       const silent = among.find((d) => !bridge.isReady(d.deviceId))?.deviceId;
-      if (silent === undefined || silent === late) return { target, isKnown: silent === undefined };
+      const connection = silent === undefined ? undefined : bridge.connection(silent);
+      if (silent === undefined || connection === late)
+        return { target, isKnown: silent === undefined };
       const start = Date.now();
-      if (!(await bridge.waitForTabs(silent, signal, left))) late = silent;
+      if (!(await bridge.waitForTabs(silent, signal, left))) late = connection;
       left -= Date.now() - start;
     }
   }
 
   /**
-   * The browser with the session's own tab, or with its last one: that need not be the default browser, and may have gone.
-   * Then nothing takes its place: another browser's tab of that number is a different one.
+   * The browser in which the session last had to do with a tab of that number, or without one, in which it worked last. That
+   * need not be the default browser, and it may have gone or been started again. Still nothing takes its place: another
+   * browser's tab of that number is a different one.
    */
   private homeOf(sessionId: string, tab?: string | number): string | undefined {
-    return this.byTurn(sessionId).find(([, tabs]) =>
-      tab === undefined ? tabs.own.length > 0 : tabs.has(tab),
-    )?.[0].deviceId;
-  }
-
-  /**
-   * The browser with what is meant in an earlier run: a tab of the session's with that number, or without one, what it
-   * worked in last. Until the agent has read which tabs that browser has now, it may go by the old numbers.
-   */
-  private startedAgain(sessionId: string, { tab, deviceId }: Asked): DeviceView | undefined {
-    const all = this.byTurn(sessionId).filter(
-      ([d]) => deviceId === undefined || d.deviceId === deviceId,
-    );
-    if (tab !== undefined) return all.find(([, { lost }]) => lost.has(Number(tab)))?.[0];
-    const [device, tabs] = all[0] ?? [];
-    return tabs?.lost.size && !tabs.own.length ? device : undefined;
-  }
-
-  /** The browsers, from the one that the session worked in last. */
-  private byTurn(sessionId: string): [DeviceView, SessionTabs][] {
-    return this.bridge
-      .devices()
-      .map((d): [DeviceView, SessionTabs] => [d, this.tabs(sessionId, d.deviceId)])
-      .sort(([, a], [, b]) => b.turn - a.turn);
+    let [home, best]: [string | undefined, number] = [undefined, -Infinity];
+    for (const { deviceId } of this.bridge.devices()) {
+      const rank = this.tabs(sessionId, deviceId).rank(tab);
+      if (rank !== undefined && rank > best) [home, best] = [deviceId, rank];
+    }
+    return home;
   }
 }
