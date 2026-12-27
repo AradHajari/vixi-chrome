@@ -1,4 +1,5 @@
 // The live preview's eyes: which frames of a tab count, and when there is a picture with every pixel.
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ToolContext } from "../src/background/dispatcher";
 import type { ToolDeps } from "../src/background/tools/common";
@@ -79,8 +80,16 @@ function browser() {
 }
 const names = (said: Array<[string, unknown]>) => said.map(([method]) => method);
 
-beforeEach(() => void vi.useFakeTimers());
-afterEach(() => void vi.useRealTimers());
+beforeEach(() => {
+  vi.useFakeTimers();
+  // The real one takes real time, in which the clock here goes on.
+  const digest = async (_: string, data: Uint8Array) => createHash("sha1").update(data).digest();
+  vi.stubGlobal("crypto", { subtle: { digest } });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 it("sends each change once, as large as it can be seen, and every pixel when nothing moves", async () => {
   const { said, show, look } = browser();
