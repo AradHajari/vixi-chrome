@@ -238,5 +238,5 @@ Setup and pull request checks are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Vixi for Chrome is part of [Vixi](https://tavix.dev) and works on its own.
 
-[MIT + NO CLAUDE (MITNC-1.0)](LICENSE). The server bundles [ws](https://github.com/websockets/ws) (MIT); see
+[MIT](LICENSE). The server bundles [ws](https://github.com/websockets/ws) (MIT); see
 [NOTICE](NOTICE).

@@ -3,7 +3,7 @@
   "version": "1.5.0",
   "private": true,
   "description": "Let coding agents work in your own signed-in Chrome, in background tabs. Chrome extension and MCP server.",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
