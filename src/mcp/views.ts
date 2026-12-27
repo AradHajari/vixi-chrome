@@ -1,7 +1,7 @@
 // Which tabs each MCP connection works in, for its preview. Lives in the process that has the browser, where a call's tab
 // is known. A tab belongs to the connection that used it last, and only that one may look at it.
 import { randomUUID } from "node:crypto";
-import type { Look, Seen, View } from "../preview/session.ts";
+import type { Look, View, Wish } from "../preview/session.ts";
 import { type Bridge, isRecord } from "./bridge";
 
 interface Visit {
@@ -120,13 +120,12 @@ export class Views {
   async look(
     session: string,
     id: string,
-    seen: Seen | undefined,
-    ms: number,
+    { seen, ms, px }: Wish,
     signal?: AbortSignal,
   ): Promise<Look> {
     const visit = this.find(session, id);
     if (!visit) return { state: "busy" };
-    const args = { tab: visit.tab, ms, ...seen };
+    const args = { tab: visit.tab, ms, px, ...seen };
     const out = await this.bridge.invoke(visit.device, "browser.look", args, ms + 1000, signal);
     if (this.find(session, id) !== visit) return { state: "gone" };
     const r = out.ok && isRecord(out.result) ? out.result : {};

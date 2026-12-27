@@ -223,7 +223,7 @@ claude mcp add vixi-chrome -- ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -i ~
 ## Development
 
 ```sh
-npm test                   # 490 unit tests
+npm test                   # 495 unit tests
 npm run test:e2e           # 49 end-to-end tests in Chromium, with the real server
 npm run bench:tasks        # the scripted benchmark
 npm run bench:agents       # the same with a real agent (needs Google's agy CLI; a fresh run costs about $7)

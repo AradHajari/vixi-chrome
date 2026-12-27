@@ -95,6 +95,7 @@ export function createPreviewApp(o: {
           view: text("view"),
           version: text("version"),
           seen: text("seen"),
+          px: Math.min(Math.max(Number(ask.get("px")) || 1600, 200), 8000),
           small: ask.has("small"),
           left: left === "hidden" || left === "scrolled" ? left : undefined,
         },
@@ -139,12 +140,12 @@ export function createPreviewApp(o: {
       ];
     },
 
-    async callTool(name: string, args: unknown): Promise<Json | undefined> {
+    async callTool(name: string, args: unknown, signal?: AbortSignal): Promise<Json | undefined> {
       if (name !== TOOL || !hasApps) return undefined;
       const address = record(args).uri;
       if (typeof address !== "string" || !LOOK.test(address))
         return { content: [{ type: "text", text: "Unknown preview" }], isError: true };
-      return { content: [], _meta: { look: await answer(address) } };
+      return { content: [], _meta: { look: await answer(address, signal) } };
     },
 
     /** Runs a tool of the agent's. */

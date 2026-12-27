@@ -128,7 +128,7 @@ export function createMcpHandler(o: {
       }
       case "tools/call":
         return cancellable(async (signal) => {
-          const shown = await preview?.callTool(String(params.name), params.arguments);
+          const shown = await preview?.callTool(String(params.name), params.arguments, signal);
           if (shown) return ok(shown);
           const tool = typeof params.name === "string" ? byName.get(params.name) : undefined;
           if (!tool)

@@ -146,20 +146,20 @@ it("shows a tab to its own connection alone, and nothing that came after it chan
     mime: "image/png",
     data: "x",
   });
-  expect(await views.look("a", id, undefined, 100)).toEqual({
+  expect(await views.look("a", id, { ms: 100, px: 800 })).toEqual({
     state: "live",
     hash: "h",
     sharp: true,
     picture: { mime: "image/png", data: "x" },
   });
   const { length } = state.asked;
-  expect(await views.look("b", id, undefined, 100)).toEqual({ state: "busy" });
+  expect(await views.look("b", id, { ms: 100, px: 800 })).toEqual({ state: "busy" });
   expect(state.asked).toHaveLength(length);
   state.answer = async () => {
     use("b", 1);
     return { state: "live", hash: "h", sharp: false, data: "x" };
   };
-  expect(await views.look("a", id, undefined, 100)).toEqual({ state: "gone" });
+  expect(await views.look("a", id, { ms: 100, px: 800 })).toEqual({ state: "gone" });
 });
 
 it("a step that failed takes no tab, and a new browser's tabs are not the old one's", async () => {

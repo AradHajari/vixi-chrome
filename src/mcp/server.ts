@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { Bridge, RPC_PATH } from "./bridge";
 import { createLanes } from "./lanes";
 import { createPreviewApp, isPerCall } from "../preview/app";
-import type { Look, Seen, Source, View } from "../preview/session";
+import type { Look, Source, View, Wish } from "../preview/session";
 import { type CallResult, type ToolDef, createMcpHandler } from "./mcp";
 import { DeviceStore, PairingCodes, homeDir } from "./store";
 import { chromeTools, toolTimeoutMs } from "./tools";
@@ -231,26 +231,32 @@ export function createServer(
   interface AboutViews {
     id?: string;
     show?: boolean;
-    seen?: Seen;
-    ms?: number;
+    wish?: Wish;
   }
   const askViews = async (session: string, about: AboutViews, signal?: AbortSignal) => {
-    const { id, show, seen, ms = 0 } = about;
+    const { id, show, wish } = about;
     if (id === undefined) return views.list(session);
     if (show) return views.show(session, id).then(() => ({}));
-    return views.look(session, id, seen, ms, signal);
+    return wish ? views.look(session, id, wish, signal) : { state: "busy" };
   };
   const fromOwner = async <T>(about: AboutViews, signal?: AbortSignal): Promise<T> => {
     if (owner) return (await askViews(sessionId, about, signal)) as T;
     const daemon = readOwner();
     if (!daemon) throw new Error("no daemon");
-    const r = await forward<T>(daemon, VIEWS, about, (about.ms ?? 0) + 3000, signal, sessionId);
+    const r = await forward<T>(
+      daemon,
+      VIEWS,
+      about,
+      (about.wish?.ms ?? 0) + 3000,
+      signal,
+      sessionId,
+    );
     if (r.kind !== "ok") throw new Error(`no answer from the daemon: ${r.kind}`);
     return r.result;
   };
   const source: Source = {
     views: () => fromOwner<View[]>({}),
-    look: (id, seen, ms, signal) => fromOwner<Look>({ id, ms, ...(seen ? { seen } : {}) }, signal),
+    look: (id, wish, signal) => fromOwner<Look>({ id, wish }, signal),
     show: async (id) => void (await fromOwner({ id, show: true })),
   };
   const preview =

@@ -438,11 +438,22 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
               : undefined,
         tab,
       });
+    // A title may be that of a tab in any browser.
+    if (!isTab && opts.tabArg !== false && !args.deviceId)
+      await Promise.all(
+        bridge.devices().map((d) => d.online && bridge.waitForTabs(d.deviceId, signal)),
+      );
     let target = find();
-    // Until the browser has said which tabs it has, every number that the session remembers may be another tab's.
-    const isKnown = !("error" in target) && (await bridge.waitForTabs(target.deviceId, signal));
-    if (isKnown) target = find();
+    // Until a browser has said which tabs it has, every number that the session remembers may be another tab's. Then it may
+    // turn out that another browser is meant.
+    let known: string | undefined;
+    while (!("error" in target) && target.deviceId !== known) {
+      if (!(await bridge.waitForTabs(target.deviceId, signal))) break;
+      known = target.deviceId;
+      target = find();
+    }
     if ("error" in target) return text(target.error, true);
+    const isKnown = target.deviceId === known;
     if (!isKnown && opts.tabArg !== false)
       return text("busy: the browser has only just connected. Try again in a moment.", true);
     const payload = { ...extArgs };

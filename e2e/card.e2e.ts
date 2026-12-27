@@ -46,7 +46,7 @@ it("three tabs are one card, and it follows the agent", async () => {
   await chat.page.bringToFront();
   const card = chat.card(0);
   await until(async () => (await text(card, "#count")) === "3 of 3");
-  expect(await text(card, "#title")).toBe("Fixture widgets");
+  await until(async () => (await text(card, "#title")) === "Fixture widgets");
   expect(await text(card, "#status")).toBe("Live");
   await until(async () => (await pictures(card)) === 1);
   // As wide as the chat, in the proportions of the tab.
@@ -137,5 +137,19 @@ it("is a line once the agent has closed its tabs, and when the chat's agent has 
   chat.down("The app's thread is not running.");
   await until(async () => await chat.card(2).locator("#line").isVisible());
   expect(await text(chat.card(2), "#line")).toBe("Fixture form");
+  chat.down(false);
+});
+
+it("says at least what it is about when its first answer does not come", async () => {
+  chat.silent(true);
+  await open("widgets", "d");
+  const card = chat.card(3);
+  await until(async () => (await text(card, "#title")) === "Fixture widgets");
+  expect(await text(card, "#status")).toBe("Reconnecting");
+  const frame = chat.page.locator("iframe").nth(3);
+  await until(async () => (await frame.boundingBox())!.height < 100);
+  chat.silent(false);
+  await until(async () => (await pictures(card)) === 1);
+  expect(await text(card, "#status")).toBe("Live");
   expect(chat.errors).toEqual([]);
 });

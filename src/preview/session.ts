@@ -44,11 +44,18 @@ export type Look =
   | (Seen & { readonly state: "live"; readonly picture?: Picture })
   | { readonly state: "held" | "private" | "gone" | "busy" };
 
+/** Answered when the view no longer looks like `seen`, at the latest after `ms`. */
+export interface Wish {
+  readonly seen?: Seen | undefined;
+  readonly ms: number;
+  /** Nobody sees more pixels than this across: while things move, a picture has no more. The one that follows has them all. */
+  readonly px: number;
+}
+
 export interface Source {
   /** When it fails or takes too long, what it said last stands. */
   views(): Promise<View[]>;
-  /** Answers when the view no longer looks like `seen`, at the latest after `ms`. */
-  look(id: string, seen: Seen | undefined, ms: number, signal: AbortSignal): Promise<Look>;
+  look(id: string, wish: Wish, signal: AbortSignal): Promise<Look>;
   /** Brings the real tab or window to the front. */
   show?(id: string): Promise<void>;
 }
@@ -73,6 +80,8 @@ export interface Ask {
   readonly seen?: string | undefined;
   /** The longest it waits for that. */
   readonly ms?: number;
+  /** How many pixels across it can show. */
+  readonly px?: number | undefined;
   /** One picture now and then, for a small one among others. */
   readonly small?: boolean;
   /** The card has gone out of sight: with its whole chat, or because the user has scrolled on. */
@@ -118,6 +127,8 @@ const SOURCE_MS = 2500;
  */
 const LINGER_MS = 1500;
 const LOST_MS = 3000;
+/** For somebody who does not say how many pixels they can show. */
+const PX = 1600;
 /** Vixi lets go of a tab or a window after this long: then the work is over. */
 export const QUIET_MS = 90_000;
 /** Work that goes on after this long gets a new card if the user has moved on from the last one. */
@@ -144,17 +155,15 @@ class Feed {
   state: Look["state"] = "busy";
   private seen: Seen | undefined;
   private until = 0;
+  private px = 0;
   private isRunning = false;
   private answeredAt = 0;
   private forget: ReturnType<typeof setTimeout> | undefined;
   private abort = new AbortController();
-  private readonly take: (seen: Seen | undefined, signal: AbortSignal) => Promise<Look>;
+  private readonly take: (wish: Wish, signal: AbortSignal) => Promise<Look>;
   private readonly changed: () => void;
 
-  constructor(
-    take: (seen: Seen | undefined, signal: AbortSignal) => Promise<Look>,
-    changed: () => void,
-  ) {
+  constructor(take: (wish: Wish, signal: AbortSignal) => Promise<Look>, changed: () => void) {
     this.take = take;
     this.changed = changed;
   }
@@ -169,11 +178,12 @@ class Feed {
     this.abort = new AbortController();
     this.seen = this.picture = this.name = undefined;
     this.state = "busy";
-    this.until = 0;
+    this.until = this.px = 0;
   }
 
-  /** Asks for pictures for the next `ms`, and for one at least. */
-  want(ms: number): void {
+  /** Asks for pictures for the next `ms`, and for one at least. Of all who look, the one with the most pixels counts. */
+  want(ms: number, px = PX): void {
+    this.px = Math.max(this.px, px);
     this.until = Math.max(this.until, Date.now() + ms);
     clearTimeout(this.forget);
     this.forget = setTimeout(() => this.drop(), this.until - Date.now() + LINGER_MS);
@@ -212,7 +222,7 @@ class Feed {
       const end = () => resolve({ state: "busy" });
       const timer = setTimeout(end, SOURCE_MS);
       dropped.addEventListener("abort", end, { signal: stop.signal });
-      void this.take(this.seen, stop.signal)
+      void this.take({ seen: this.seen, ms: LOOK_MS, px: this.px }, stop.signal)
         .then(resolve, end)
         .finally(() => clearTimeout(timer));
     }).finally(() => stop.abort());
@@ -403,7 +413,7 @@ export class PreviewSession {
       return versioned({ state: "idle", views: [last!], view: last!.id, current: last!.id });
     const view = this.stack.find((v) => v.id === ask.view) ?? current;
     const feed = view.state === "live" ? this.feed(view) : undefined;
-    feed?.want(ask.small ? 0 : LINGER_MS);
+    feed?.want(ask.small ? 0 : LINGER_MS, ask.px);
     const about = {
       views: this.stack.map((v) => this.shown(v)),
       view: view.id,
@@ -433,8 +443,8 @@ export class PreviewSession {
     let feed = this.feeds.get(id);
     if (!feed) {
       const source = this.sourceOf(id);
-      const take = async (seen: Seen | undefined, signal: AbortSignal): Promise<Look> =>
-        source ? source.look(id, seen, LOOK_MS, signal) : { state: "gone" };
+      const take = async (wish: Wish, signal: AbortSignal): Promise<Look> =>
+        source ? source.look(id, wish, signal) : { state: "gone" };
       const mine = new Feed(take, () => {
         if (mine.state !== "gone") return this.changed();
         this.gone.set(id, this.stack.find((view) => view.id === id)?.at ?? 0);

@@ -34,7 +34,7 @@ floating window  ──look────────────▶ │
 | Host side | `src/preview/app.ts` | The MCP Apps surface: which tools have a card, the card's document, and its questions. |
 | Card | `src/preview/card.html` | Draws the last answer. Holds no state of its own except which view the user picked. |
 | Tabs | `src/mcp/views.ts` | In the process that has the browser: which tabs each connection has used. |
-| Capture | `src/background/tools/look.ts` | In the extension: waits until the tab looks different, and sends that. |
+| Capture | `src/background/tools/look.ts` | In the extension: has Chrome send the frames of a tab while somebody looks, and passes on the newest. |
 
 `src/preview/` is the same in Vixi for Chrome and Vixi Computer Use. With `--chrome`, one MCP server has both, and tabs and
 windows share one card.
@@ -45,9 +45,13 @@ The card asks `ui://vixi-preview/<session>/look?card=3&viewer=…&version=…&se
 from what the card has, or after five seconds. So a change is on its way as soon as it happens, a still page sends nothing,
 and there is no polling interval to tune. A viewer has one question open: the next one ends it.
 
-While things move, pictures are JPEG at quality 90 and at full size. Once the view has looked the same for 0.6 seconds, it
-follows as PNG, exact to the pixel, checked against a picture before and after. A PNG over 3 MB is sent as JPEG at quality
-98 instead, and one that is still too large while things move at quality 70 or 40. Each picture says how wide the real thing is, so that a small window is not blown up to the width of the card.
+While things move, pictures are JPEG at quality 90, up to 25 a second for a tab, and no wider than the largest card that
+shows them has pixels (`px`): more would only make them late. Once the view has looked the same for 0.6 seconds, it follows
+as PNG with every pixel. A PNG over 3 MB is sent as JPEG at quality 98 instead. Each picture says how wide the real thing is,
+so that a small window is not blown up to the width of the card.
+
+Chrome sends the frames of a tab as it draws them (`Page.startScreencast`), and none while nothing changes. That is also so
+in a background tab. The frames of a page or a turn that is over are thrown away: every new one starts them again.
 
 A tab that cannot be reached for a moment, because Chrome has put the extension to sleep or the network is gone, stays in
 the stack for 20 seconds. One source or browser that is slow or gone holds up no picture of another.
@@ -73,11 +77,12 @@ the user has scrolled the last card out of sight.
 
 ## The floating window
 
-It belongs to Vixi Computer Use, which is what can draw on the screen, so far on a Mac, and works for tabs as well when both
-run as one server (`--chrome`). As long as there is work, the MCP server says what its agent is in, and sends pictures only
-when asked. What is on the screens decides whether it shows: not while the app with the chat is in front, not while the real
-window can be seen or the browser window with the tab on top (its `bounds`), not over a film, slides or a call, and not while
-the screen is locked, shared or recorded. In a client that can show no card, it shows in front of that too.
+It belongs to Vixi Computer Use, which is what can draw on the screen, on a Mac and on Windows, and works for tabs as
+well when both run as one server (`--chrome`). As long as there is work, the MCP server says what its agent is in, and
+sends pictures only when asked. What is on the screens decides whether it shows: not while the app with the chat is in
+front, not while the real window can be seen or the browser window with the tab on top (its `bounds`), not over a film,
+slides or a call, and not while the screen is locked, shared or recorded. In a client that can show no card, it shows in
+front of that too.
 
 It is one window for all chats, never takes the keyboard, and stays in the corner it was dragged to. A click on the picture
 brings the real thing forward. × hides it for the rest of the reply.

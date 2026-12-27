@@ -9,8 +9,11 @@ type Json = Record<string, any>;
 export async function startChat(app: Vixi, origin: string) {
   let ids = 1000;
   let problem: string | false = false;
+  let silence: Promise<void> | undefined;
+  let speak = () => {};
   const request = async (method: string, params: Json): Promise<Json> => {
     if (problem) throw new Error(problem);
+    if (params.uri?.includes("/look?")) await silence;
     const r = (await app.srv.handle({ jsonrpc: "2.0", id: ++ids, method, params })) as Json;
     if (r.error) throw new Error(r.error.message);
     return r.result;
@@ -32,6 +35,11 @@ export async function startChat(app: Vixi, origin: string) {
     count: () => page.locator("iframe").count(),
     /** From now on every question fails with this. */
     down: (value: string | false) => void (problem = value),
+    /** From now on no question of a card is answered. */
+    silent: (on: boolean) => {
+      speak();
+      silence = on ? new Promise((resolve) => (speak = resolve)) : undefined;
+    },
     /** One call of the agent's, and the card that comes with it, if one does. */
     async call(name: string, args: Json, turn?: string): Promise<Json> {
       const _meta = turn ? { "x-codex-turn-metadata": { turn_id: turn } } : {};

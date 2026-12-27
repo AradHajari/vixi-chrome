@@ -5,9 +5,9 @@ import {
   type Ask,
   type Look,
   PreviewSession,
-  type Seen,
   type Source,
   type View,
+  type Wish,
 } from "../src/preview/session";
 
 beforeEach(() => void vi.useFakeTimers());
@@ -18,6 +18,8 @@ class Tabs implements Source {
   list: View[] = [];
   pictures = new Map<string, string>();
   looks = 0;
+  /** What was asked for last. */
+  px = 0;
   /** Set: the next look waits for it. */
   gate: Promise<void> | undefined;
   isSilent = false;
@@ -38,7 +40,8 @@ class Tabs implements Source {
     if (this.isSilent) return new Promise<never>(() => undefined);
     return this.list;
   }
-  async look(id: string, seen: Seen | undefined, ms: number): Promise<Look> {
+  async look(id: string, { seen, ms, px }: Wish): Promise<Look> {
+    this.px = px;
     this.looks++;
     if (this.isSilent) return new Promise<never>(() => undefined);
     let data = this.pictures.get(id)!;
@@ -238,7 +241,7 @@ it("does not ask again for a sharp picture that is too large to send", async () 
   const { tabs, session, work } = start();
   await work("t", "1");
   const asked: unknown[] = [];
-  tabs.look = async (_id, seen, ms) => {
+  tabs.look = async (_id, { seen, ms }) => {
     asked.push(seen?.sharp);
     if (!seen) return { state: "live", hash: "h", sharp: false, picture: jpeg("small") };
     if (seen.sharp) await new Promise((r) => setTimeout(r, ms));
@@ -282,6 +285,22 @@ it("waits as long as the asker says, and not at all once that has gone", async (
   expect(await settle(waiting)).toMatchObject({ state: "done", views: [] });
   expect(Date.now() - from).toBeLessThan(150);
   expect((await session.glance()).isWatched).toBe(false);
+});
+
+it("asks for as many pixels as the largest screen that shows it", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1");
+  const looking = (viewer: string, px: number) => settle(session.look(ask({ viewer, px })));
+  await looking("phone", 1200);
+  expect(tabs.px).toBe(1200);
+  await looking("desktop", 2400);
+  await looking("phone", 1200);
+  tabs.pictures.set("t", "two");
+  await pass(1200);
+  expect(tabs.px).toBe(2400);
+  await pass(5000);
+  await looking("phone", 1200);
+  expect(tabs.px).toBe(1200);
 });
 
 it("shares one loop of pictures between everybody who looks", async () => {

@@ -286,8 +286,10 @@ export class Bridge {
    * Waits for a browser that has just connected to say which tabs it has. It may have been started again since the last
    * time, and then a number that somebody remembers is another tab's. Resolves with whether it has.
    */
-  waitForTabs(deviceId: string, signal?: AbortSignal): Promise<boolean> {
-    return this.until(() => !!this.live.get(deviceId)?.tabs, TABS_MS, signal);
+  async waitForTabs(deviceId: string, signal?: AbortSignal): Promise<boolean> {
+    const live = () => this.live.get(deviceId);
+    await this.until(() => !live() || !!live()!.tabs, TABS_MS, signal);
+    return !!live()?.tabs;
   }
 
   private async until(is: () => boolean, ms: number, signal?: AbortSignal): Promise<boolean> {
@@ -517,6 +519,7 @@ export class Bridge {
       if (this.live.get(deviceId) !== me) return;
       this.live.delete(deviceId);
       this.failPending(me, "The browser disconnected.");
+      this.wake();
       this.log(`bridge: browser ${deviceId} disconnected`);
     });
   }

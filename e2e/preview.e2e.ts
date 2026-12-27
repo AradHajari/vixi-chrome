@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { jpegSizeB64 } from "../src/background/tools/jpeg";
 import type { Look, Seen } from "../src/preview/session";
 import { startSite, startVixi, textOf } from "./harness";
 
@@ -35,17 +36,22 @@ it("sends a background tab at the rate it changes, then every pixel once it is s
   await app.ok("chrome_act", { kind: "click", name: "Start or stop" });
   let seen: Seen | undefined;
   let frames = 0;
+  let width: number | undefined;
   const start = Date.now();
   while (Date.now() - start < 3000) {
-    const look = live(await app.srv.source.look(id, seen, 1000, signal));
+    const look = live(await app.srv.source.look(id, { seen, ms: 1000, px: 1450 }, signal));
     seen = { hash: look.hash, sharp: look.sharp };
-    if (look.picture) frames++;
+    if (!look.picture) continue;
+    frames++;
+    width = jpegSizeB64(look.picture.data)?.width;
   }
-  expect(frames).toBeGreaterThan(15);
+  // 25 a second is the most it sends.
+  expect(frames).toBeGreaterThan(45);
+  expect(width).toBe(1450);
   await app.ok("chrome_act", { kind: "click", name: "Start or stop" });
   let last: Look | undefined;
   for (let i = 0; i < 40 && !(last?.state === "live" && last.sharp && !last.picture); i++) {
-    last = live(await app.srv.source.look(id, seen, 1000, signal));
+    last = live(await app.srv.source.look(id, { seen, ms: 1000, px: 1450 }, signal));
     if (last.state === "live") seen = { hash: last.hash, sharp: last.sharp };
   }
   expect(last).toMatchObject({ state: "live", sharp: true });
