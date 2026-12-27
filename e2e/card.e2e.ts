@@ -1,0 +1,122 @@
+// The live preview's card in a chat that shows it as T3 Code does (chat.ts), with a real browser on both sides.
+import type { FrameLocator } from "playwright";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { startChat } from "./chat";
+import { startSite, startVixi, until } from "./harness";
+
+let site: Awaited<ReturnType<typeof startSite>>;
+let app: Awaited<ReturnType<typeof startVixi>>;
+let chat: Awaited<ReturnType<typeof startChat>>;
+beforeAll(async () => {
+  [site, app] = await Promise.all([startSite(), startVixi({ VIXI_PREVIEW_HOST: "t3" })]);
+  chat = await startChat(app, site.origin);
+});
+afterAll(async () => {
+  await app?.close();
+  await site?.close();
+});
+
+const text = (card: FrameLocator, id: string) => card.locator(id).innerText();
+const pictures = (card: FrameLocator) => card.locator("img").count();
+const open = (page: string, turn: string) =>
+  chat.call("chrome_open", { url: `${site.origin}/${page}` }, turn);
+/** What the user does in the bar at the bottom of the tab. */
+const press = (title: string, action: "takeover" | "handback") =>
+  app.worker.evaluate(
+    async ([name, op]) => {
+      const tab = (await chrome.tabs.query({})).find((t) => t.title === name)!;
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id! },
+        func: (action) => void chrome.runtime.sendMessage({ type: "vixi:ui", action }),
+        args: [op],
+      });
+    },
+    [title, action] as const,
+  );
+
+it("looking something up brings no card", async () => {
+  await chat.call("chrome_status", {}, "a");
+  await chat.call("chrome_tabs", {}, "a");
+  expect(await chat.count()).toBe(0);
+});
+
+it("three tabs are one card, and it follows the agent", async () => {
+  for (const page of ["moving", "form", "widgets"]) await open(page, "a");
+  expect(await chat.count()).toBe(1);
+  await chat.page.bringToFront();
+  const card = chat.card(0);
+  await until(async () => (await text(card, "#count")) === "3 of 3");
+  expect(await text(card, "#title")).toBe("Fixture widgets");
+  expect(await text(card, "#status")).toBe("Live");
+  await until(async () => (await pictures(card)) === 1);
+  // As wide as the chat, in the proportions of the tab.
+  const { width, height } = (await card.locator("#stage").boundingBox())!;
+  const frame = (await chat.page.locator("iframe").boundingBox())!;
+  expect(width).toBeGreaterThan(frame.width - 8);
+  expect(width / height).toBeGreaterThan(1.3);
+});
+
+it("shows them all, and the one that is picked until the user follows again", async () => {
+  const card = chat.card(0);
+  await card.locator("#count").click();
+  await until(async () => (await card.locator("#grid img").count()) === 3);
+  await card.locator("#grid button", { hasText: "Moving" }).click();
+  await until(
+    async () => (await text(card, "#title")) === "Moving" && (await pictures(card)) === 1,
+  );
+  expect(await text(card, "#count")).toBe("1 of 3");
+  await chat.call("chrome_snapshot", {}, "a");
+  expect(await text(card, "#title")).toBe("Moving");
+  await card.locator("#follow").click();
+  await until(async () => (await text(card, "#title")) === "Fixture widgets");
+  expect(await card.locator("#follow").isVisible()).toBe(false);
+});
+
+it("has no picture of a tab the user has taken, wherever there was one", async () => {
+  const card = chat.card(0);
+  await press("Fixture widgets", "takeover");
+  await until(
+    async () => (await card.locator("#held").isVisible()) && (await pictures(card)) === 0,
+  );
+  expect(await text(card, "#held")).toContain("You’re in control");
+  await card.locator("#count").click();
+  await until(async () => (await card.locator("#grid img").count()) === 2);
+  await card.locator("#close").click();
+  await press("Fixture widgets", "handback");
+  await until(async () => (await pictures(card)) === 1);
+});
+
+it("a new reply has a new card, and one line is left of the last", async () => {
+  await chat.call("chrome_snapshot", {}, "b");
+  expect(await chat.count()).toBe(2);
+  const [old, card] = [chat.card(0), chat.card(1)];
+  await until(async () => await old.locator("#line").isVisible());
+  expect(await text(old, "#line")).toBe("Fixture widgets and 2 more");
+  expect(await pictures(old)).toBe(0);
+  await until(async () => (await pictures(card)) === 1);
+  expect(await card.locator("#pages").isVisible()).toBe(false);
+});
+
+it("keeps the picture when answers stop, says so, and goes on", async () => {
+  const card = chat.card(1);
+  chat.down("The network is down.");
+  await until(async () => (await text(card, "#status")) === "Reconnecting");
+  expect(await pictures(card)).toBe(1);
+  chat.down(false);
+  await until(async () => (await text(card, "#status")) === "Live");
+});
+
+it("is a line once the agent has closed its tabs, and when the chat's agent has stopped", async () => {
+  const tabs = await app.worker.evaluate(async () =>
+    (await chrome.tabs.query({})).filter((t) => /Moving|Fixture/.test(t.title!)).map((t) => t.id),
+  );
+  for (const tab of tabs) await chat.call("chrome_close", { tab }, "b");
+  const card = chat.card(1);
+  await until(async () => await card.locator("#line").isVisible());
+  await open("form", "c");
+  await until(async () => (await pictures(chat.card(2))) === 1);
+  chat.down("The app's thread is not running.");
+  await until(async () => await chat.card(2).locator("#line").isVisible());
+  expect(await text(chat.card(2), "#line")).toBe("Fixture form");
+  expect(chat.errors).toEqual([]);
+});

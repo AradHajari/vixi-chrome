@@ -108,7 +108,7 @@ export class BrowserNode {
 
   /** A call is running. */
   get isBusy(): boolean {
-    return this.dispatcher.running.size > 0;
+    return this.dispatcher.isBusy;
   }
 
   constructor(private d: NodeDeps) {

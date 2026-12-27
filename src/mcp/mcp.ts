@@ -1,5 +1,6 @@
-// Just enough MCP (JSON-RPC 2.0 over newline-delimited stdio) for tools: initialize, tools/list, tools/call, ping.
+// Just enough MCP (JSON-RPC 2.0 over newline-delimited stdio) for tools and the live preview's resource.
 import type { Readable, Writable } from "node:stream";
+import type { PreviewApp } from "../preview/app";
 
 export const SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 export const DEFAULT_PROTOCOL = "2025-11-25";
@@ -51,7 +52,9 @@ export function createMcpHandler(o: {
   version: string;
   tools: ToolDef[];
   instructions?: string;
+  preview?: PreviewApp | undefined;
 }) {
+  const { preview } = o;
   const byName = new Map(o.tools.map((t) => [t.name, t]));
   const inflight = new Map<unknown, AbortController>();
   return async function handle(msg: unknown): Promise<Json | null> {
@@ -66,6 +69,7 @@ export function createMcpHandler(o: {
     const ok = (result: unknown) => (isNote ? null : { jsonrpc: "2.0", id: m.id, result });
     switch (m.method) {
       case "initialize": {
+        preview?.initialize(params);
         const asked = params.protocolVersion;
         const protocolVersion =
           typeof asked === "string" && SUPPORTED_PROTOCOLS.includes(asked)
@@ -73,7 +77,7 @@ export function createMcpHandler(o: {
             : DEFAULT_PROTOCOL;
         return ok({
           protocolVersion,
-          capabilities: { tools: {} },
+          capabilities: { tools: {}, ...(preview ? { resources: {} } : {}) },
           serverInfo: { name: o.name, version: o.version },
           ...(o.instructions ? { instructions: o.instructions } : {}),
         });
@@ -83,19 +87,32 @@ export function createMcpHandler(o: {
       case "notifications/cancelled":
         inflight.get(params.requestId)?.abort(new Error("cancelled by the client"));
         return null;
-      case "tools/list":
+      case "resources/list":
+        return ok({ resources: preview ? [preview.resource] : [] });
+      case "resources/templates/list":
+        return ok({ resourceTemplates: [] });
+      case "resources/read":
+        try {
+          if (preview) return ok(await preview.read(params.uri));
+        } catch {
+          /* not one of its addresses */
+        }
+        return isNote ? null : rpcError(m.id, -32002, "Unknown resource");
+      case "tools/list": {
+        const tools = o.tools.map(({ name, title, description, inputSchema, annotations }) => ({
+          name,
+          ...(title ? { title } : {}),
+          description,
+          inputSchema,
+          ...(annotations ? { annotations: { ...(title ? { title } : {}), ...annotations } } : {}),
+        }));
         return ok({
-          tools: o.tools.map(({ name, title, description, inputSchema, annotations }) => ({
-            name,
-            ...(title ? { title } : {}),
-            description,
-            inputSchema,
-            ...(annotations
-              ? { annotations: { ...(title ? { title } : {}), ...annotations } }
-              : {}),
-          })),
+          tools: preview ? [...tools.map((t) => preview.describe(t)), ...preview.tools] : tools,
         });
+      }
       case "tools/call": {
+        const shown = await preview?.callTool(String(params.name), params.arguments);
+        if (shown) return isNote ? null : ok(shown);
         const tool = typeof params.name === "string" ? byName.get(params.name) : undefined;
         if (!tool)
           return isNote ? null : rpcError(m.id, -32602, `Unknown tool: ${String(params.name)}`);
@@ -111,7 +128,8 @@ export function createMcpHandler(o: {
         const ac = new AbortController();
         if (!isNote) inflight.set(m.id, ac);
         try {
-          const result = await tool.run(args, ac.signal);
+          const run = () => tool.run(args, ac.signal);
+          const result = await (preview ? preview.work(tool.name, params._meta, run) : run());
           // A cancelled request gets no response (MCP cancellation).
           return ac.signal.aborted ? null : ok(result);
         } catch (e) {

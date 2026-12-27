@@ -38,6 +38,7 @@ import { devtoolsTools } from "./devtools";
 import { extraTools, outline } from "./extra";
 import { normalizeUrl } from "./url";
 import { PAGE_GUARD_ERROR, assertAllowedUrl, blockedError, pageGuardPrefix } from "./policy";
+import { lookTools } from "./look";
 import { screenshotTools } from "./screenshot";
 import { isUsable, settled } from "./settle";
 import {
@@ -579,7 +580,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
   for (const [name, fn] of Object.entries(all))
     if (name !== "browser.evaluate")
       all[name] = async (args, ctx) => redactUrlFields(await fn(args, ctx));
-  return all;
+  return Object.assign(all, lookTools(d));
 }
 
 export { isRestrictedUrl };

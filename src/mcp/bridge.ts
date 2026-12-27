@@ -20,12 +20,17 @@ export const MAX_TIMEOUT_S = 960;
 const MAX_RPC_BODY = 80 * 1024 * 1024;
 const GRACE_MS = 5_000;
 
+const WORK = ["on", "held", "private"] as const;
+export type Work = (typeof WORK)[number];
+
 export interface Tab {
   tabId: number;
   title: string;
   url: string;
   active: boolean;
   agent?: true;
+  /** Set while Vixi is using it. held: the user has it. private: it shows what Vixi may not read. */
+  work?: Work;
 }
 
 export interface ToolOutcome {
@@ -35,6 +40,8 @@ export interface ToolOutcome {
 }
 
 interface Live {
+  /** From when the browser started until it closes: only so long does a number mean the same tab. */
+  run?: string;
   ws: WebSocket;
   tabs: Tab[];
   tools: string[];
@@ -82,6 +89,7 @@ const toTab = (v: unknown): Tab | undefined => {
     url: typeof v.url === "string" ? redactUrl(v.url) : "",
     active: v.active === true,
     ...(v.agent === true ? { agent: true as const } : {}),
+    ...(WORK.includes(v.work as Work) ? { work: v.work as Work } : {}),
   };
 };
 
@@ -283,6 +291,12 @@ export class Bridge {
     this.live.get(deviceId)?.ws.close(CLOSE_UNAUTHORIZED, "unpaired");
   }
 
+  /** The browser's run, if it is connected and can show its tabs. */
+  run(deviceId: string): string | undefined {
+    const live = this.live.get(deviceId);
+    return live?.tools.includes("browser.look") ? live.run : undefined;
+  }
+
   devices(): DeviceView[] {
     return this.o.store.read().devices.map((d) => {
       const l = this.live.get(d.deviceId);
@@ -458,7 +472,13 @@ export class Bridge {
 
   private admit(ws: WebSocket, deviceId: string) {
     const previous = this.live.get(deviceId);
-    const me: Live = { ws, tabs: [], tools: [], extensionVersion: "", pending: new Map() };
+    const me: Live = {
+      ws,
+      tabs: [],
+      tools: [],
+      extensionVersion: "",
+      pending: new Map(),
+    };
     this.live.set(deviceId, me);
     if (previous) {
       this.failPending(previous, "The browser reconnected.");
@@ -503,6 +523,7 @@ export class Bridge {
       const p = isRecord(m.params) ? m.params : {};
       if (m.method === "tabs.update") {
         l.tabs = (Array.isArray(p.tabs) ? p.tabs : []).flatMap((t) => toTab(t) ?? []);
+        if (typeof p.run === "string") l.run = p.run;
         return;
       }
       if (!hasId) return;
@@ -608,6 +629,7 @@ export class Bridge {
                 url: typeof o.result.url === "string" ? redactUrl(o.result.url) : "",
                 active: (args as { foreground?: unknown } | null)?.foreground === true,
                 agent: true,
+                work: "on",
               },
             ];
           }

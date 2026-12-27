@@ -12,6 +12,7 @@ import { BATCH_STEPS } from "../shared/batch";
 import { briefSteps } from "./steps";
 import { type CallResult, type Content, type ToolDef, checkArgs } from "./mcp";
 import type { DeviceStore, PairingCodes } from "./store";
+import type { Views } from "./views";
 import { readUploads, uploadRoots } from "./upload";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -317,6 +318,7 @@ export interface ToolEnv {
   store: DeviceStore;
   codes: PairingCodes;
   distPath: string;
+  views?: Views;
 }
 
 const MAX_SESSIONS = 64;
@@ -327,7 +329,7 @@ interface SessionTabState {
 }
 
 export function chromeTools(env: ToolEnv): ToolDef[] {
-  const { bridge, store, codes, distPath } = env;
+  const { bridge, store, codes, distPath, views } = env;
   /** Per-MCP-session tab affinity (sessionId -> deviceId -> { current, owned }), so concurrent agents stay isolated. */
   const sessions = new Map<string, Map<string, SessionTabState>>();
 
@@ -420,8 +422,31 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         );
     }
 
-    const invoke = (p: Args) =>
-      bridge.invoke(target.deviceId, tool, p, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal);
+    /** For the live preview: the call works in this tab, or has done so. */
+    const visit = (id: unknown, isDone: boolean) => {
+      const isWork = tool === "browser.open" || (opts.tabArg !== false && tool !== "browser.close");
+      if (opts.sessionId && isWork && isTabId(String(id)))
+        views?.visit(opts.sessionId, target.deviceId, Number(id), isDone);
+    };
+    const invoke = async (p: Args) => {
+      visit(p.tab, false);
+      const o = await bridge.invoke(
+        target.deviceId,
+        tool,
+        p,
+        opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        signal,
+      );
+      if (!o.ok) return o;
+      const r = isRecord(o.result) ? o.result : {};
+      visit(r.tab ?? p.tab, true);
+      // The steps of a batch may name tabs of their own.
+      const steps = Array.isArray(p.steps)
+        ? p.steps.slice(0, (r.results as unknown[])?.length)
+        : [];
+      for (const step of steps) visit((step as { args?: Args }).args?.tab, true);
+      return o;
+    };
 
     const recordNewTabs = (list: unknown) => {
       if (!st || !Array.isArray(list)) return;

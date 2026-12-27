@@ -26,6 +26,8 @@ export const UNGROUP_MS = 30 * 60_000;
 export const STOP_MS = 120_000;
 export const TAKEOVER_MS = 15 * 60_000;
 export const OVERLAY_FILE = "page/overlay.js";
+/** The bar and the cursor fade back in after a picture (page/overlay.ts). */
+const FADE_IN_MS = 200;
 
 const STORAGE_KEY = "vixiWorkspace";
 
@@ -139,6 +141,10 @@ export class Workspace {
   private isLoaded = false;
   /** The selected tab of each window, to go back to when a page Vixi drives opens a tab on its own. */
   private selectedTab = new Map<number, number>();
+  /** Counts how often the user has taken a tab or got one back. */
+  turns = 0;
+  /** Until when the bar and the cursor make way for a picture, or are just coming back. */
+  private bareUntil = new Map<number, number>();
   /** Where the agent's cursor is in each tab: on the next page that loads it goes on from there. */
   private cursorAt = new Map<number, { x: number; y: number }>();
 
@@ -146,6 +152,8 @@ export class Workspace {
     private kv: KV,
     private cdp: CdpManager,
     private now: () => number = Date.now,
+    /** Who has which tab may have changed. */
+    private changed: () => void = () => undefined,
   ) {}
 
   /** Chrome stops an idle service worker at any time; the records outlive it in chrome.storage.session. */
@@ -179,6 +187,7 @@ export class Workspace {
 
   /** Writes one at a time, each taking its snapshot when it starts, so an older state never lands on a newer one. */
   private persist(): Promise<void> {
+    this.changed();
     const next = this.persisting.then(async () => {
       const data: PersistedWorkspace = {
         currentTabId: this.currentTabId,
@@ -416,7 +425,8 @@ export class Workspace {
     }
   }
 
-  private isBusy(tabId: number): boolean {
+  /** A call is running in the tab. */
+  isBusy(tabId: number): boolean {
     for (const l of this.linked) if (l.tabId === tabId) return true;
     return false;
   }
@@ -462,6 +472,7 @@ export class Workspace {
   async stop(tabId: number): Promise<void> {
     await this.load();
     const rec = await this.ensureRecord(tabId, false);
+    this.turns++;
     rec.state = "stopped";
     rec.attached = true;
     rec.until = this.now() + STOP_MS;
@@ -478,6 +489,7 @@ export class Workspace {
     await this.load();
     const rec = this.recs.get(tabId);
     if (!rec?.attached) return;
+    this.turns++;
     rec.state = "takeover";
     rec.until = this.now() + TAKEOVER_MS;
     rec.lastCall = this.now();
@@ -500,12 +512,15 @@ export class Workspace {
     await this.load();
     const rec = this.recs.get(tabId);
     if (!rec?.attached) return;
+    this.turns++;
     this.cdp.clearBlock(tabId);
     this.cdp.pin(tabId);
     rec.state = "active";
     rec.until = undefined;
     rec.lastCall = this.now();
     this.schedule(rec);
+    // For the live preview: it is the agent's again before the next call.
+    void this.cdp.ensure(tabId);
     await this.pushOverlay(tabId);
     await this.persist();
   }
@@ -595,6 +610,7 @@ export class Workspace {
     await this.load();
     this.clearTimers(tabId);
     this.cursorAt.delete(tabId);
+    this.bareUntil.delete(tabId);
     const had = this.recs.delete(tabId);
     const wasCurrent = this.currentTabId === tabId;
     if (wasCurrent) this.currentTabId = null;
@@ -928,6 +944,8 @@ export class Workspace {
   }
 
   async handoff(tabId: number, open: boolean, message?: string): Promise<void> {
+    this.turns++;
+    this.changed();
     await this.sendOverlay(
       tabId,
       { type: "vixi:overlay", op: "handoff", open, ...(message ? { message } : {}) },
@@ -935,8 +953,14 @@ export class Workspace {
     );
   }
 
+  isBare(tabId: number): boolean {
+    return this.now() < (this.bareUntil.get(tabId) ?? 0);
+  }
+
   async hide(tabId: number, hidden: boolean): Promise<void> {
+    if (!hidden) this.bareUntil.set(tabId, this.now() + FADE_IN_MS);
     if (!this.recs.get(tabId)?.attached) return;
+    if (hidden) this.bareUntil.set(tabId, Infinity);
     await this.sendOverlay(tabId, { type: "vixi:overlay", op: hidden ? "hide" : "show" });
   }
 
@@ -946,6 +970,7 @@ export class Workspace {
    */
   async still(tabId: number, watched: boolean): Promise<Edge | null> {
     if (!this.recs.get(tabId)?.attached) return null;
+    this.bareUntil.set(tabId, Infinity);
     const r = (await this.sendOverlay(tabId, { type: "vixi:overlay", op: "still", watched })) as
       { edge?: Edge | null } | undefined;
     return r?.edge ?? null;

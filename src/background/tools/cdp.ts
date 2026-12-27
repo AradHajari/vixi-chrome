@@ -319,6 +319,18 @@ export class CdpManager {
     }
   }
 
+  /** For the live preview: sends to the session that is there. It attaches nothing, and is no use of the tab. */
+  async peek<T>(tabId: number, method: string, params: Record<string, unknown>): Promise<T> {
+    const session = this.sessions.get(tabId);
+    await session?.attaching;
+    const isThere = () => !!session && this.sessions.get(tabId) === session;
+    if (!isThere() || !this.usable(tabId) || this.log(tabId).dialog)
+      throw new CdpUnavailable("nothing to look with");
+    const result = (await this.api!.sendCommand({ tabId }, method, params)) as T;
+    if (!isThere()) throw new CdpUnavailable("debugger session ended");
+    return result;
+  }
+
   /** Notes what an input event leaves pressed. */
   private keepHeld(tabId: number, method: string, params: Record<string, unknown>): void {
     const held = this.sessions.get(tabId)?.held;

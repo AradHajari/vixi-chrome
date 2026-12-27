@@ -1,0 +1,46 @@
+// A chat that shows MCP Apps the way T3 Code does: it reads a tool's document after each finished call, mounts what it gets
+// in a sandboxed frame (fixtures/chat.html), passes the frame's questions on, and keeps every frame between 80 and 2000 px high.
+import type { Page } from "playwright";
+import type { startVixi } from "./harness";
+
+type Vixi = Awaited<ReturnType<typeof startVixi>>;
+type Json = Record<string, any>;
+
+export async function startChat(app: Vixi, origin: string) {
+  let ids = 1000;
+  let problem: string | false = false;
+  const request = async (method: string, params: Json): Promise<Json> => {
+    if (problem) throw new Error(problem);
+    const r = (await app.srv.handle({ jsonrpc: "2.0", id: ++ids, method, params })) as Json;
+    if (r.error) throw new Error(r.error.message);
+    return r.result;
+  };
+  const page: Page = await app.ctx.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on(
+    "console",
+    (m) => m.type() === "error" && !m.location().url.endsWith(".ico") && errors.push(m.text()),
+  );
+  await page.exposeFunction("read", (uri: string) => request("resources/read", { uri }));
+  await page.goto(`${origin}/chat`);
+  const { tools } = await request("tools/list", {});
+  return {
+    page,
+    errors,
+    card: (n: number) => page.frameLocator("iframe").nth(n),
+    count: () => page.locator("iframe").count(),
+    /** From now on every question fails with this. */
+    down: (value: string | false) => void (problem = value),
+    /** One call of the agent's, and the card that comes with it, if one does. */
+    async call(name: string, args: Json, turn?: string): Promise<Json> {
+      const _meta = turn ? { "x-codex-turn-metadata": { turn_id: turn } } : {};
+      const result = await request("tools/call", { name, arguments: args, _meta });
+      const uri = tools.find((t: Json) => t.name === name)?._meta?.ui?.resourceUri;
+      const document = uri && (await request("resources/read", { uri })).contents[0]?.text;
+      if (document)
+        await page.evaluate(([d, r]) => (window as any).mount(d, r), [document, result] as const);
+      return result;
+    },
+  };
+}

@@ -13,7 +13,7 @@ import { DeviceStore, PairingCodes } from "../src/mcp/store";
 
 const opened: Array<{ close: () => unknown }> = [];
 afterEach(async () => {
-  for (const o of opened.splice(0)) await o.close();
+  await Promise.all(opened.splice(0).map((o) => o.close()));
 });
 
 async function startBridge() {

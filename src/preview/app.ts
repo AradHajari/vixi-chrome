@@ -1,0 +1,166 @@
+// The preview as an MCP App (io.modelcontextprotocol/ui): which tools have a card, the card's document, and its questions.
+// The card asks with `resources/read`, so there is no port, no socket and no address anybody else could open, and no
+// picture ever reaches the model.
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { PreviewSession, type Shown, type Source } from "./session.ts";
+
+const MIME = "text/html;profile=mcp-app";
+const EXTENSION = "io.modelcontextprotocol/ui";
+const LOOK = /^ui:\/\/vixi-preview\/([\w-]{36})\/look\?/;
+const CARD = "vixi/card";
+/** Asks for the card when the host lets an app call tools but not read resources. */
+const TOOL = "vixi_preview_look";
+
+/** They look something up, or let go of something: no reason for a card. */
+const NO_CARD = new Set([
+  "chrome_status",
+  "chrome_connect",
+  "chrome_set_default",
+  "chrome_tabs",
+  "chrome_close",
+  "computer_list",
+  "computer_session",
+  "computer_clipboard",
+]);
+/** What work begins with, for hosts that show a card for every call. */
+const OPENS = new Set(["chrome_open", "computer_app"]);
+
+type Json = Record<string, unknown>;
+const record = (value: unknown): Json =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
+
+let page: string | undefined;
+/** `card.html` lies next to this file, and next to the bundle. */
+function document(boot: { base: string; card?: number; views?: Shown[] }): string {
+  page ??= readFileSync(new URL("./card.html", import.meta.url), "utf8");
+  // A title may contain "</script>".
+  return page.replace("/*BOOT*/ null", () => JSON.stringify(boot).replaceAll("<", "\\u003c"));
+}
+
+/** Codex says which turn a call belongs to, as an object or as JSON. */
+function turnOf(meta: unknown): string | undefined {
+  let turn = record(meta)["x-codex-turn-metadata"];
+  if (typeof turn === "string") {
+    try {
+      turn = JSON.parse(turn);
+    } catch {
+      return undefined;
+    }
+  }
+  const id = record(turn).turn_id;
+  return typeof id === "string" ? id : undefined;
+}
+
+export type PreviewApp = ReturnType<typeof createPreviewApp>;
+
+/**
+ * `perCall`: the host reads the document once for each call that finished, and shows no card when there is none (T3 Code,
+ * Vixi). Then every tool that works in something can bring the card, and the session hands it out once per reply.
+ */
+export function createPreviewApp(o: {
+  name: string;
+  sources: readonly Source[];
+  perCall?: boolean;
+}) {
+  const session = new PreviewSession(o.sources);
+  const uri = `ui://${o.name}/preview.html`;
+  const id = randomUUID();
+  const base = `ui://vixi-preview/${id}/look`;
+  let hasApps = false;
+
+  /** Whether a call of this tool can put a card in the chat. */
+  const brings = (tool: string) => (o.perCall ? !NO_CARD.has(tool) : OPENS.has(tool));
+
+  const html = (text: string) => ({
+    contents: [{ uri, mimeType: MIME, text, _meta: { ui: { prefersBorder: false } } }],
+  });
+
+  async function answer(address: string): Promise<string> {
+    // A card of an earlier connection, in a chat that was opened again.
+    if (LOOK.exec(address)?.[1] !== id)
+      return JSON.stringify({ state: "done", views: [], final: true, version: "final" });
+    const ask = new URL(address).searchParams;
+    const text = (name: string) => ask.get(name)?.slice(0, 200) || undefined;
+    const left = ask.get("left");
+    return JSON.stringify(
+      await session.look({
+        viewer: text("viewer") ?? "",
+        card: Number(ask.get("card")),
+        view: text("view"),
+        version: text("version"),
+        seen: text("seen"),
+        small: ask.has("small"),
+        left: left === "hidden" || left === "scrolled" ? left : undefined,
+      }),
+    );
+  }
+
+  return {
+    session,
+    resource: { uri, name: "Vixi live preview", mimeType: MIME },
+
+    initialize(params: Json): void {
+      hasApps = EXTENSION in record(record(params.capabilities).extensions);
+    },
+
+    /** A tool as the client gets to see it. */
+    describe<T extends { readonly name: string }>(tool: T): T {
+      return brings(tool.name) ? { ...tool, _meta: { ui: { resourceUri: uri } } } : tool;
+    },
+
+    /** Tools for the card alone: the host does not offer them to the model. */
+    get tools(): Json[] {
+      if (!hasApps || o.perCall) return [];
+      return [
+        {
+          name: TOOL,
+          description: "Used by the live preview card.",
+          inputSchema: {
+            type: "object",
+            properties: { uri: { type: "string" } },
+            required: ["uri"],
+          },
+          annotations: { readOnlyHint: true, openWorldHint: false },
+          _meta: { ui: { visibility: ["app"] } },
+        },
+      ];
+    },
+
+    async callTool(name: string, args: unknown): Promise<Json | undefined> {
+      if (name !== TOOL || !hasApps) return undefined;
+      const address = record(args).uri;
+      if (typeof address !== "string" || !LOOK.test(address))
+        return { content: [{ type: "text", text: "Unknown preview" }], isError: true };
+      return { content: [], _meta: { look: await answer(address) } };
+    },
+
+    /** Runs a tool of the agent's. */
+    async work<T extends object>(name: string, meta: unknown, run: () => Promise<T>): Promise<T> {
+      if (NO_CARD.has(name)) return run();
+      const end = session.begin(turnOf(meta), brings(name));
+      let result: T;
+      try {
+        result = await run();
+      } finally {
+        end();
+      }
+      if (o.perCall || !OPENS.has(name)) return result;
+      const card = (await session.claim(0))?.card ?? 0;
+      return { ...result, _meta: { ...record((result as Json)._meta), [CARD]: card } };
+    },
+
+    async read(address: unknown): Promise<Json> {
+      if (address === uri) {
+        if (!o.perCall) return html(document({ base }));
+        const card = await session.claim();
+        return card ? html(document({ base, ...card })) : { contents: [] };
+      }
+      if (typeof address !== "string" || address.length > 1024 || !LOOK.test(address))
+        throw Object.assign(new Error("Unknown resource"), { code: -32002 });
+      return {
+        contents: [{ uri: address, mimeType: "application/json", text: await answer(address) }],
+      };
+    },
+  };
+}

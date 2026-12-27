@@ -1,0 +1,65 @@
+# The live preview
+
+While an agent works in a tab or an app, the chat shows it: a card with the real picture of that tab or window, with
+Vixi's own border, cursor and bar in it. When the chat is not on the screen, the same picture is in a small floating window
+(with Vixi Computer Use installed).
+
+## Rules
+
+1. **Real pixels only.** A picture is what the browser or the window server drew. Nothing is painted on top of it later.
+2. **One live card per reply.** Work in a new reply gets a new card, and the earlier one folds into one line.
+3. **No card without work.** Looking up the status or the list of tabs shows nothing.
+4. **A missed picture is not the end.** The last one stays. After three seconds the card says "Reconnecting".
+5. **Private is private at once.** When the user takes over, during a handoff, and on pages and windows Vixi may not read,
+   the next answer (well under a second later) has no picture, and the session and the card forget the ones they have. A
+   picture that was being made at that moment is thrown away. A card that nobody can see keeps none, and one that gets no
+   answers drops its last after 30 seconds.
+6. **Looking does not change the work.** Looking at a tab never attaches the debugger, never keeps a tab in use, and is not
+   in the activity log. The cursor glides to its next target as it does in a tab the user has in front.
+
+## Parts
+
+```
+agent ──tools/call──▶ MCP server ─────────────▶ Chrome extension / computer daemon
+                        │  PreviewSession             │
+card in the chat ──resources/read──▶ │ ◀── pictures ──┘
+floating window  ──look────────────▶ │
+```
+
+| Part | File | Does |
+| --- | --- | --- |
+| Session | `src/preview/session.ts` | One per MCP connection. Decides which card is live, the stack and its order, and whether a picture may be shown. One loop of captures per view, however many devices look, and none when nobody does. |
+| Host side | `src/preview/app.ts` | The MCP Apps surface: which tools have a card, the card's document, and its questions. |
+| Card | `src/preview/card.html` | Draws the last answer. Holds no state of its own except which view the user picked. |
+| Tabs | `src/mcp/views.ts` | In the process that has the browser: which tabs each connection has used. |
+| Capture | `src/background/tools/look.ts` | In the extension: waits until the tab looks different, and sends that. |
+
+`src/preview/` is the same in Vixi for Chrome and Vixi Computer Use. With `--chrome`, one MCP server has both, and tabs and
+windows share one card.
+
+## One question at a time
+
+The card asks `ui://vixi-preview/<session>/look?card=3&viewer=…&version=…&seen=…`. The answer comes when something differs
+from what the card has, or after five seconds. So a change is on its way as soon as it happens, a still page sends nothing,
+and there is no polling interval to tune. A viewer has one question open: the next one ends it.
+
+While things move, pictures are JPEG at quality 90 and at full size. Once the view has looked the same for 0.6 seconds, it
+follows as PNG, exact to the pixel, checked against a picture before and after. A PNG over 3 MB is sent as JPEG at quality
+98 instead.
+
+A tab that looks away for a moment, because Chrome has put the extension to sleep or the network is gone, stays in the
+stack for 20 seconds.
+
+## Which call gets the card
+
+T3 Code and Vixi show a card for every finished call of a tool that names a `ui://` document, and read that document once
+per call. If the read answers with no document, they show a plain tool row. So every tool that works in a tab or window
+names the document, and the session hands it out once per reply (`claim`), when there is a first picture. This is on with
+`VIXI_PREVIEW_HOST=t3`, which `install --write` sets.
+
+Other hosts read the document once and use it for every call. There only the tools that open something name it, the result
+says which card it is (`_meta["vixi/card"]`), and a card that is not the live one takes no space.
+
+A new reply is known by the turn id Codex sends with each call. Claude Code sends none. There, a new card starts when the
+last one's work was over (90 seconds without a call, when Vixi lets go of its tabs), or after 8 seconds without a call if
+the user has scrolled the last card out of sight.
