@@ -66,8 +66,8 @@ works in.
 
 - **Everyone who has the chat open sees it**, on every device: your phone too, if the chat is open there. It is the tab
   as you would see it, signed in and **not redacted**.
-- **Take over**, **Stop**, a handoff and pages Vixi may not read remove the picture at once. It returns when Vixi works
-  in the tab again.
+- **Take over**, **Stop**, a handoff, and pages that Vixi may not read (incognito tabs, `chrome://`) remove the picture
+  at once. It returns when Vixi works in the tab again.
 - **Vixi stores no picture** and sends them nowhere but to the app with the chat, over the connection that runs the
   agent's tools. The agent's model does not get them. Its own screenshots are separate.
 - Only tabs an agent has worked in are shown, and only while it does: 90 seconds after its last call the picture is gone.

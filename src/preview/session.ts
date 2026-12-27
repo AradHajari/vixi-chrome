@@ -260,6 +260,8 @@ export class PreviewSession {
   private turn: string | undefined;
   private since = 0;
   private running = 0;
+  /** No call for a while, since the card was made: this may be another reply. */
+  private hasPaused = false;
   private lastEnd = 0;
   private stack: View[] = [];
   /** The last view of a stack that has become empty. */
@@ -293,9 +295,10 @@ export class PreviewSession {
    */
   begin(turn: string | undefined, brings: boolean): { card: number; end: () => void } {
     const rest = this.running ? 0 : Date.now() - this.lastEnd;
+    this.hasPaused ||= rest > PAUSE_MS;
     const isNext =
       turn === undefined || this.turn === undefined
-        ? rest > QUIET_MS || (rest > PAUSE_MS && this.hasMovedOn)
+        ? rest > QUIET_MS || (this.hasPaused && this.hasMovedOn)
         : turn !== this.turn;
     if (this.card === 0 || (brings && isNext)) this.open(turn);
     this.turn ??= turn;
@@ -410,6 +413,7 @@ export class PreviewSession {
     this.card++;
     this.turn = turn;
     this.due = true;
+    this.hasPaused = false;
     this.since = Date.now();
     this.stack = [];
     this.last = undefined;

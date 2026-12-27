@@ -102,7 +102,7 @@ you trust all of yours.
 In T3 Code and Vixi, the chat shows the tab your agent is in: the real picture, with Vixi's border, cursor and bar.
 Several tabs make a stack. Take over, or open a page Vixi may not read, and it's gone from the card at once.
 
-There is nothing to set up: it works with Codex, and with Claude Code 2.1.301 or later. With
+In these two apps there is nothing to set up. It works with Codex, and with Claude Code 2.1.301 or later. With
 [Vixi Computer Use](https://github.com/AradHajari/vixi-computer), windows of other apps are in the same stack, and a small
 floating window has the picture while you're elsewhere, on macOS and Windows. Not in Firefox and Zen yet.
 [How it works](docs/PREVIEW.md) · [Who can see it](SECURITY.md#the-live-preview)

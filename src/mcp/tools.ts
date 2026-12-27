@@ -360,7 +360,7 @@ interface SessionTabState {
   owned: number[];
   /** What it had in the run before. The agent may still go by these numbers. */
   lost: Set<number>;
-  /** Higher in the browser that the session worked in later. */
+  /** Higher in the browser that the session worked in later, also if that was in the run before. */
   turn: number;
 }
 
@@ -392,7 +392,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     const run = bridge.run(deviceId);
     if (!st || (run && st.run && st.run !== run)) {
       const lost = new Set(st && [...st.lost, ...tabsOf(st)]);
-      st = { run, owned: [], lost, turn: 0 };
+      st = { run, owned: [], lost, turn: st?.turn ?? 0 };
       byDevice.set(deviceId, st);
     }
     st.run ??= run;
@@ -429,13 +429,23 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     return tab === undefined ? tabs.length > 0 : tabs.includes(Number(tab));
   };
 
-  /** Whether a number was a tab of the session's in an earlier run of a browser. The agent is told once. */
-  const hasLost = (sessionId: string, tab: string | number, deviceId?: string): boolean =>
-    bridge
+  /**
+   * Whether what is meant was in an earlier run of a browser: a tab of the session's with that number, or without one, what
+   * it worked in last. The agent is told once.
+   */
+  const hasLost = (sessionId: string, { tab, deviceId }: Asked): boolean => {
+    const all = bridge
       .devices()
       .filter((d) => deviceId === undefined || d.deviceId === deviceId)
-      .map((d) => sessionState(sessionId, d.deviceId).lost.delete(Number(tab)))
-      .includes(true);
+      .map((d) => sessionState(sessionId, d.deviceId))
+      .sort((a, b) => b.turn - a.turn);
+    const lost =
+      tab === undefined
+        ? all.slice(0, 1).filter((st) => st.lost.size > 0 && !tabsOf(st).length)
+        : all.filter((st) => st.lost.has(Number(tab)));
+    for (const st of lost) st.lost.clear();
+    return lost.length > 0;
+  };
 
   /**
    * Which browser a call is for, and which of its tabs. Until a browser has said which tabs it has, every number that the
@@ -484,10 +494,10 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       if (silent !== undefined && isAboutTab) return { error: JUST_CONNECTED };
       if ("error" in target) return target;
       if (sessionId && isAboutTab) {
-        const isGone = isNumber
-          ? !hasTab(sessionId, target.deviceId, tab) && hasLost(sessionId, tab, named?.deviceId)
-          : home !== undefined && !hasTab(sessionId, home);
-        if (isGone) return { error: STARTED_AGAIN };
+        const isHere = isNumber && hasTab(sessionId, target.deviceId, tab);
+        const isMeant = tab === undefined ? !named : isNumber && !isHere;
+        if (isMeant && hasLost(sessionId, { tab, deviceId: named?.deviceId }))
+          return { error: STARTED_AGAIN };
       }
       if (isAboutTab && tab !== undefined && target.tabId === undefined && !isNumber)
         return { error: `No open tab matches "${tab}". Pass its id from chrome_tabs.` };

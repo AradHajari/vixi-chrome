@@ -223,3 +223,22 @@ it("means the default browser's tab before another's, and an agent's before nobo
   expect(await run("snapshot", { tab: 5 }, "third")).toBe("a snapshot 5");
   expect(await run("snapshot", { tab: 9 }, "third")).toMatch(/^busy/);
 });
+
+it("takes no older tab of the session's when the browser it worked in last was started again", async () => {
+  const { connect, open, run } = world();
+  connect("a").say("a1", { tab: 10 });
+  connect("b").say("b1", { tab: 20 });
+  await open("a", 10);
+  await open("b", 20);
+  connect("b").say("b2", { tab: 20, title: "Bank" });
+  expect(await run("snapshot")).toMatch(/^no_tab: the browser has been started again/);
+  expect(await run("snapshot")).toBe("a snapshot 10");
+  connect("a").say("a2", { tab: 10 });
+  expect(await run("snapshot")).toMatch(/^no_tab: the browser has been started again/);
+  expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+  // A tab that the session has closed is not lost.
+  await open("a", 11);
+  await run("close", { tab: 11 });
+  connect("a").say("a3");
+  expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+});

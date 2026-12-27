@@ -202,5 +202,14 @@ it("shows no picture that is older than half a minute, also while a question is 
   expect(await pictures(card)).toBe(0);
   chat.silent(false);
   await until(async () => (await pictures(card)) === 1);
+  // A computer that has slept for an hour is no reason to call it over.
+  chat.silent(true);
+  await chat.page.clock.pauseAt(Date.now() + 3_600_000);
+  await until(async () => (await text(card, "#status")) === "Reconnecting");
+  expect(await pictures(card)).toBe(0);
+  expect(await card.locator("#line").isVisible()).toBe(false);
+  await chat.page.clock.resume();
+  chat.silent(false);
+  await until(async () => (await pictures(card)) === 1);
   expect(chat.errors).toEqual([]);
 });

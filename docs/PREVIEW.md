@@ -75,8 +75,8 @@ Other hosts read the document once and use it for every call. There only the too
 says which card it is (`_meta["vixi/card"]`), and a card that is not the live one takes no space.
 
 A new reply is known by the turn id Codex sends with each call. Claude Code sends none. There, a new card starts when the
-last one's work was over (90 seconds without a call, when Vixi lets go of its tabs), or after 8 seconds without a call if
-the user has scrolled the last card out of sight.
+last one's work was over (90 seconds without a call, when Vixi lets go of its tabs), or when the last card is out of sight
+and there has been a pause of 8 seconds since it came.
 
 ## The floating window
 

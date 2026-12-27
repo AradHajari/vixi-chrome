@@ -656,7 +656,7 @@
         $("grid").hidden = !isGrid;
         tiles();
         // The button with the focus has made way for another.
-        if (focused !== document.body && !focused.checkVisibility())
+        if (focused?.closest("#pages, #close, #grid") && !focused.checkVisibility())
           $(isGrid ? "close" : "count").focus();
         size();
       }
@@ -720,8 +720,18 @@
       let over;
       function heard() {
         answeredAt = Date.now();
+        endIn(OVER_MS);
+      }
+      function endIn(ms) {
+        const due = Date.now() + ms;
         clearTimeout(over);
-        over = setTimeout(finish, OVER_MS);
+        over = setTimeout(() => {
+          if (Date.now() < due + LATE_MS) return finish();
+          // The computer has slept: nobody has been asked since. But the picture is too old to be seen.
+          clear();
+          lose();
+          endIn(LATE_MS);
+        }, ms);
       }
       function finish() {
         now = { ...now, state: "done", views: [...names.values()], version: "" };

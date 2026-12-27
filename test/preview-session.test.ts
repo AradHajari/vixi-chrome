@@ -134,14 +134,19 @@ it("without turns: a new card after the work was over, or when the user has scro
   await settle(session.look(ask({ left: "scrolled" })));
   // Another window in front of the chat does not bring them back to the card.
   await settle(session.look(ask({ left: "hidden" })));
+  // There has been a pause, so this may be another reply.
+  await work("t");
+  expect((await settle(session.claim()))?.card).toBe(2);
+  // In the same one the user may look elsewhere.
+  await settle(session.look(ask({ card: 2, left: "scrolled" })));
   await work("t");
   expect(await settle(session.claim())).toBeUndefined();
   await pass(10_000);
   await work("t");
-  expect((await settle(session.claim()))?.card).toBe(2);
+  expect((await settle(session.claim()))?.card).toBe(3);
   await pass(100_000);
   await work("t");
-  expect((await settle(session.claim()))?.card).toBe(3);
+  expect((await settle(session.claim()))?.card).toBe(4);
 });
 
 it("a host that shows a card only for some tools keeps the live one until the next of them", async () => {
