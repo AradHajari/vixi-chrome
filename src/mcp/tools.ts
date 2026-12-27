@@ -319,8 +319,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       sessionId?: string;
       /** Where it goes, if that is known already. */
       to?: Route;
-      /** Of several routes, the ones that were tried have to be told so, which only the result says. */
-      mean?: (result?: Args) => void;
+      /** Of several routes, the ones that were tried have to be told so, which only the outcome says. */
+      mean?: (o?: ToolOutcome) => void;
     } = {},
   ): Promise<CallResult> => {
     const down = bridgeDown();
@@ -380,13 +380,14 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       if (!opts.mean) target.mean();
       try {
         const o = await bridge.invoke(deviceId, tool, p, ms, signal);
-        opts.mean?.(o.ok && isRecord(o.result) ? o.result : undefined);
+        opts.mean?.(o);
         const turn = router.next();
         if (bridge.isReady(deviceId)) record(p, o, turn);
         else await Promise.race([recordLater(p, o, turn), bridge.waitForTabs(deviceId, signal)]);
         return o;
       } catch (e) {
-        opts.mean?.();
+        // Otherwise it was never sent.
+        if (!(e instanceof ToolCallError && e.code === "offline")) opts.mean?.();
         throw e;
       } finally {
         if (tab !== undefined) seen?.views.end(seen.sessionId, deviceId, tab, seen.call, false);
@@ -864,11 +865,14 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           return text("The steps are for tabs in different browsers. Use a batch for each.", true);
         if (routes.some(({ connection }) => connection !== to.connection))
           return text(JUST_CONNECTED, true);
-        // Without a result nobody can tell which steps were tried.
-        const mean = (result?: Args) => {
-          const tried = result ? listOf(result.results).length : steps.length;
+        // The steps that were tried are those with a result. A batch that was cut off has none, and nobody can tell. One
+        // that was refused has tried nothing but its own tab.
+        const mean = (o?: ToolOutcome) => {
+          const isCut = !o || /^(cancelled|timeout|disconnected)$/.test(String(errorOf(o).code));
+          const { results, snapshot } = isRecord(o?.result) ? o.result : ({} as Args);
+          const tried = isCut ? steps.length : listOf(results).length;
           for (const [i, route] of routes.entries())
-            if (i < steps.length ? i < tried : !result || result.snapshot) route.mean();
+            if (i < steps.length ? i < tried : isCut || !o.ok || snapshot) route.mean();
         };
         return call(
           "browser.batch",

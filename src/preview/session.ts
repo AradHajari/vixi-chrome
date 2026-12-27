@@ -182,11 +182,11 @@ class Feed {
   }
 
   /**
-   * Whether the picture may be shown to somebody who asked at that time. One that is left from before may show what is
-   * private by now, as nobody has looked since.
+   * Whether the picture may be given to somebody who asked at that time. One that is left from before may show what is
+   * private by now, as nobody has looked since, or the last look has failed.
    */
   isSure(since: number): boolean {
-    return this.heardAt >= Math.min(since, this.startedAt);
+    return this.state !== "busy" && this.heardAt >= Math.min(since, this.startedAt);
   }
 
   /** Forgets every picture, the one being taken included. */
@@ -286,6 +286,8 @@ export class PreviewSession {
   private hasPaused = false;
   private lastEnd = 0;
   private stack: View[] = [];
+  /** The one in it that was used last. */
+  private latest: string | undefined;
   /** The last view of a stack that has become empty. */
   private last: Shown | undefined;
   private emptySince = 0;
@@ -447,7 +449,7 @@ export class PreviewSession {
   }
 
   private get current(): View | undefined {
-    return this.stack.reduce<View | undefined>((a, b) => (a && a.at > b.at ? a : b), undefined);
+    return this.stack.find(({ id }) => id === this.latest);
   }
 
   private answer(ask: Ask, start: number): Answer {
@@ -471,7 +473,10 @@ export class PreviewSession {
     const state = this.stateOf(view);
     if (!feed || state !== "live") return versioned({ state, ...about });
     // Two views may look the same.
-    const seen = feed.name && feed.isSure(start) ? `${view.id}.${feed.name}` : undefined;
+    const name = feed.name && `${view.id}.${feed.name}`;
+    // While there is no picture, whoever has the last one keeps it.
+    const isKept = feed.state === "busy" && name === ask.seen;
+    const seen = isKept || feed.isSure(start) ? name : undefined;
     const answer = versioned({ state: feed.isLost ? "lost" : "live", ...about });
     return { ...answer, seen, ...(!seen || seen === ask.seen ? {} : { picture: feed.picture }) };
   }
@@ -560,6 +565,8 @@ export class PreviewSession {
     const kept = this.stack.flatMap(({ id }) => used.get(id) ?? []);
     const added = [...used.values()].filter(({ id }) => !this.stack.some((view) => view.id === id));
     this.stack = [...kept, ...added];
+    // One call may have used several: the sources name the last one last.
+    this.latest = [...used.keys()].at(-1);
     if (this.stack.length) this.last = undefined;
     else if (before) {
       this.emptySince = Date.now();

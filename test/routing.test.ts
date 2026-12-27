@@ -36,7 +36,9 @@ function world(defaultDeviceId = "a") {
         const { steps = [] } = params.args;
         for (const step of steps)
           calls.push(`  ${step.tool.slice(8)} ${JSON.stringify(step.args.tab) ?? ""}`.trimEnd());
-        void answer(params.tool).then((result) => receive({ id, result: { ok: true, result } }));
+        void answer(params.tool).then((result) =>
+          receive({ id, result: { ok: !("error" in result), result } }),
+        );
       },
     };
     (bridge as unknown as { admit(ws: object, deviceId: string): void }).admit(ws, deviceId);
@@ -285,6 +287,13 @@ it("learns nothing from steps that were not tried", async () => {
   await batch(step(1, "a"), step(7, "a"));
   answers(async () => ({}));
   expect(await run("snapshot", { tab: 7 })).toBe("b snapshot 7");
+  // It is refused before its first one.
+  for (const error of [{ code: "paused" }, { code: "no_tab", message: "no tab 1" }]) {
+    answers(async () => ({ error }));
+    await run("batch", { tab: 1, deviceId: "a", steps: [step(7)] });
+    answers(async () => ({}));
+    expect(await run("snapshot", { tab: 7 })).toBe("b snapshot 7");
+  }
   // One that was tried counts, also when it has failed, or nobody knows whether it has been tried.
   answers(async () => ({ results: [{ ok: false, error: { code: "not_found" } }] }));
   await batch(step(7, "a"));

@@ -296,6 +296,40 @@ it("shows nobody a picture from before without having looked again", async () =>
   expect((await small()).picture).toEqual(jpeg("t"));
 });
 
+it("gives nobody the last picture while there is none, but leaves it to who has it", async () => {
+  const { tabs, session, work } = start();
+  await work("t");
+  await settle(session.claim());
+  const { seen, version } = await settle(session.look(ask()));
+  const look = vi.spyOn(tabs, "look").mockResolvedValue({ state: "busy" });
+  void session.look(ask({ seen, version }));
+  await pass(1200);
+  const other = await settle(session.look(ask({ viewer: "b" })));
+  expect(other).toMatchObject({ view: "t" });
+  expect([other.seen, other.picture]).toEqual([undefined, undefined]);
+  expect(await settle(session.look(ask({ seen })))).toMatchObject({ seen });
+  look.mockRestore();
+  await pass(200);
+  expect((await settle(session.look(ask({ viewer: "b" })))).picture).toEqual(jpeg("t"));
+});
+
+it("is about the last of several tabs that one call has used", async () => {
+  const { tabs, session, work } = start();
+  await work("a");
+  await pass(10);
+  await work("b");
+  const { card } = (await settle(session.claim()))!;
+  expect(await settle(session.look(ask({ card })))).toMatchObject({ current: "b" });
+  await pass(10);
+  tabs.use("b");
+  tabs.use("a");
+  await pass(300);
+  const now = await settle(session.look(ask({ card })));
+  expect(now).toMatchObject({ current: "a", view: "a" });
+  // The stack does not move for it.
+  expect(now.views.map(({ id }) => id)).toEqual(["a", "b"]);
+});
+
 it("does not ask again for a sharp picture that is too large to send", async () => {
   const { tabs, session, work } = start();
   await work("t", "1");

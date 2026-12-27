@@ -578,8 +578,14 @@ label.group-row:hover {
 }
 /* Words that sit on the canvas over or under a block line up with the rows inside it. */
 .stack .label,
-.stack > .caption:not(.center) {
+.stack:not(.card) > .caption:not(.center) {
   padding-inline: 18px;
+}
+.manual-pair > summary {
+  padding-inline: 4px;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
 }
 
 /* ── Motion ─────────────────────────────────────────────── */
