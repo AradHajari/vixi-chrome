@@ -4,6 +4,8 @@ import { Bridge, START_MS, TABS_MS } from "../src/mcp/bridge";
 import { chromeTools } from "../src/mcp/tools";
 import { Views } from "../src/mcp/views";
 
+const NEVER = new AbortController().signal;
+
 type Listed = { tab: number; title?: string; agent?: boolean; work?: string };
 
 function world(defaultDeviceId = "a") {
@@ -67,11 +69,11 @@ function world(defaultDeviceId = "a") {
 
   const views = new Views(bridge);
   const tools = chromeTools({ bridge, store, codes: {}, distPath: "/x", views } as never);
-  const start = (name: string, args: object = {}, session = "s") => {
+  const start = (name: string, args: object = {}, session = "s", signal = NEVER) => {
     calls.length = 0;
     return tools
       .find((tool) => tool.name === `chrome_${name}`)!
-      .run(args as never, new AbortController().signal, session)
+      .run(args as never, signal, session)
       .then(({ content }) => (calls.length ? calls.join() : (content[0] as { text: string }).text));
   };
   /** The same, with the time it takes gone by. */
@@ -269,7 +271,7 @@ it("remembers the tabs that a batch was in, and no others", async () => {
 
 it("learns nothing from steps that were not tried", async () => {
   const { connect, open, start, run, answers } = world();
-  const a = connect("a");
+  let a = connect("a");
   a.say("a1", { tab: 1 }, { tab: 7 });
   connect("b").say("b1", { tab: 7 }, { tab: 8 });
   await open("b", 7);
@@ -294,6 +296,17 @@ it("learns nothing from steps that were not tried", async () => {
     answers(async () => ({}));
     expect(await run("snapshot", { tab: 7 })).toBe("b snapshot 7");
   }
+  // It is cancelled while the browser connects again.
+  await vi.advanceTimersByTimeAsync(60_000);
+  a.leave();
+  const cancel = new AbortController();
+  const asked = start("batch", { steps: [step(7, "a")] }, "s", cancel.signal);
+  await vi.advanceTimersByTimeAsync(100);
+  cancel.abort();
+  a = connect("a");
+  a.say("a1", { tab: 1 }, { tab: 7 });
+  await asked;
+  expect(await run("snapshot", { tab: 7 })).toBe("b snapshot 7");
   // One that was tried counts, also when it has failed, or nobody knows whether it has been tried.
   answers(async () => ({ results: [{ ok: false, error: { code: "not_found" } }] }));
   await batch(step(7, "a"));
@@ -308,6 +321,27 @@ it("learns nothing from steps that were not tried", async () => {
   answers(async () => ({}));
   connect("a").say("a1", { tab: 1 }, { tab: 7 });
   expect(await run("close", { tab: 7 })).toBe("a close 7");
+});
+
+it("means the same by a number whether a batch or only its steps have named the tab", async () => {
+  const failed = { ok: false, error: { code: "not_found" } };
+  for (const answer of [
+    { error: { code: "paused" } },
+    { results: [failed], snapshot: { error: { code: "page_busy" } } },
+    // Its steps have worked, and their results are too much to send.
+    { error: { code: "too_large" } },
+  ])
+    for (const outer of [{}, { tab: 7 }]) {
+      const { connect, open, run, answers } = world();
+      connect("a").say("a1", { tab: 7 }, { tab: 8 });
+      connect("b").say("b1", { tab: 7 });
+      await open("b", 7);
+      answers(async () => answer);
+      const steps = [8, 7].map((tab) => ({ tool: "click", args: { selector: "#x", tab } }));
+      await run("batch", { deviceId: "a", ...outer, steps, snapshot: true });
+      answers(async () => ({}));
+      expect(await run("close", { tab: 7 })).toBe("a close 7");
+    }
 });
 
 it("goes on in the tab whose snapshot a batch has shown", async () => {

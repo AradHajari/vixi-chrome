@@ -313,6 +313,24 @@ it("gives nobody the last picture while there is none, but leaves it to who has 
   expect((await settle(session.look(ask({ viewer: "b" })))).picture).toEqual(jpeg("t"));
 });
 
+it("lets nobody who asks only now and then keep a picture before it has looked again", async () => {
+  const { tabs, session, work } = start();
+  await work("t");
+  await settle(session.claim());
+  const { seen, version } = await settle(session.look(ask()));
+  const look = vi.spyOn(tabs, "look").mockResolvedValueOnce({ state: "busy" });
+  // It has failed once, and the next look finds something private.
+  look.mockImplementation(async () => {
+    await new Promise((r) => setTimeout(r, 200));
+    return { state: "private" };
+  });
+  void session.look(ask({ seen, version }));
+  await pass(1100);
+  expect(await settle(session.look(ask({ view: "t", small: true, seen })))).toMatchObject({
+    state: "private",
+  });
+});
+
 it("is about the last of several tabs that one call has used", async () => {
   const { tabs, session, work } = start();
   await work("a");

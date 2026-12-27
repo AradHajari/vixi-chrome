@@ -376,6 +376,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       const ms = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
       const tab = isTabId(p.tab) ? Number(p.tab) : undefined;
       if (!isSameConnection()) throw new ToolCallError("disconnected", "The browser reconnected.");
+      // Then nothing is sent, so nothing has been tried.
+      if (signal?.aborted) throw new ToolCallError("cancelled", `${tool} was cancelled.`);
       if (tab !== undefined) seen?.views.start(seen.sessionId, deviceId, tab, seen.call);
       if (!opts.mean) target.mean();
       try {
@@ -865,14 +867,15 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           return text("The steps are for tabs in different browsers. Use a batch for each.", true);
         if (routes.some(({ connection }) => connection !== to.connection))
           return text(JUST_CONNECTED, true);
-        // The steps that were tried are those with a result. A batch that was cut off has none, and nobody can tell. One
-        // that was refused has tried nothing but its own tab.
+        // The steps that were tried are those with a result. A batch whose results are lost has none, and nobody can
+        // tell. One that was refused has tried nothing but its own tab.
         const mean = (o?: ToolOutcome) => {
-          const isCut = !o || /^(cancelled|timeout|disconnected)$/.test(String(errorOf(o).code));
+          const lost = /^(cancelled|timeout|disconnected|too_large)$/;
+          const isLost = !o || lost.test(String(errorOf(o).code));
           const { results, snapshot } = isRecord(o?.result) ? o.result : ({} as Args);
-          const tried = isCut ? steps.length : listOf(results).length;
+          const tried = isLost ? routes.length : listOf(results).length;
           for (const [i, route] of routes.entries())
-            if (i < steps.length ? i < tried : isCut || !o.ok || snapshot) route.mean();
+            if (i < tried || (route === to && (!o?.ok || snapshot))) route.mean();
         };
         return call(
           "browser.batch",

@@ -474,8 +474,9 @@ export class PreviewSession {
     if (!feed || state !== "live") return versioned({ state, ...about });
     // Two views may look the same.
     const name = feed.name && `${view.id}.${feed.name}`;
-    // While there is no picture, whoever has the last one keeps it.
-    const isKept = feed.state === "busy" && name === ask.seen;
+    // While there is no picture, whoever has the last one keeps it. A small one is asked about only now and then, so
+    // that has to wait for a look.
+    const isKept = !ask.small && feed.state === "busy" && name === ask.seen;
     const seen = isKept || feed.isSure(start) ? name : undefined;
     const answer = versioned({ state: feed.isLost ? "lost" : "live", ...about });
     return { ...answer, seen, ...(!seen || seen === ask.seen ? {} : { picture: feed.picture }) };
