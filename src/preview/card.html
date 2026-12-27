@@ -757,12 +757,13 @@
             clearTimeout(over);
             leave(document.hidden ? "hidden" : "scrolled");
             await woken();
-            // The picture stays while the user is away for a moment only.
-            if (Date.now() - answeredAt > LATE_MS) {
+            // The picture stays while the user is away for a moment only, and no longer than if they had not been.
+            const away = Date.now() - answeredAt;
+            if (away > LATE_MS) {
               clear();
               draw();
             }
-            endIn(OVER_MS);
+            endIn(away > LATE_MS ? OVER_MS : OVER_MS - away);
             continue;
           }
           const slow = isKnown ? setTimeout(lose, SLOW_MS) : setTimeout(expect, FIRST_MS);

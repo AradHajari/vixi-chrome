@@ -234,5 +234,14 @@ it("shows no picture that is older than half a minute, also while a question is 
   expect(await card.locator("#line").isVisible()).toBe(false);
   chat.silent(false);
   await until(async () => (await pictures(card)) === 1);
+  // One that was away for a moment only still has its picture, but no longer than if it had not been.
+  await hide(true);
+  chat.silent(true);
+  await chat.page.clock.runFor(14_000);
+  await hide(false);
+  await chat.page.clock.runFor(10_000);
+  expect(await pictures(card)).toBe(1);
+  await chat.page.clock.runFor(7000);
+  await until(async () => (await pictures(card)) === 0, 2000);
   expect(chat.errors).toEqual([]);
 });

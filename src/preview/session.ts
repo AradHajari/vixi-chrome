@@ -162,9 +162,11 @@ class Feed {
   /** Who looks, until when, and how many pixels across they can show. */
   private readonly askers = new Map<string, { readonly until: number; readonly px: number }>();
   private isRunning = false;
+  private startedAt = 0;
   private answeredAt = 0;
-  /** When the look began that the present state is from (Date.now). */
+  /** When the look began that the present state is from, and when it ended (Date.now). */
   askedAt = 0;
+  private heardAt = 0;
   private forget: ReturnType<typeof setTimeout> | undefined;
   private abort = new AbortController();
   private readonly take: (wish: Wish, signal: AbortSignal) => Promise<Look>;
@@ -177,6 +179,14 @@ class Feed {
 
   get isLost(): boolean {
     return this.isRunning && performance.now() - this.answeredAt > LOST_MS;
+  }
+
+  /**
+   * Whether the picture may be shown to somebody who asked at that time. One that is left from before may show what is
+   * private by now, as nobody has looked since.
+   */
+  isSure(since: number): boolean {
+    return this.heardAt >= Math.min(since, this.startedAt);
   }
 
   /** Forgets every picture, the one being taken included. */
@@ -199,6 +209,7 @@ class Feed {
     this.forget = setTimeout(() => this.drop(), this.until - Date.now() + LINGER_MS);
     if (this.isRunning) return;
     this.isRunning = true;
+    this.startedAt = Date.now();
     this.answeredAt = performance.now();
     void this.run().finally(() => (this.isRunning = false));
   }
@@ -214,14 +225,21 @@ class Feed {
     do {
       const { signal } = this.abort;
       const askedAt = Date.now();
-      let look = await this.once(signal);
+      const isFirst = this.heardAt < this.startedAt;
+      // Whether it still looks like the picture from before has to be known at once.
+      let look = await this.once(isFirst && this.seen ? 0 : LOOK_MS, signal);
       if (signal.aborted) continue;
       this.askedAt = askedAt;
       // It has changed, and there is no picture of it that could be sent.
       if (look.state === "live" && !look.picture && look.hash !== this.seen?.hash)
         look = { state: "busy" };
-      if (look.state !== "busy") this.answeredAt = performance.now();
-      const isNew = look.state !== this.state || (look.state === "live" && !!look.picture);
+      if (look.state !== "busy") {
+        this.answeredAt = performance.now();
+        this.heardAt = Date.now();
+      }
+      const isNew =
+        look.state !== this.state ||
+        (look.state === "live" && (isFirst || look.picture !== undefined));
       this.state = look.state;
       if (look.state === "live") {
         const { hash, sharp, picture } = look;
@@ -235,13 +253,13 @@ class Feed {
   }
 
   /** One look, which ends when it takes too long or the pictures are dropped. */
-  private once(dropped: AbortSignal): Promise<Look> {
+  private once(ms: number, dropped: AbortSignal): Promise<Look> {
     const stop = new AbortController();
     return new Promise<Look>((resolve) => {
       const end = () => resolve({ state: "busy" });
       const timer = setTimeout(end, SOURCE_MS);
       dropped.addEventListener("abort", end, { signal: stop.signal });
-      void this.take({ seen: this.seen, ms: LOOK_MS, px: this.px }, stop.signal)
+      void this.take({ seen: this.seen, ms, px: this.px }, stop.signal)
         .then(resolve, end)
         .finally(() => clearTimeout(timer));
     }).finally(() => stop.abort());
@@ -366,7 +384,7 @@ export class PreviewSession {
     this.changed();
     await this.refresh();
     while (viewer.ask === ask && !ask.left && !signal?.aborted) {
-      const answer = this.answer(ask);
+      const answer = this.answer(ask, start);
       const waited = Date.now() - start;
       const isNew = answer.version !== ask.version || answer.picture !== undefined;
       const isEarly = answer.state === "live" && !answer.seen && waited < Math.min(FIRST_MS, ms);
@@ -432,7 +450,7 @@ export class PreviewSession {
     return this.stack.reduce<View | undefined>((a, b) => (a && a.at > b.at ? a : b), undefined);
   }
 
-  private answer(ask: Ask): Answer {
+  private answer(ask: Ask, start: number): Answer {
     if (ask.card !== undefined && ask.card !== this.card)
       return { state: "done", views: this.past.get(ask.card) ?? [], final: true, version: "final" };
     const { current } = this;
@@ -453,9 +471,9 @@ export class PreviewSession {
     const state = this.stateOf(view);
     if (!feed || state !== "live") return versioned({ state, ...about });
     // Two views may look the same.
-    const seen = feed.name && `${view.id}.${feed.name}`;
+    const seen = feed.name && feed.isSure(start) ? `${view.id}.${feed.name}` : undefined;
     const answer = versioned({ state: feed.isLost ? "lost" : "live", ...about });
-    return { ...answer, seen, ...(seen === ask.seen ? {} : { picture: feed.picture }) };
+    return { ...answer, seen, ...(!seen || seen === ask.seen ? {} : { picture: feed.picture }) };
   }
 
   private shown(view: View): Shown {

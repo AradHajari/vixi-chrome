@@ -22,6 +22,8 @@ export interface Route {
   readonly connection: object | undefined;
   /** The browser has said which tabs it has. */
   readonly isKnown: boolean;
+  /** It is tried: from now on the number that was given means this tab, also if the call fails. */
+  mean(): void;
 }
 
 export const askedIn = ({ tab, deviceId }: Record<string, unknown>): Asked => ({
@@ -155,7 +157,10 @@ class SessionTabs {
 
   /** Whether what is meant was in a run before. The agent has to read which tabs there are now. */
   isLost(tab: string | number | undefined): boolean {
-    if (tab === undefined) return !this.own.length && this.lost.size > 0;
+    if (tab === undefined)
+      return (
+        this.lost.size > 0 && (!this.own.length || [...this.lost.values()].includes(this.turn))
+      );
     return !this.known.has(Number(tab)) && this.lost.has(Number(tab));
   }
 
@@ -165,7 +170,8 @@ class SessionTabs {
   }
 
   use(tab: number, turn: number): void {
-    [this.current, this.turn] = [tab, turn];
+    // It may be known only now that it was opened, and another one later.
+    if (turn >= this.turn) [this.current, this.turn] = [tab, turn];
     this.know(tab, turn);
   }
 
@@ -187,10 +193,11 @@ class SessionTabs {
     if (this.current === tab) this.current = undefined;
   }
 
-  /** The browser said this number, and nobody can tell in which run. */
+  /** The browser said this number, and nobody can tell in which run. Meanwhile it is no other browser's either. */
   lose(tab: number, turn: number): void {
     this.forget(tab);
     this.lost.set(tab, turn);
+    this.turn = turn;
   }
 }
 
@@ -258,14 +265,15 @@ export class Router {
       return { error: `No open tab matches "${tab}". Pass its id from chrome_tabs.` };
     // A number that is in no list may be that of a tab which has only just been opened.
     const tabId = target.tabId ?? (isNumber ? Number(tab) : undefined);
-    // From now on it means this one, also if the call fails.
-    if (tabId !== undefined) its?.know(tabId, this.next());
     const connection = bridge.connection(target.deviceId);
     return {
       deviceId: target.deviceId,
       ...(tabId === undefined ? {} : { tabId }),
       connection,
       isKnown,
+      mean: () => {
+        if (tabId !== undefined) its?.know(tabId, this.next());
+      },
     };
   }
 

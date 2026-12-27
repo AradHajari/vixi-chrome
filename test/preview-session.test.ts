@@ -266,6 +266,36 @@ it("whoever comes back, or has the next card, never sees what was there before",
   expect((await settle(session.look(ask({ card: 2 })))).picture?.data).toBe("next");
 });
 
+it("shows nobody a picture from before without having looked again", async () => {
+  const { tabs, session, work } = start();
+  await work("t");
+  await settle(session.claim());
+  const small = (more: Partial<Ask> = {}) =>
+    settle(session.look(ask({ view: "t", small: true, ...more })));
+  const { seen, picture } = await small();
+  expect(picture).toEqual(jpeg("t"));
+  // It looks as before, which is known at once.
+  await pass(1000);
+  const at = Date.now();
+  expect(await small({ seen })).toMatchObject({ state: "live", seen });
+  expect(Date.now() - at).toBeLessThan(100);
+  // Something private has been opened in it since the last look.
+  await pass(1000);
+  const look = vi.spyOn(tabs, "look").mockImplementation(async () => {
+    await new Promise((r) => setTimeout(r, 200));
+    return { state: "private" };
+  });
+  for (const had of [undefined, seen]) {
+    const hidden = await small({ seen: had });
+    expect(hidden).toMatchObject({ state: "private" });
+    expect(hidden.picture).toBeUndefined();
+  }
+  look.mockRestore();
+  await pass(300);
+  await small();
+  expect((await small()).picture).toEqual(jpeg("t"));
+});
+
 it("does not ask again for a sharp picture that is too large to send", async () => {
   const { tabs, session, work } = start();
   await work("t", "1");

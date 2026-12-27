@@ -7,7 +7,7 @@ import {
   firefoxManifestPath,
   isRecord,
 } from "./bridge";
-import { BATCH_STEPS } from "../shared/batch";
+import { BATCH_STEPS, MAX_BATCH } from "../shared/batch";
 import { briefSteps } from "./steps";
 import {
   type Asked,
@@ -271,6 +271,11 @@ function visits(tool: string, p: Args, o: ToolOutcome): { worked: number[]; gone
   // Its steps may name tabs of their own, and each may fail.
   const tabs = listOf(p.steps).map(({ args }) => (isRecord(args) ? args.tab : undefined) ?? p.tab);
   const steps = listOf(r.results).map(({ ok, error }, i) => ({ tab: tabs[i], ok, error }));
+  // The snapshot is one more, in the batch's own tab.
+  if (isRecord(r.snapshot)) {
+    const { error } = r.snapshot;
+    steps.push({ tab: p.tab, ok: !error, error });
+  }
   return {
     worked: at(...steps.filter(({ ok }) => ok).map(({ tab }) => tab)),
     gone: at(
@@ -314,6 +319,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       sessionId?: string;
       /** Where it goes, if that is known already. */
       to?: Route;
+      /** Of several routes, the ones that were tried have to be told so, which only the result says. */
+      mean?: (result?: Args) => void;
     } = {},
   ): Promise<CallResult> => {
     const down = bridgeDown();
@@ -336,32 +343,33 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     const seen =
       views && sessionId && isWork ? { views, sessionId, call: views.call() } : undefined;
 
-    /** Remembers which tabs the session has now. The numbers are from the run that the browser is in. */
-    const record = (p: Args, o: ToolOutcome) => {
+    /** Remembers which tabs the session has since `turn`. The numbers are from the run that the browser is in. */
+    const record = (p: Args, o: ToolOutcome, turn: number) => {
       if (!sessionId) return;
       const its = router.tabs(sessionId, deviceId);
       const { worked, gone } = visits(tool, p, o);
-      for (const tab of gone) its.forget(tab);
       const { tabs, new_tabs, results } = isRecord(o.result) ? o.result : ({} as Args);
-      if (o.ok && tool === "browser.tabs") its.read(numbersIn(tabs), router.next());
+      if (o.ok && tool === "browser.tabs") its.read(numbersIn(tabs), turn);
       for (const opened of [
         new_tabs,
         ...listOf(results).map(({ result }) => isRecord(result) && result.new_tabs),
       ])
-        for (const tab of numbersIn(opened)) its.open(tab, router.next());
+        for (const tab of numbersIn(opened)) its.open(tab, turn);
       for (const tab of worked) {
-        if (tool === "browser.open") its.open(tab, router.next());
-        its.use(tab, router.next());
+        if (tool === "browser.open") its.open(tab, turn);
+        its.use(tab, turn);
         seen?.views.end(seen.sessionId, deviceId, tab, seen.call, true);
       }
+      // Last: a batch can have worked in a tab that is gone by its end.
+      for (const tab of gone) its.forget(tab);
     };
     /** Until the browser has said which tabs it has, nobody knows which run of it the numbers are from. */
-    const recordLater = async (p: Args, o: ToolOutcome) => {
-      const isReady = await bridge.waitForTabs(deviceId, undefined, LATE_MS);
-      if (isReady && isSameConnection()) return record(p, o);
+    const recordLater = async (p: Args, o: ToolOutcome, turn: number) => {
       if (sessionId)
         for (const tab of visits(tool, p, o).worked)
-          router.tabs(sessionId, deviceId).lose(tab, router.next());
+          router.tabs(sessionId, deviceId).lose(tab, turn);
+      const isReady = await bridge.waitForTabs(deviceId, undefined, LATE_MS);
+      if (isReady && isSameConnection()) record(p, o, turn);
     };
 
     const run = async (p: Args): Promise<ToolOutcome> => {
@@ -369,11 +377,17 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       const tab = isTabId(p.tab) ? Number(p.tab) : undefined;
       if (!isSameConnection()) throw new ToolCallError("disconnected", "The browser reconnected.");
       if (tab !== undefined) seen?.views.start(seen.sessionId, deviceId, tab, seen.call);
+      if (!opts.mean) target.mean();
       try {
         const o = await bridge.invoke(deviceId, tool, p, ms, signal);
-        if (bridge.isReady(deviceId)) record(p, o);
-        else await Promise.race([recordLater(p, o), bridge.waitForTabs(deviceId, signal)]);
+        opts.mean?.(o.ok && isRecord(o.result) ? o.result : undefined);
+        const turn = router.next();
+        if (bridge.isReady(deviceId)) record(p, o, turn);
+        else await Promise.race([recordLater(p, o, turn), bridge.waitForTabs(deviceId, signal)]);
         return o;
+      } catch (e) {
+        opts.mean?.();
+        throw e;
       } finally {
         if (tab !== undefined) seen?.views.end(seen.sessionId, deviceId, tab, seen.call, false);
       }
@@ -775,7 +789,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     {
       name: "chrome_batch",
       title: "Run several steps",
-      description: `Runs up to 50 steps in one round trip, stopping at the first failure unless continueOnError; snapshot:true returns a fresh compact snapshot at the end. Steps wait for what they need, so no waits in between. Steps: ${[...BATCH_STEPS].join(", ")} (args as in chrome_act / chrome_wait / chrome_read / chrome_screenshot).`,
+      description: `Runs up to ${MAX_BATCH} steps in one round trip, stopping at the first failure unless continueOnError; snapshot:true returns a fresh compact snapshot at the end. Steps wait for what they need, so no waits in between. Steps: ${[...BATCH_STEPS].join(", ")} (args as in chrome_act / chrome_wait / chrome_read / chrome_screenshot).`,
       inputSchema: schema(
         {
           ...withTab,
@@ -814,6 +828,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         const names = steps.map((st) => String(st?.tool ?? ""));
         const bad = names.filter((n) => !BATCH_STEPS.has(n));
         if (!steps.length) return text("steps must be a non-empty array.", true);
+        if (steps.length > MAX_BATCH) return text(`At most ${MAX_BATCH} steps per batch.`, true);
         if (bad.includes(""))
           return text(`Every step needs its tool, one of: ${[...BATCH_STEPS].join(", ")}`, true);
         if (bad.length)
@@ -849,6 +864,12 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           return text("The steps are for tabs in different browsers. Use a batch for each.", true);
         if (routes.some(({ connection }) => connection !== to.connection))
           return text(JUST_CONNECTED, true);
+        // Without a result nobody can tell which steps were tried.
+        const mean = (result?: Args) => {
+          const tried = result ? listOf(result.results).length : steps.length;
+          for (const [i, route] of routes.entries())
+            if (i < steps.length ? i < tried : !result || result.snapshot) route.mean();
+        };
         return call(
           "browser.batch",
           { ...args, tab: to.tabId },
@@ -864,7 +885,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             ...pick(args, ["continueOnError", "snapshot"]),
             ...(args.snapshot === true ? { interactiveOnly: args.interactiveOnly !== false } : {}),
           },
-          { timeoutMs: toolTimeoutMs("chrome_batch", args), sessionId, to },
+          { timeoutMs: toolTimeoutMs("chrome_batch", args), sessionId, to, mean },
         );
       },
     },
