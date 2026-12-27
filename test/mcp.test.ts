@@ -17,6 +17,10 @@ import { type Asked, resolve } from "../src/mcp/route";
 
 type Json = Record<string, any>;
 
+const modeOf = (path: string) => statSync(path).mode & 0o777;
+/** For its owner only. Windows has no such modes: there the folder of the user is what protects it. */
+const PRIVATE = process.platform === "win32" ? 0o666 : 0o600;
+
 let home: string;
 let srv: ReturnType<typeof createServer>;
 let sockets: WebSocket[] = [];
@@ -151,7 +155,7 @@ describe("vixi-chrome MCP bridge", () => {
     expect(stored.defaultDeviceId).toBe(deviceId);
     expect(stored.devices[0]!.tokenHash).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(stored)).not.toContain(token);
-    expect(statSync(join(home, "tokens.json")).mode & 0o777).toBe(0o600);
+    expect(modeOf(join(home, "tokens.json"))).toBe(PRIVATE);
 
     const ext = await connectExtension(token, (p) =>
       p.tool === "browser.snapshot"
@@ -694,7 +698,7 @@ describe("several vixi-chrome processes on one port", () => {
       expect(second.role).toBe("proxy");
       const info = JSON.parse(readFileSync(join(dir, "bridge.json"), "utf8"));
       expect(info).toMatchObject({ pid: process.pid, port });
-      expect(statSync(join(dir, "bridge.json")).mode & 0o777).toBe(0o600);
+      expect(modeOf(join(dir, "bridge.json"))).toBe(PRIVATE);
 
       const call = async (s: typeof first, name: string, args: Json = {}) =>
         (await s.handle({
