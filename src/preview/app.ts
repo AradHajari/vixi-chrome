@@ -80,7 +80,7 @@ export function createPreviewApp(o: {
     contents: [{ uri, mimeType: MIME, text, _meta: { ui: { prefersBorder: false } } }],
   });
 
-  async function answer(address: string): Promise<string> {
+  async function answer(address: string, signal?: AbortSignal): Promise<string> {
     // A card of an earlier connection, in a chat that was opened again.
     if (LOOK.exec(address)?.[1] !== id)
       return JSON.stringify({ state: "done", views: [], final: true, version: "final" });
@@ -88,21 +88,29 @@ export function createPreviewApp(o: {
     const text = (name: string) => ask.get(name)?.slice(0, 200) || undefined;
     const left = ask.get("left");
     return JSON.stringify(
-      await session.look({
-        viewer: text("viewer") ?? "",
-        card: Number(ask.get("card")),
-        view: text("view"),
-        version: text("version"),
-        seen: text("seen"),
-        small: ask.has("small"),
-        left: left === "hidden" || left === "scrolled" ? left : undefined,
-      }),
+      await session.look(
+        {
+          viewer: text("viewer") ?? "",
+          card: Number(ask.get("card")),
+          view: text("view"),
+          version: text("version"),
+          seen: text("seen"),
+          small: ask.has("small"),
+          left: left === "hidden" || left === "scrolled" ? left : undefined,
+        },
+        signal,
+      ),
     );
   }
 
   return {
     session,
     resource: { uri, name: "Vixi live preview", mimeType: MIME },
+
+    /** Whether the client can show the card. */
+    get hasCard(): boolean {
+      return !!o.perCall || hasApps;
+    },
 
     initialize(params: Json): void {
       hasApps = EXTENSION in record(record(params.capabilities).extensions);
@@ -171,7 +179,9 @@ export function createPreviewApp(o: {
       if (typeof address !== "string" || address.length > 1024 || !LOOK.test(address))
         throw Object.assign(new Error("Unknown resource"), { code: -32002 });
       return {
-        contents: [{ uri: address, mimeType: "application/json", text: await answer(address) }],
+        contents: [
+          { uri: address, mimeType: "application/json", text: await answer(address, signal) },
+        ],
       };
     },
   };

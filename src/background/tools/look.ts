@@ -72,7 +72,16 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
     const before = last.get(id);
     const since = before?.hash === hash ? before.since : Date.now();
     last.set(id, { hash, since });
-    if (hash !== seen.hash) return { hash, sharp: false, mime: "image/jpeg", data };
+    if (hash !== seen.hash) {
+      let small = data;
+      for (const quality of [70, 40])
+        if (small.length > MAX_SIZE) small = await capture(id, "jpeg", quality);
+      return {
+        hash,
+        sharp: false,
+        ...(small.length > MAX_SIZE ? {} : { mime: "image/jpeg", data: small }),
+      };
+    }
     return seen.sharp || Date.now() - since < STILL_MS ? undefined : sharpest(id, hash);
   };
 

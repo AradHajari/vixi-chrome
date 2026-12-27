@@ -195,6 +195,9 @@
         white-space: nowrap;
       }
       @media (max-width: 420px) {
+        header {
+          gap: 6px;
+        }
         #prev,
         #next {
           display: none;
@@ -249,6 +252,11 @@
         grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
         gap: 12px;
         padding: 2px 13px 13px;
+      }
+      @media (max-width: 420px) {
+        #grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
       }
       #grid button {
         display: block;
@@ -455,8 +463,9 @@
       const icon = (button, name) => button.querySelector("use").setAttribute("href", "#i-" + name);
       const label = (id, key) => ($(id).title = $(id).ariaLabel = say(key));
 
-      /** The longest a question may take: the answer comes after five seconds at the latest. */
-      const LATE_MS = 7000;
+      /** The answer comes after five seconds at the latest, and a large picture takes a while on a phone. */
+      const LATE_MS = 15_000;
+      const SLOW_MS = 8000;
       /** No answer for this long: say so. And for this long: whatever it was, it is over. */
       const LOST_MS = 3000;
       const OVER_MS = 30_000;
@@ -501,7 +510,7 @@
           root.dir = /^(ar|fa|he|ur)\b/.test(next.locale) ? "rtl" : "ltr";
         }
         const most = next.containerDimensions?.maxHeight;
-        if (most) root.style.setProperty("--most", Math.min(560, most - 75) + "px");
+        if (most) root.style.setProperty("--most", Math.max(120, Math.min(560, most - 75)) + "px");
         if (next.displayMode) isFull = next.displayMode === "fullscreen";
         if (next.availableDisplayModes) canFill = next.availableDisplayModes.includes("fullscreen");
         root.classList.toggle("full", isFull);
@@ -646,12 +655,12 @@
         if (!taken) return draw();
         const mine = ++paints;
         const image = await decode(taken).catch(() => undefined);
-        if (mine !== paints) return;
+        if (mine !== paints || isOver) return;
         if (image) {
           const ratio = image.naturalWidth / image.naturalHeight;
           picture = { view: answer.view, image };
           $("stage").style.setProperty("--ratio", ratio);
-          if (taken.width) $("stage").style.setProperty("--tall", taken.width / ratio + "px");
+          $("stage").style.setProperty("--tall", taken.width ? taken.width / ratio + "px" : "");
         } else seen = undefined;
         draw();
       }
@@ -664,6 +673,11 @@
       const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       /** The answer to this one is of no use to anybody: it ends the question before it. */
       const leave = (left) => void (card && !isOver && ask({ left }).catch(() => {}));
+
+      function lose() {
+        if (now.state === "live") now = { ...now, state: "lost", version: "" };
+        draw();
+      }
 
       /** One question at a time, for as long as somebody can see the card. */
       async function follow() {
@@ -678,6 +692,7 @@
             answeredAt = Date.now();
             continue;
           }
+          const slow = setTimeout(lose, SLOW_MS);
           try {
             let isAnswered = true;
             if (isGrid) isAnswered = await round();
@@ -691,7 +706,8 @@
               if (/held|private|done/.test(answer?.state)) clear();
               else await painting;
               // Meanwhile the card may have gone out of sight, and then it keeps nothing.
-              if (answer && about === picked && !isGrid && isSeen()) painting = take(answer);
+              if (answer && about === picked && !isGrid && !isOver && isSeen())
+                painting = take(answer);
               isAnswered = !!answer;
             }
             if (!isAnswered) continue;
@@ -714,10 +730,11 @@
                 views: now.views.length ? now.views : (boot.views ?? []),
                 version: "",
               };
-            } else if (silent > LOST_MS && now.state === "live")
-              now = { ...now, state: "lost", version: "" };
-            draw();
+              draw();
+            } else if (silent > LOST_MS) lose();
             await Promise.race([sleep(isGone ? 10_000 : 500), woken()]);
+          } finally {
+            clearTimeout(slow);
           }
         }
       }

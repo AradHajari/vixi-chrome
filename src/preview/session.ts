@@ -15,9 +15,11 @@ export interface View {
   readonly at: number;
   /** held: the user has it. private: it shows something Vixi may not read. */
   readonly state: "live" | "held" | "private";
-  /** The user has the real one before them. */
-  readonly isInFront?: boolean;
+  /** Of a tab that is the one on top in its window: where on the screen that is, as left, top, width and height. */
+  readonly bounds?: Bounds;
 }
+
+export type Bounds = readonly [number, number, number, number];
 
 export interface Picture {
   readonly mime: "image/jpeg" | "image/png";
@@ -69,6 +71,8 @@ export interface Ask {
   /** What the last answer said, and its picture: the next answer waits for something new. */
   readonly version?: string | undefined;
   readonly seen?: string | undefined;
+  /** The longest it waits for that. */
+  readonly ms?: number;
   /** One picture now and then, for a small one among others. */
   readonly small?: boolean;
   /** The card has gone out of sight: with its whole chat, or because the user has scrolled on. */
@@ -182,8 +186,11 @@ class Feed {
   private async run(): Promise<void> {
     do {
       const { signal } = this.abort;
-      const look = await this.once(signal);
+      let look = await this.once(signal);
       if (signal.aborted) continue;
+      // It has changed, and there is no picture of it that could be sent.
+      if (look.state === "live" && !look.picture && look.hash !== this.seen?.hash)
+        look = { state: "busy" };
       if (look.state !== "busy") this.answeredAt = performance.now();
       const isNew = look.state !== this.state || (look.state === "live" && !!look.picture);
       this.state = look.state;
@@ -191,7 +198,7 @@ class Feed {
         const { hash, sharp, picture } = look;
         if (picture) [this.picture, this.name] = [picture, `${hash}${sharp ? ".sharp" : ""}`];
         // Sharp without a picture: it is too large to send, and must not be asked for again.
-        this.seen = picture || hash === this.seen?.hash ? { hash, sharp } : undefined;
+        this.seen = { hash, sharp };
       } else if (look.state !== "busy") this.seen = this.picture = this.name = undefined;
       if (isNew) this.changed();
       if (look.state !== "live") await sleep(look.state === "busy" ? 100 : REFRESH_MS);
@@ -306,9 +313,11 @@ export class PreviewSession {
     }
   }
 
-  /** Waits for something the asker does not have yet. */
-  async look(ask: Ask): Promise<Answer> {
+  /** Waits for something the asker does not have yet. `signal`: the asker has gone. */
+  async look(ask: Ask, signal?: AbortSignal): Promise<Answer> {
     const start = Date.now();
+    const { ms = WAIT_MS } = ask;
+    signal?.addEventListener("abort", () => this.changed(), { once: true });
     const viewer = this.viewers.get(ask.viewer) ?? { ask, until: 0, hasMovedOn: false };
     viewer.ask = ask;
     if (ask.left !== "hidden") viewer.hasMovedOn = ask.left === "scrolled";
@@ -317,17 +326,18 @@ export class PreviewSession {
     if (this.viewers.size > VIEWERS) this.viewers.delete(this.viewers.keys().next().value!);
     this.changed();
     await this.refresh();
-    while (viewer.ask === ask && !ask.left) {
+    while (viewer.ask === ask && !ask.left && !signal?.aborted) {
       const answer = this.answer(ask);
       const waited = Date.now() - start;
       const isNew = answer.version !== ask.version || answer.picture !== undefined;
-      const isEarly = answer.state === "live" && !answer.seen && waited < FIRST_MS;
+      const isEarly = answer.state === "live" && !answer.seen && waited < Math.min(FIRST_MS, ms);
       const isCard = ask.card !== undefined && answer.state !== "done";
       viewer.until = isCard ? Date.now() + GLANCE_MS : 0;
-      if (answer.final || waited >= WAIT_MS || (isNew && !isEarly)) return answer;
+      if (answer.final || waited >= ms || (isNew && !isEarly)) return answer;
       void this.refresh();
-      await this.change(REFRESH_MS);
+      await this.change(Math.min(REFRESH_MS, ms - waited));
     }
+    if (viewer.ask === ask) viewer.until = 0;
     return NOTHING;
   }
 

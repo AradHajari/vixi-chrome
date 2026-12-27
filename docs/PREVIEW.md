@@ -2,14 +2,15 @@
 
 While an agent works in a tab or an app, the chat shows it: a card with the real picture of that tab or window, with
 Vixi's own border, cursor and bar in it. When the user sees neither the chat nor the real thing, the same picture is in a
-small [floating window](#the-floating-window) (with Vixi Computer Use installed).
+small [floating window](#the-floating-window) (on a Mac with Vixi Computer Use).
 
 ## Rules
 
 1. **Real pixels only.** A picture is what the browser or the window server drew. Nothing is painted on top of it later.
 2. **One live card per reply.** Work in a new reply gets a new card, and the earlier one folds into one line.
 3. **No card without work.** Looking up the status or the list of tabs shows nothing.
-4. **A missed picture is not the end.** The last one stays. After three seconds the card says "Reconnecting".
+4. **A missed picture is not the end.** The last one stays. After three seconds the card says "Reconnecting", or after
+   eight when it has no answer at all.
 5. **Private is private at once.** When the user takes over, during a handoff, and on pages and windows Vixi may not read,
    the next answer (well under a second later) has no picture, and the session and the card forget the ones they have. A
    picture that was being made at that moment is thrown away. A card that is scrolled out of sight keeps none, one that gets
@@ -46,7 +47,7 @@ and there is no polling interval to tune. A viewer has one question open: the ne
 
 While things move, pictures are JPEG at quality 90 and at full size. Once the view has looked the same for 0.6 seconds, it
 follows as PNG, exact to the pixel, checked against a picture before and after. A PNG over 3 MB is sent as JPEG at quality
-98 instead. Each picture says how wide the real thing is, so that a small window is not blown up to the width of the card.
+98 instead, and one that is still too large while things move at quality 70 or 40. Each picture says how wide the real thing is, so that a small window is not blown up to the width of the card.
 
 A tab that cannot be reached for a moment, because Chrome has put the extension to sleep or the network is gone, stays in
 the stack for 20 seconds. One source or browser that is slow or gone holds up no picture of another.
@@ -60,8 +61,8 @@ tab. When the browser was closed and opened again, none of its tabs belongs to a
 T3 Code and Vixi show a card for every finished call of a tool that names a `ui://` document, and read that document once
 per call. If the read answers with no document, they show a plain tool row. So every tool that works in a tab or window
 names the document, and the session hands it out once per reply (`claim`), when there is a first picture or after 1.5
-seconds without one. This is on with
-`VIXI_PREVIEW_HOST=t3`, which Vixi Computer Use's `install --write` sets.
+seconds without one. This is on with `VIXI_PREVIEW_HOST=t3`, which Vixi Computer Use's `install --write` sets, and in every
+server that T3 Code starts with its own environment (`T3CODE_THREAD_ID`).
 
 Other hosts read the document once and use it for every call. There only the tools that open something name it, the result
 says which card it is (`_meta["vixi/card"]`), and a card that is not the live one takes no space.
@@ -72,10 +73,11 @@ the user has scrolled the last card out of sight.
 
 ## The floating window
 
-It belongs to Vixi Computer Use, which is what can draw on the screen, and works for tabs as well when both run as one server
-(`--chrome`). The MCP server says four times a second what its agent is in, and sends pictures only when asked. What is on
-the screens decides whether it shows: not while the app with the chat is in front, not while the real window or tab can be
-seen, and not over a film, slides or a call.
+It belongs to Vixi Computer Use, which is what can draw on the screen, so far on a Mac, and works for tabs as well when both
+run as one server (`--chrome`). As long as there is work, the MCP server says what its agent is in, and sends pictures only
+when asked. What is on the screens decides whether it shows: not while the app with the chat is in front, not while the real
+window can be seen or the browser window with the tab on top (its `bounds`), not over a film, slides or a call, and not while
+the screen is locked, shared or recorded. In a client that can show no card, it shows in front of that too.
 
 It is one window for all chats, never takes the keyboard, and stays in the corner it was dragged to. A click on the picture
 brings the real thing forward. × hides it for the rest of the reply.

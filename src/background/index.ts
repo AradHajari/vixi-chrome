@@ -150,7 +150,12 @@ async function sendTabs(force = false): Promise<void> {
   if (!node.conn?.isOpen) return;
   const mine = await workspace.ownedIds();
   const tabs = await allKnownTabs(mine);
-  const front = await chrome.windows?.getLastFocused().catch(() => undefined);
+  const windows = (await chrome.windows?.getAll().catch(() => undefined)) ?? [];
+  /** Where on the screen a tab is that is the one on top in its window. */
+  const boundsOf = (t: chrome.tabs.Tab) => {
+    const w = t.active ? windows.find(({ id }) => id === t.windowId) : undefined;
+    return w && w.state !== "minimized" ? { bounds: [w.left, w.top, w.width, w.height] } : {};
+  };
   const params = {
     run: await browserRun,
     tabs: tabs
@@ -162,7 +167,7 @@ async function sendTabs(force = false): Promise<void> {
         active: !!t.active,
         ...(mine.has(t.id!) ? { agent: true } : {}),
         ...workOf(t),
-        ...(t.active && front?.focused && t.windowId === front.id ? { front: true } : {}),
+        ...boundsOf(t),
       })),
   };
   const json = JSON.stringify(params);
@@ -226,6 +231,7 @@ try {
 }
 (globalThis as unknown as EventTarget).addEventListener?.("online", wake);
 
+chrome.windows?.onBoundsChanged?.addListener(() => tabsChanged());
 chrome.windows?.onFocusChanged.addListener(() => {
   tabsChanged();
   wake();

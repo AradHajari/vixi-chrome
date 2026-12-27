@@ -589,7 +589,7 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
         },
       ],
       run: () => "run",
-      waitForTabs: async () => undefined,
+      waitForTabs: async () => true,
       invoke: async (_deviceId: string, tool: string, args: Record<string, unknown>) => {
         if (tool === "browser.open") {
           const next = args.url === "https://a.test" ? 101 : 102;
@@ -639,7 +639,7 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
       state: { kind: "listening", port: 19989 },
       devices: () => [device("main"), device("second")],
       run: () => "run",
-      waitForTabs: async () => undefined,
+      waitForTabs: async () => true,
       invoke: async (deviceId: string, tool: string, args: Record<string, unknown>) => {
         calls.push(`${deviceId} ${tool} ${args.tab ?? ""}`.trim());
         return { ok: true, result: tool === "browser.open" ? { tab: String(next++) } : {} };

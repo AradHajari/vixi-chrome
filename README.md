@@ -100,12 +100,11 @@ you trust all of yours.
 ## Watch it live
 
 In T3 Code and Vixi, the chat shows the tab your agent is in: the real picture, with Vixi's border, cursor and bar.
-Several tabs make a stack. Click the picture to go to the tab. Take over, or open a page Vixi may not read, and it's gone
-from the card at once.
+Several tabs make a stack. Take over, or open a page Vixi may not read, and it's gone from the card at once.
 
 Add the variable `VIXI_PREVIEW_HOST` with the value `t3` to the server in **Settings → Tools**. With
-[Vixi Computer Use](https://github.com/AradHajari/vixi-computer), windows of other apps are in the same stack, and a small
-floating window has the picture while you're elsewhere. Not in Firefox and Zen yet.
+[Vixi Computer Use](https://github.com/AradHajari/vixi-computer), windows of other apps are in the same stack, and on a Mac
+a small floating window has the picture while you're elsewhere. Not in Firefox and Zen yet.
 [How it works](docs/PREVIEW.md).
 
 ## See it work
@@ -224,7 +223,7 @@ claude mcp add vixi-chrome -- ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -i ~
 ## Development
 
 ```sh
-npm test                   # 485 unit tests
+npm test                   # 490 unit tests
 npm run test:e2e           # 49 end-to-end tests in Chromium, with the real server
 npm run bench:tasks        # the scripted benchmark
 npm run bench:agents       # the same with a real agent (needs Google's agy CLI; a fresh run costs about $7)

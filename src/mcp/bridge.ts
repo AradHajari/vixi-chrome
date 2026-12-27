@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { redactUrl } from "../shared/redact";
 import { WebSocket, WebSocketServer } from "ws";
 import { type DeviceStore, type PairingCodes, normalizeCode } from "./store";
+import type { Bounds } from "../preview/session";
 
 export const RPC_PATH = "/mcp-rpc";
 export const PAIR_PATH = "/api/browser-extension/pair";
@@ -33,8 +34,8 @@ export interface Tab {
   agent?: true;
   /** Set while Vixi is using it. held: the user has it. private: it shows what Vixi may not read. */
   work?: Work;
-  /** The user is looking at it: the one on top in the window that has the focus. */
-  front?: true;
+  /** Of the one on top in a window: where on the screen that is, as left, top, width and height. */
+  bounds?: Bounds;
 }
 
 export interface ToolOutcome {
@@ -86,6 +87,9 @@ const sameSecret = (a: string, b: string) =>
 export const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
+const isBounds = (v: unknown): v is Bounds =>
+  Array.isArray(v) && v.length === 4 && v.every((n) => Number.isFinite(n));
+
 const toTab = (v: unknown): Tab | undefined => {
   if (!isRecord(v) || typeof v.tabId !== "number") return undefined;
   return {
@@ -95,7 +99,7 @@ const toTab = (v: unknown): Tab | undefined => {
     active: v.active === true,
     ...(v.agent === true ? { agent: true as const } : {}),
     ...(WORK.includes(v.work as Work) ? { work: v.work as Work } : {}),
-    ...(v.front === true ? { front: true as const } : {}),
+    ...(isBounds(v.bounds) ? { bounds: v.bounds } : {}),
   };
 };
 
@@ -280,10 +284,10 @@ export class Bridge {
 
   /**
    * Waits for a browser that has just connected to say which tabs it has. It may have been started again since the last
-   * time, and then a number that somebody remembers is another tab's.
+   * time, and then a number that somebody remembers is another tab's. Resolves with whether it has.
    */
-  async waitForTabs(signal?: AbortSignal): Promise<void> {
-    await this.until(() => [...this.live.values()].every((l) => l.tabs), TABS_MS, signal);
+  waitForTabs(deviceId: string, signal?: AbortSignal): Promise<boolean> {
+    return this.until(() => !!this.live.get(deviceId)?.tabs, TABS_MS, signal);
   }
 
   private async until(is: () => boolean, ms: number, signal?: AbortSignal): Promise<boolean> {

@@ -108,7 +108,7 @@ export class Views {
       visit.state = tab.work === "on" ? "live" : tab.work;
       // While the user has the tab, where they go in it is theirs.
       if (tab.work === "on") visit.title = tab.title.trim().slice(0, 200) || hostOf(tab.url);
-      return [{ ...viewOf(visit), ...(tab.front ? { isInFront: true } : {}) }];
+      return [{ ...viewOf(visit), ...(tab.bounds ? { bounds: tab.bounds } : {}) }];
     });
   }
 

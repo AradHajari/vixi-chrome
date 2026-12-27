@@ -423,22 +423,28 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
   ): Promise<CallResult> => {
     const down = bridgeDown();
     if (down) return down;
-    await bridge.waitForTabs(signal);
     const tab = (args.tab === "" ? undefined : (args.tab ?? undefined)) as
       string | number | undefined;
-    const isOwn = opts.sessionId && opts.tabArg !== false && (tab === undefined || isTabId(tab));
-    const target = resolveTarget({
-      devices: bridge.devices(),
-      defaultDeviceId: store.read().defaultDeviceId,
-      deviceId:
-        typeof args.deviceId === "string" && args.deviceId
-          ? args.deviceId
-          : isOwn
-            ? homeOf(opts.sessionId!, tab)
-            : undefined,
-      tab,
-    });
+    const isTab = opts.tabArg !== false && (tab === undefined || isTabId(tab));
+    const find = () =>
+      resolveTarget({
+        devices: bridge.devices(),
+        defaultDeviceId: store.read().defaultDeviceId,
+        deviceId:
+          typeof args.deviceId === "string" && args.deviceId
+            ? args.deviceId
+            : isTab && opts.sessionId
+              ? homeOf(opts.sessionId, tab)
+              : undefined,
+        tab,
+      });
+    let target = find();
+    // Until the browser has said which tabs it has, every number that the session remembers may be another tab's.
+    const isKnown = !("error" in target) && (await bridge.waitForTabs(target.deviceId, signal));
+    if (isKnown) target = find();
     if ("error" in target) return text(target.error, true);
+    if (!isKnown && opts.tabArg !== false)
+      return text("busy: the browser has only just connected. Try again in a moment.", true);
     const payload = { ...extArgs };
     const st = opts.sessionId ? sessionState(opts.sessionId, target.deviceId) : null;
     const explicitTab = opts.tabArg !== false && tab !== undefined;
@@ -514,7 +520,12 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     };
 
     // Pass this session's current tab as an anchor so `browser.open` stays in the same window.
-    if (tool === "browser.open" && st?.current != null && payload.anchor_tab === undefined) {
+    if (
+      tool === "browser.open" &&
+      isKnown &&
+      st?.current != null &&
+      payload.anchor_tab === undefined
+    ) {
       payload.anchor_tab = st.current;
     }
 

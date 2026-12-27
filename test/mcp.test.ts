@@ -439,7 +439,8 @@ describe("vixi-chrome MCP bridge", () => {
     expect((await callTool("chrome_open", { url: "https://docs.example/" })).isError).toBeFalsy();
     expect((await callTool("chrome_snapshot")).isError).toBeFalsy();
     first.ws.close();
-    await first.closed;
+    // The server hears of it a little later than the browser.
+    while (srv.bridge.devices().some((d) => d.online)) await new Promise((r) => setTimeout(r, 5));
     let ready = () => {};
     const isReady = new Promise<void>((resolve) => (ready = resolve));
     const second = connectExtension(token, answer, port, { run: "2", isReady });
@@ -450,6 +451,19 @@ describe("vixi-chrome MCP bridge", () => {
     const { invokes } = await second;
     expect((await call).content[0]!.text).toMatch(/no open tab/);
     expect(invokes).toHaveLength(0);
+  });
+
+  it("does nothing in a tab before the browser has said which ones it has", async () => {
+    const res = await pair(await mintCode());
+    const { token } = (await res.json()) as { token: string };
+    const never = connectExtension(token, () => ({ ok: true }), srv.bridge.port, {
+      isReady: new Promise(() => undefined),
+    });
+    never.catch(() => undefined);
+    while (!srv.bridge.devices().some((d) => d.online)) await new Promise((r) => setTimeout(r, 5));
+    const r = await callTool("chrome_snapshot", { tab: 7 });
+    expect(r.isError).toBe(true);
+    expect(r.content[0]!.text).toMatch(/^busy: .*Try again/);
   });
 
   it("refuses uploads outside the allowed folders before anything is sent", async () => {

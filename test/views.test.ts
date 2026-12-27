@@ -17,7 +17,7 @@ const browser = () => {
   const bridge = {
     state: { kind: "listening" },
     run: () => state.run,
-    waitForTabs: async () => undefined,
+    waitForTabs: async () => true,
     devices: () => [{ deviceId: "d", online: !!state.run, tabs: state.run ? state.tabs : [] }],
     invoke: async (_: string, tool: string, args: object): Promise<ToolOutcome> => {
       state.asked.push([tool, args]);
@@ -57,10 +57,13 @@ it("lists the tabs a connection works in, while Vixi is using them", () => {
 
 it("says which tab the user is looking at", () => {
   const { state, tab, use, views } = browser();
-  state.tabs = [tab(1, "One", "on"), { ...tab(2, "Two", "on"), front: true }];
+  state.tabs = [
+    tab(1, "One", "on"),
+    { ...tab(2, "Two", "on"), bounds: [0, 25, 800, 600] as const },
+  ];
   use("a", 1);
   use("a", 2);
-  expect(views.list("a").map((view) => view.isInFront ?? false)).toEqual([false, true]);
+  expect(views.list("a").map((view) => view.bounds)).toEqual([undefined, [0, 25, 800, 600]]);
 });
 
 it("keeps the name a tab had before the user took it", () => {

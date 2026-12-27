@@ -249,6 +249,41 @@ it("does not ask again for a sharp picture that is too large to send", async () 
   expect(asked.filter((isSharp) => isSharp === false)).toHaveLength(1);
 });
 
+it("keeps asking when a tab has changed and there is no picture of that, and says so", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1");
+  const first = await settle(session.look(ask()));
+  const look = tabs.look.bind(tabs);
+  tabs.look = async () => ({ state: "live", hash: "too large to send", sharp: false });
+  const { version, seen } = first;
+  const later = await settle(session.look(ask({ version, seen })));
+  // The card keeps the one it has.
+  expect(later).toMatchObject({ state: "lost", seen });
+  tabs.look = look;
+  tabs.pictures.set("t", "two");
+  const next = await settle(session.look(ask({ version: later.version, seen })));
+  expect(next).toMatchObject({ state: "live", picture: { data: "two" } });
+});
+
+it("waits as long as the asker says, and not at all once that has gone", async () => {
+  const { session, work } = start();
+  await work("t", "1");
+  const { version, seen } = await settle(session.look(ask()));
+  const same = ask({ version, seen });
+  let from = Date.now();
+  await settle(session.look({ ...same, ms: 250 }));
+  expect(Date.now() - from).toBeLessThan(300);
+  expect((await session.glance()).isWatched).toBe(true);
+  const gone = new AbortController();
+  from = Date.now();
+  const waiting = session.look(same, gone.signal);
+  await pass(100);
+  gone.abort();
+  expect(await settle(waiting)).toMatchObject({ state: "done", views: [] });
+  expect(Date.now() - from).toBeLessThan(150);
+  expect((await session.glance()).isWatched).toBe(false);
+});
+
 it("shares one loop of pictures between everybody who looks", async () => {
   const { tabs, session, work } = start();
   await work("t", "1");
