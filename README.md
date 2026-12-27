@@ -104,7 +104,7 @@ Several tabs make a stack. Take over, or open a page Vixi may not read, and it's
 
 ![Claude Sonnet 5.6 orders a cake: the tab in Chrome and the same tab in the chat, side by side](docs/media/live-demo.gif)
 
-_Claude Sonnet 5.6 in T3 Code. Some scenes are at up to 1.3× speed. [Full video, and one of the setup](https://tavix.dev/chrome)._
+_Claude Sonnet 5.6 in T3 Code, some scenes at up to 1.3× speed. [Full video, and one of the setup](https://tavix.dev/chrome)._
 
 In these two apps there is nothing to set up. It works with Codex, and with Claude Code 2.1.301 or later. With
 [Vixi Computer Use](https://github.com/AradHajari/vixi-computer), windows of other apps are in the same stack, and a small
