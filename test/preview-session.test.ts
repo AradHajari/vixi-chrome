@@ -5,6 +5,7 @@ import {
   type Ask,
   type Look,
   PreviewSession,
+  type Seen,
   type Source,
   type View,
 } from "../src/preview/session";
@@ -37,14 +38,16 @@ class Tabs implements Source {
     if (this.isSilent) return new Promise<never>(() => undefined);
     return this.list;
   }
-  async look(id: string, seen: { hash: string } | undefined, ms: number): Promise<Look> {
+  async look(id: string, seen: Seen | undefined, ms: number): Promise<Look> {
     this.looks++;
     if (this.isSilent) return new Promise<never>(() => undefined);
-    const data = this.pictures.get(id)!;
+    let data = this.pictures.get(id)!;
     await this.gate;
-    for (const end = Date.now() + ms; seen?.hash === data && Date.now() < end;)
+    for (const end = Date.now() + ms; seen?.hash === data && Date.now() < end;) {
       await new Promise((r) => setTimeout(r, 40));
-    const picture = seen?.hash === data ? undefined : { mime: "image/jpeg" as const, data };
+      data = this.pictures.get(id)!;
+    }
+    const picture = seen?.hash === data ? undefined : jpeg(data);
     return { state: "live", hash: data, sharp: false, ...(picture ? { picture } : {}) };
   }
 }
@@ -54,7 +57,7 @@ const start = () => {
   const session = new PreviewSession([tabs]);
   /** One call of the agent's in the tab. */
   const work = async (id: string, turn?: string, title?: string) => {
-    const end = session.begin(turn, true);
+    const { end } = session.begin(turn, true);
     await vi.advanceTimersByTimeAsync(5);
     tabs.use(id, title);
     end();
@@ -68,13 +71,14 @@ async function settle<T>(promise: Promise<T>): Promise<T> {
   for (let i = 0; i < 1000 && !isDone; i++) await vi.advanceTimersByTimeAsync(10);
   return promise;
 }
+const jpeg = (data: string) => ({ mime: "image/jpeg" as const, data });
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const ask = (more: Partial<Ask> = {}): Ask => ({ viewer: "a", card: 1, ...more });
 
 it("hands out one card per turn, once there is something to see", async () => {
   const { tabs, session, work } = start();
   expect(await settle(session.claim())).toBeUndefined();
-  const end = session.begin("1", true);
+  const { end } = session.begin("1", true);
   expect(await settle(session.claim())).toBeUndefined();
   tabs.use("t", "Tab");
   end();
@@ -125,6 +129,8 @@ it("without turns: a new card after the work was over, or when the user has scro
   await work("t");
   expect(await settle(session.claim())).toBeUndefined();
   await settle(session.look(ask({ left: "scrolled" })));
+  // Another window in front of the chat does not bring them back to the card.
+  await settle(session.look(ask({ left: "hidden" })));
   await work("t");
   expect(await settle(session.claim())).toBeUndefined();
   await pass(10_000);
@@ -137,12 +143,12 @@ it("without turns: a new card after the work was over, or when the user has scro
 
 it("a host that shows a card only for some tools keeps the live one until the next of them", async () => {
   const { session, tabs } = start();
-  session.begin("1", true)();
+  session.begin("1", true).end();
   tabs.use("t");
-  expect((await settle(session.claim(0)))?.card).toBe(1);
-  session.begin("2", false)();
+  expect((await settle(session.claim(1, true)))?.card).toBe(1);
+  session.begin("2", false).end();
   expect((await settle(session.look(ask()))).state).toBe("live");
-  session.begin("2", true)();
+  session.begin("2", true).end();
   expect(await settle(session.look(ask()))).toMatchObject({ state: "done", final: true });
 });
 
@@ -186,14 +192,14 @@ it("forgets every picture when the user takes over, the one being taken included
   await pass(1200);
   tabs.set("t", "held");
   const held = await settle(session.look(ask()));
-  expect(held).toMatchObject({ state: "held", views: [{ id: "t", hidden: true }] });
+  expect(held).toMatchObject({ state: "held", views: [{ id: "t", hidden: "held" }] });
   expect(held.picture).toBeUndefined();
   open();
   tabs.gate = undefined;
   tabs.pictures.set("t", "after");
   await pass(50);
   tabs.set("t", "live");
-  session.begin("1", true)();
+  session.begin("1", true).end();
   expect((await settle(session.look(ask()))).picture?.data).toBe("after");
 });
 
@@ -211,6 +217,36 @@ it("does not look at a tab the user has, or when nobody asks", async () => {
   const { looks } = tabs;
   await pass(5000);
   expect(tabs.looks).toBe(looks);
+});
+
+it("whoever comes back, or has the next card, never sees what was there before", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1");
+  await settle(session.look(ask()));
+  tabs.pictures.set("t", "later");
+  const { looks } = tabs;
+  expect((await settle(session.look(ask({ left: "scrolled" })))).picture).toBeUndefined();
+  expect(tabs.looks).toBeLessThanOrEqual(looks + 1);
+  await pass(4000);
+  expect((await settle(session.look(ask()))).picture?.data).toBe("later");
+  await work("t", "2");
+  tabs.pictures.set("t", "next");
+  expect((await settle(session.look(ask({ card: 2 })))).picture?.data).toBe("next");
+});
+
+it("does not ask again for a sharp picture that is too large to send", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1");
+  const asked: unknown[] = [];
+  tabs.look = async (_id, seen, ms) => {
+    asked.push(seen?.sharp);
+    if (!seen) return { state: "live", hash: "h", sharp: false, picture: jpeg("small") };
+    if (seen.sharp) await new Promise((r) => setTimeout(r, ms));
+    return { state: "live", hash: "h", sharp: true };
+  };
+  const { version, seen } = await settle(session.look(ask()));
+  expect((await settle(session.look(ask({ version, seen })))).picture).toBeUndefined();
+  expect(asked.filter((isSharp) => isSharp === false)).toHaveLength(1);
 });
 
 it("shares one loop of pictures between everybody who looks", async () => {
@@ -248,8 +284,18 @@ it("one source that is silent does not hold up another", async () => {
   session.begin("1", true);
   good.use("t");
   const from = Date.now();
-  expect((await settle(session.look(ask()))).picture?.data).toBe("t");
+  expect((await settle(session.claim()))?.card).toBe(1);
+  let last = await settle(session.look(ask()));
+  expect(last.picture?.data).toBe("t");
   expect(Date.now() - from).toBeLessThan(1000);
+  // Not one picture is late because of it.
+  for (let i = 0; i < 40; i++) {
+    good.pictures.set("t", `picture ${i}`);
+    const at = Date.now();
+    last = await settle(session.look(ask({ version: last.version, seen: last.seen })));
+    expect(last.picture?.data).toBe(`picture ${i}`);
+    expect(Date.now() - at).toBeLessThan(100);
+  }
 });
 
 it("ends a question when the same viewer asks another", async () => {
@@ -265,24 +311,28 @@ it("ends a question when the same viewer asks another", async () => {
   expect(session.isWatched).toBe(false);
 });
 
-it("keeps the last picture of a closed tab for a moment, then the work is over", async () => {
+it("leaves the card as it is for a moment when the last tab is closed, then the work is over", async () => {
   const { tabs, session, work } = start();
   await work("t", "1", "Tab");
   await settle(session.look(ask()));
+  // However long a call goes on.
+  const { end } = session.begin("1", true);
   tabs.close("t");
   await pass(300);
   const idle = await settle(session.look(ask()));
-  expect(idle).toMatchObject({ state: "idle", view: "t", picture: { data: "t" } });
+  expect(idle).toMatchObject({ state: "idle", view: "t", views: [{ title: "Tab" }] });
+  expect(idle.picture).toBeUndefined();
   await pass(9000);
   const done = await settle(session.look(ask()));
   expect(done).toMatchObject({ state: "done", views: [{ title: "Tab" }] });
   expect(done.final).toBeUndefined();
+  end();
   // The same reply goes on.
   await work("u", "1");
   expect(await settle(session.look(ask()))).toMatchObject({ state: "live", view: "u" });
 });
 
-it("has no last picture of a tab that was closed while the user had it", async () => {
+it("keeps nothing of a tab that was closed while the user had it", async () => {
   const { tabs, session, work } = start();
   await work("t", "1");
   await settle(session.look(ask()));
@@ -291,12 +341,24 @@ it("has no last picture of a tab that was closed while the user had it", async (
   await settle(session.look(ask()));
   tabs.close("t");
   await pass(300);
-  expect((await settle(session.look(ask()))).picture).toBeUndefined();
+  expect((await settle(session.look(ask()))).state).toBe("done");
+});
+
+it("hides a tab everywhere as soon as its pictures or the list say so", async () => {
+  const { tabs, session, work } = start();
+  await work("a", "1");
+  await work("t", "1");
+  await settle(session.look(ask()));
+  tabs.look = async () => ({ state: "held" });
+  tabs.pictures.set("t", "other");
+  await pass(1200);
+  const views = [{ id: "a" }, { id: "t", hidden: "held" }];
+  expect(await settle(session.look(ask()))).toMatchObject({ state: "held", views });
 });
 
 it("a first call that takes long does not end the work", async () => {
   const { tabs, session } = start();
-  const end = session.begin("1", true);
+  const { end } = session.begin("1", true);
   void session.look(ask());
   await pass(12_000);
   end();
@@ -356,6 +418,22 @@ it("elsewhere: one document for all, and the result says which card it is", asyn
   expect(await settle(made.callTool(tool!.name, { uri: "file:///etc/passwd" }))).toMatchObject({
     isError: true,
   });
+});
+
+it("elsewhere: a call that ends late does not get the card of the next reply", async () => {
+  const { made, run } = app(false);
+  let finish = () => {};
+  const isFinished = new Promise<void>((resolve) => (finish = resolve));
+  const call = (turn_id: string, ready?: Promise<void>) =>
+    made.work("chrome_open", { "x-codex-turn-metadata": { turn_id } }, async () => {
+      await ready;
+      return run();
+    });
+  const late = call("1", isFinished);
+  await pass(50);
+  expect(await settle(call("2"))).toMatchObject({ _meta: { "vixi/card": 2 } });
+  finish();
+  expect(await settle(late)).toMatchObject({ _meta: { "vixi/card": 0 } });
 });
 
 it("a card of an earlier connection is over, and nothing else can be read", async () => {

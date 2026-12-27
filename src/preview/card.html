@@ -6,7 +6,7 @@
     <title>Vixi live preview</title>
     <!--
   The card in the chat. It draws the last answer of session.ts and decides nothing itself, except which view the user picked.
-  Every copy of a picture is gone as soon as an answer says it is private, and when nobody can see the card.
+  Every copy of a picture is gone as soon as an answer says it is private, and when the card is scrolled out of sight.
   Text from pages and windows is only ever set as textContent.
 -->
     <style>
@@ -14,7 +14,11 @@
         color-scheme: light dark;
         --fg: var(--color-text-primary, light-dark(#1d1d1f, #f2f2f3));
         --dim: var(--color-text-secondary, light-dark(#6b6b70, #a1a1a8));
-        --bg: var(--color-background-primary, light-dark(#fff, #1c1c1e));
+        --bg: var(
+          --color-background-secondary,
+          var(--color-background-primary, light-dark(#fff, #1c1c1e))
+        );
+        --mark: var(--color-ring-primary, #6b8afd);
         --line: color-mix(in srgb, var(--fg) 14%, var(--bg));
         --well: color-mix(in srgb, var(--fg) 5%, var(--bg));
       }
@@ -64,7 +68,7 @@
         color: var(--fg);
       }
       button:focus-visible {
-        outline: 2px solid var(--color-ring-primary, #6b8afd);
+        outline: 2px solid var(--mark);
         outline-offset: -1px;
       }
 
@@ -177,36 +181,50 @@
         align-items: center;
       }
       #count {
+        direction: ltr;
         padding: 0 6px;
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
       }
       #follow {
+        flex: none;
+        height: 24px;
         padding: 0 9px;
+        border: 1px solid var(--line);
         color: var(--fg);
+        white-space: nowrap;
+      }
+      @media (max-width: 420px) {
+        #prev,
+        #next {
+          display: none;
+        }
       }
 
+      /* As high as the picture, and never higher than what it shows is on its own screen. */
       #stage {
-        position: relative;
+        container-type: size;
         display: grid;
         place-items: center;
         overflow: hidden;
         width: 100%;
         aspect-ratio: var(--ratio, 1.6);
-        max-height: var(--most, 560px);
+        max-height: min(var(--most, 560px), var(--tall, 560px));
         background: var(--well);
       }
-      /* Never larger than it is: a small window stays small. */
       #stage img {
         grid-area: 1 / 1;
         display: block;
-        width: 100%;
-        height: 100%;
-        object-fit: scale-down;
+        width: min(100cqw, 100cqh * var(--ratio), var(--wide));
         transition: opacity 0.2s 0.15s;
       }
       #stage img.old {
         opacity: 0.35;
+      }
+      [data-state="held"] #stage,
+      [data-state="private"] #stage {
+        height: 176px;
+        aspect-ratio: auto;
       }
       #held {
         display: grid;
@@ -244,14 +262,17 @@
         display: grid;
         place-items: center;
         overflow: hidden;
-        aspect-ratio: var(--ratio, 1.6);
+        aspect-ratio: 1.67;
+        font-style: normal;
         border: 1px solid var(--line);
         border-radius: 8px;
         background: var(--well);
       }
       #grid img {
-        display: block;
         width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: top;
       }
       #grid [data-now] span::before {
         content: "";
@@ -274,7 +295,7 @@
         color: var(--fg);
       }
       #grid [aria-pressed="true"] i {
-        outline: 2px solid var(--fg);
+        outline: 2px solid var(--mark);
         outline-offset: 1px;
       }
 
@@ -330,10 +351,6 @@
         height: auto;
         max-height: none;
         aspect-ratio: auto;
-      }
-      .full #stage img {
-        position: absolute;
-        inset: 0;
       }
       .full #grid {
         align-content: start;
@@ -419,7 +436,8 @@
         heldMore: "The preview returns when you hand back",
         private: "Private",
         privateMore: "The preview returns when the agent moves on",
-        follow: "Follow the agent",
+        follow: "Follow",
+        followMore: "Go on with what the agent is doing",
         prev: "Previous",
         next: "Next",
         full: "Full screen",
@@ -482,17 +500,17 @@
         if (next.displayMode) isFull = next.displayMode === "fullscreen";
         if (next.availableDisplayModes) canFill = next.availableDisplayModes.includes("fullscreen");
         root.classList.toggle("full", isFull);
-        $("full").hidden = !canFill || (isFull && hasOwnExit);
         icon($("full"), isFull ? "small" : "full");
         label("full", isFull ? "small" : "full");
-        size();
+        draw();
       }
       let canFill = false;
 
       let toldSize;
       function size() {
         const height = Math.ceil($("card").getBoundingClientRect().height);
-        if (isFull || height === toldSize) return;
+        const isEmpty = $("deck").hidden && $("line").hidden;
+        if (isFull || isEmpty || height === toldSize) return;
         toldSize = height;
         send({ method: "ui/notifications/size-changed", params: { height } });
       }
@@ -507,6 +525,7 @@
           toldCard();
         } else if (method === "ui/resource-teardown") {
           leave("hidden");
+          clear();
           isOver = true;
           wake();
           send({ id, result: {} });
@@ -525,7 +544,7 @@
       }
 
       // ---------------------------------------------------------------------------------------------- drawing
-      /** The last answer. */
+      /** The last answer, without its picture. */
       let now = { state: "", views: [], version: "" };
       /** The view the user picked, if any. */
       let picked = "";
@@ -538,9 +557,12 @@
       let isGrid = false;
 
       const isHidden = (id) => now.views.find((v) => v.id === id)?.hidden;
-      function drop() {
+      /** Leaves nothing of any picture in this document: drawn, being decoded, or named. */
+      function clear() {
         paints++;
         picture = seen = undefined;
+        for (const image of document.querySelectorAll("img")) image.remove();
+        for (const tile of $("grid").children) delete tile.dataset.seen;
       }
 
       function draw() {
@@ -550,17 +572,17 @@
         $("deck").hidden = isDone || !view;
         $("line").hidden = !isDone || views.length === 0;
         if (isDone) {
-          drop();
+          clear();
           isGrid = false;
           const [name, rest] = $("line").lastElementChild.children;
           name.textContent = views.at(-1)?.title;
           rest.textContent = views.length > 1 ? say("more", { n: views.length - 1 }) : "";
           if (isFull) void setFull(false);
         }
-        if (isHidden(picture?.view)) drop();
+        if (isHidden(picture?.view)) clear();
         const isAway = state === "held" || state === "private";
         $("deck").dataset.state = state;
-        $("deck").dataset.more = Math.min(2, views.length - 1);
+        $("deck").dataset.more = isGrid ? 0 : Math.min(2, views.length - 1);
         if (view) {
           $("title").textContent = $("title").title = isGrid
             ? say("all", { m: views.length })
@@ -574,6 +596,7 @@
         $("prev").hidden = $("next").hidden = $("count").hidden = isGrid;
         $("count").textContent = say("count", { n: views.indexOf(view) + 1, m: views.length });
         $("close").hidden = !isGrid;
+        $("full").hidden = !canFill || (isFull ? hasOwnExit : isGrid || isAway);
         $("follow").hidden = isGrid || !picked || picked === now.current;
         $("held").hidden = !isAway;
         if (isAway) {
@@ -600,33 +623,36 @@
         image.draggable = false;
         image.src = `data:${mime};base64,${data}`;
         await image.decode();
-        if (corner) {
-          const across = corner * 100;
-          image.style.borderRadius = `${across}% / ${(across * image.naturalWidth) / image.naturalHeight}%`;
-        }
+        const ratio = image.naturalWidth / image.naturalHeight;
+        image.style.setProperty("--ratio", ratio);
+        image.style.setProperty("--wide", image.naturalWidth / devicePixelRatio + "px");
+        const across = (corner ?? 0) * 100;
+        image.style.borderRadius = `${across}% / ${across * ratio}%`;
         return image;
       }
 
       /** What is drawn is what the last answer says: `now` is set at once, and the picture follows when it is decoded. */
-      async function take(answer) {
-        now =
-          answer.final && !answer.views.length ? { ...answer, views: boot.views ?? [] } : answer;
+      async function take({ picture: taken, ...answer }) {
+        now = answer;
+        if (now.final && !now.views.length) now.views = boot.views ?? [];
         if (picked && !now.views.some((v) => v.id === picked)) picked = "";
         isOver ||= answer.final === true;
         seen = answer.seen;
-        if (!answer.picture) return draw();
+        if (!taken) return draw();
         const mine = ++paints;
-        const image = await decode(answer.picture).catch(() => undefined);
+        const image = await decode(taken).catch(() => undefined);
         if (mine !== paints) return;
         if (image) {
           picture = { view: answer.view, image };
-          $("stage").style.setProperty("--ratio", image.naturalWidth / image.naturalHeight);
+          $("stage").style.setProperty("--ratio", image.style.getPropertyValue("--ratio"));
+          $("stage").style.setProperty("--tall", image.naturalHeight / devicePixelRatio + "px");
         } else seen = undefined;
         draw();
       }
 
       // ---------------------------------------------------------------------------------------------- the loop
       let isInView = true;
+      const isSeen = () => isInView && !document.hidden;
       let wake = () => {};
       const woken = () => new Promise((resolve) => (wake = resolve));
       const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -640,10 +666,8 @@
         let isKnown = false;
         let painting;
         while (!isOver) {
-          if (document.hidden || !isInView) {
+          if (!isSeen()) {
             leave(document.hidden ? "hidden" : "scrolled");
-            drop();
-            draw();
             await woken();
             answeredAt = Date.now();
             continue;
@@ -657,7 +681,8 @@
                 woken(),
               ]);
               // The next question is on its way while this picture is decoded, but never two pictures ahead.
-              await painting;
+              if (/held|private|done/.test(answer?.state)) clear();
+              else await painting;
               if (answer && about === picked && !isGrid) painting = take(answer);
             }
             answeredAt = Date.now();
@@ -669,7 +694,9 @@
             isFailing = true;
             const silent = Date.now() - answeredAt;
             const isStopped = /not running|unknown resource/i.test(message);
-            if (!isKnown || silent > (isStopped ? LOST_MS : OVER_MS)) {
+            const isGone = silent > (isStopped ? LOST_MS : OVER_MS);
+            // A card that has never had an answer is a line until it has one.
+            if (!isKnown || isGone) {
               isOver = isStopped;
               now = {
                 ...now,
@@ -680,7 +707,7 @@
             } else if (silent > LOST_MS && now.state === "live")
               now = { ...now, state: "lost", version: "" };
             draw();
-            await Promise.race([sleep(now.state === "done" ? 10_000 : 500), woken()]);
+            await Promise.race([sleep(isGone ? 10_000 : 500), woken()]);
           }
         }
       }
@@ -704,7 +731,7 @@
       // ---------------------------------------------------------------------------------------------- the grid
       function setGrid(on) {
         isGrid = on;
-        drop();
+        clear();
         now = { ...now, version: "" };
         draw();
         wake();
@@ -712,23 +739,20 @@
       /** Every view once, one after the other. */
       async function round() {
         for (const { id } of now.views) {
-          const tile = $("tile-" + id);
-          const answer = await ask({ view: id, seen: tile?.dataset.seen, small: 1 });
-          if (!isGrid) return;
-          now = {
-            ...answer,
-            view: answer.views.some((v) => v.id === now.view) ? now.view : answer.current,
-            version: "-",
-          };
-          if (answer.views.length < 2) isGrid = false;
-          const image = answer.picture && (await decode(answer.picture));
+          const seen = $("tile-" + id)?.dataset.seen;
+          const answer = await Promise.race([ask({ view: id, seen, small: 1 }), woken()]);
+          if (!answer || !isGrid || !isSeen()) return;
+          const { state, views, current, picture: taken } = answer;
+          // Its state is that of one tile.
+          const view = views.some((v) => v.id === now.view) ? now.view : current;
+          now = { state: state === "done" ? state : "live", views, current, view, version: "" };
+          if (views.length < 2) isGrid = false;
           draw();
-          if (!image || !isGrid || !tile || answer.view !== id || isHidden(id)) continue;
+          const mine = paints;
+          const image = taken && (await decode(taken).catch(() => undefined));
+          if (!image || !isGrid || mine !== paints || answer.view !== id || isHidden(id)) continue;
+          const tile = $("tile-" + id);
           tile.dataset.seen = answer.seen;
-          tile.firstElementChild.style.setProperty(
-            "--ratio",
-            image.naturalWidth / image.naturalHeight,
-          );
           tile.firstElementChild.replaceChildren(image);
         }
         await Promise.race([sleep(1000), woken()]);
@@ -750,7 +774,7 @@
           const [well, name] = tile.children;
           if (hidden) {
             delete tile.dataset.seen;
-            well.textContent = say("private");
+            well.textContent = say(hidden);
           } else if (well.textContent) well.textContent = "";
           name.textContent = tile.title = title;
           tile.ariaPressed = id === now.view;
@@ -768,6 +792,7 @@
       }
       for (const id of ["prev", "next", "close"]) label(id, id);
       $("follow").textContent = say("follow");
+      $("follow").title = say("followMore");
       $("prev").onclick = () => turn(-1);
       $("next").onclick = () => turn(1);
       $("count").onclick = () => setGrid(true);
@@ -779,10 +804,15 @@
         else if (now.views.length > 1 && /^Arrow(Left|Right)$/.test(key))
           turn((key === "ArrowRight") === (document.documentElement.dir !== "rtl") ? 1 : -1);
       });
+      // A window that is hidden keeps its picture, or it would blink whenever the user comes back to it.
       document.addEventListener("visibilitychange", () => wake());
       addEventListener("online", () => wake());
       new IntersectionObserver((entries) => {
         isInView = entries.at(-1).isIntersecting;
+        if (!isInView) {
+          clear();
+          draw();
+        }
         wake();
       }).observe($("card"));
       new ResizeObserver(size).observe($("card"));

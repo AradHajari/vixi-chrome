@@ -86,6 +86,25 @@ it("has no picture of a tab the user has taken, wherever there was one", async (
   await until(async () => (await pictures(card)) === 1);
 });
 
+it("keeps no picture while it is out of sight", async () => {
+  const card = chat.card(0);
+  const scroll = (y: number) =>
+    chat.page.evaluate((top) => {
+      document.body.style.paddingBottom = "3000px";
+      scrollTo(0, top);
+    }, y);
+  for (const isGrid of [false, true]) {
+    if (isGrid) await card.locator("#count").click();
+    await until(async () => (await pictures(card)) === (isGrid ? 3 : 1));
+    await scroll(2500);
+    await until(async () => (await pictures(card)) === 0);
+    await scroll(0);
+  }
+  await until(async () => (await pictures(card)) === 3);
+  await card.locator("#close").click();
+  await until(async () => (await pictures(card)) === 1);
+});
+
 it("a new reply has a new card, and one line is left of the last", async () => {
   await chat.call("chrome_snapshot", {}, "b");
   expect(await chat.count()).toBe(2);

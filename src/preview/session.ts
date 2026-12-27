@@ -39,7 +39,7 @@ export type Look =
   | { readonly state: "held" | "private" | "gone" | "busy" };
 
 export interface Source {
-  /** Fails while it cannot tell: then what it said last stands. */
+  /** When it fails or takes too long, what it said last stands. */
   views(): Promise<View[]>;
   /** Answers when the view no longer looks like `seen`, at the latest after `ms`. */
   look(id: string, seen: Seen | undefined, ms: number, signal: AbortSignal): Promise<Look>;
@@ -51,8 +51,8 @@ export interface Shown {
   readonly id: string;
   readonly kind: View["kind"];
   readonly title: string;
-  /** No picture of it may be on any screen now. */
-  readonly hidden?: true;
+  /** No picture of it may be on any screen now: the user has it, or it shows something private. */
+  readonly hidden?: "held" | "private";
 }
 
 export interface Ask {
@@ -72,7 +72,7 @@ export interface Ask {
 }
 
 export interface Answer {
-  /** idle: the last picture of what was closed. lost: no picture for a while. done: the work is over. */
+  /** idle: the agent has closed everything, just now. lost: no picture for a while. done: the work is over. */
   readonly state: "live" | "held" | "private" | "idle" | "lost" | "done";
   readonly views: readonly Shown[];
   /** The view shown, and the one the agent is in. */
@@ -93,14 +93,17 @@ const REFRESH_MS = 250;
 /** The longest one look waits for something new, and the longest it may take. */
 const LOOK_MS = 1000;
 const SOURCE_MS = 2500;
-/** Pictures go on being taken this long after the last question, so the next one is there when it is asked for. */
+/**
+ * Pictures go on being taken this long after the last question, so the next one is there when it is asked for. The last
+ * one is kept as long again, and then forgotten: who comes back later must not see what was there before.
+ */
 const LINGER_MS = 1500;
 const LOST_MS = 3000;
 /** Vixi lets go of a tab or a window after this long: then the work is over. */
 export const QUIET_MS = 90_000;
 /** Work that goes on after this long gets a new card if the user has moved on from the last one. */
 const PAUSE_MS = 8000;
-/** The agent closed the last of its tabs. It may be about to open another. */
+/** The agent closed the last of its tabs. It may be about to open another: the card stays as it is. */
 const CLOSED_MS = 8000;
 /** Somebody who has just had an answer is still looking. */
 const GLANCE_MS = 1000;
@@ -109,23 +112,22 @@ const PAST = 100;
 /** Screens a card is remembered to have been on. */
 const VIEWERS = 32;
 
-const sleep = (ms: number) => new Promise<void>((resolve) => void setTimeout(resolve, ms));
+/** What nobody reads: the viewer has gone, or asked something else. */
+const NOTHING: Answer = { state: "done", views: [], version: "" };
 
-const shown = ({ id, kind, title, state }: View): Shown => ({
-  id,
-  kind,
-  title,
-  ...(state === "live" ? {} : { hidden: true as const }),
-});
+const sleep = (ms: number) => new Promise<void>((resolve) => void setTimeout(resolve, ms));
 
 /** The pictures of one view: one loop for everybody who looks at it, and none when nobody does. */
 class Feed {
-  seen: Seen | undefined;
   picture: Picture | undefined;
+  /** What it is a picture of, as `Seen`. */
+  name: string | undefined;
   state: Look["state"] = "busy";
+  private seen: Seen | undefined;
   private until = 0;
   private isRunning = false;
   private answeredAt = 0;
+  private forget: ReturnType<typeof setTimeout> | undefined;
   private abort = new AbortController();
   private readonly take: (seen: Seen | undefined, signal: AbortSignal) => Promise<Look>;
   private readonly changed: () => void;
@@ -146,7 +148,7 @@ class Feed {
   drop(): void {
     this.abort.abort();
     this.abort = new AbortController();
-    this.seen = this.picture = undefined;
+    this.seen = this.picture = this.name = undefined;
     this.state = "busy";
     this.until = 0;
   }
@@ -157,7 +159,11 @@ class Feed {
     if (this.isRunning) return;
     this.isRunning = true;
     this.answeredAt = performance.now();
-    void this.run().finally(() => (this.isRunning = false));
+    clearTimeout(this.forget);
+    void this.run().finally(() => {
+      this.isRunning = false;
+      this.forget = setTimeout(() => this.drop(), LINGER_MS);
+    });
   }
 
   private async run(): Promise<void> {
@@ -168,12 +174,12 @@ class Feed {
       if (look.state !== "busy") this.answeredAt = performance.now();
       const isNew = look.state !== this.state || (look.state === "live" && !!look.picture);
       this.state = look.state;
-      if (look.state !== "live") {
-        if (look.state !== "busy") this.seen = this.picture = undefined;
-      } else if (look.picture) {
-        this.seen = { hash: look.hash, sharp: look.sharp };
-        this.picture = look.picture;
-      }
+      if (look.state === "live") {
+        const { hash, sharp, picture } = look;
+        if (picture) [this.picture, this.name] = [picture, `${hash}${sharp ? ".sharp" : ""}`];
+        // Sharp without a picture: it is too large to send, and must not be asked for again.
+        this.seen = picture || hash === this.seen?.hash ? { hash, sharp } : undefined;
+      } else if (look.state !== "busy") this.seen = this.picture = this.name = undefined;
       if (isNew) this.changed();
       if (look.state !== "live") await sleep(look.state === "busy" ? 100 : REFRESH_MS);
     } while (Date.now() < this.until);
@@ -211,8 +217,8 @@ export class PreviewSession {
   private running = 0;
   private lastEnd = 0;
   private stack: View[] = [];
-  /** The last view of a stack that has become empty, with its last picture. */
-  private last: { view: Shown; seen: Seen; picture: Picture } | undefined;
+  /** The last view of a stack that has become empty. */
+  private last: Shown | undefined;
   private emptySince = 0;
   /** Everything the card has had in its stack, for the line that is left of it. */
   private readonly names = new Map<string, Shown>();
@@ -231,11 +237,11 @@ export class PreviewSession {
   }
 
   /**
-   * A call that works in a tab or a window starts; the function returned ends it. If its tool can bring a card, a new `turn`
-   * gets a new one. Not every client says which turn a call belongs to: then there is a new card after the last one's work
-   * was over, or when the user has scrolled on from it.
+   * A call that works in a tab or a window starts, for `card`, until `end`. If its tool can bring a card, a new `turn` gets
+   * a new one. Not every client says which turn a call belongs to: then there is a new card after the last one's work was
+   * over, or when the user has scrolled on from it.
    */
-  begin(turn: string | undefined, brings: boolean): () => void {
+  begin(turn: string | undefined, brings: boolean): { card: number; end: () => void } {
     const rest = this.running ? 0 : Date.now() - this.lastEnd;
     const isNext =
       turn === undefined || this.turn === undefined
@@ -246,60 +252,65 @@ export class PreviewSession {
     this.running++;
     this.changed(true);
     let isOver = false;
-    return () => {
+    const end = () => {
       if (isOver) return;
       isOver = true;
       this.running--;
       this.lastEnd = Date.now();
       this.changed(true);
     };
+    return { card: this.card, end };
   }
 
   /**
-   * The card to put in the chat now: once for every card, and not before there is something to see in it. `ms`: how long to
-   * wait for its first picture. 0 does not wait for one.
+   * The card to put in the chat now: once for every card, and not before there is something in it. `isBlank`: its first
+   * picture may come later.
    */
-  async claim(ms = FIRST_MS): Promise<{ card: number; views: Shown[] } | undefined> {
-    const { card } = this;
-    const until = Date.now() + ms;
+  async claim(
+    card = this.card,
+    isBlank = false,
+  ): Promise<{ card: number; views: Shown[] } | undefined> {
+    const until = Date.now() + FIRST_MS;
     this.changed(true);
-    for (;;) {
-      await this.refresh();
-      if (!this.due || card !== this.card) return undefined;
+    while (this.due && card === this.card) {
       const view = this.current;
       const feed = view?.state === "live" ? this.feed(view) : undefined;
-      if (view && (!feed || feed.picture || ms === 0)) {
+      const isLate = Date.now() >= until;
+      // A page may take long to draw itself: rather a card without a picture than none for the whole reply.
+      if (view && (isBlank || feed?.picture || (feed && isLate))) {
         this.due = false;
         return { card, views: [...this.names.values()] };
       }
+      if (isLate) return undefined;
       feed?.want(LINGER_MS);
-      if (Date.now() >= until) return undefined;
+      void this.refresh();
       await this.change(REFRESH_MS);
     }
+    return undefined;
   }
 
   /** Waits for something the asker does not have yet. */
   async look(ask: Ask): Promise<Answer> {
     const start = Date.now();
     const viewer = this.viewers.get(ask.viewer) ?? { ask, until: 0, hasMovedOn: false };
-    const isCard = ask.card !== undefined && ask.card === this.card;
     viewer.ask = ask;
-    viewer.hasMovedOn = ask.left === "scrolled";
-    if (isCard) this.viewers.set(ask.viewer, viewer);
+    if (ask.left !== "hidden") viewer.hasMovedOn = ask.left === "scrolled";
+    if (ask.left) viewer.until = 0;
+    if (ask.card !== undefined && ask.card === this.card) this.viewers.set(ask.viewer, viewer);
     if (this.viewers.size > VIEWERS) this.viewers.delete(this.viewers.keys().next().value!);
     this.changed();
-    for (;;) {
-      await Promise.race([this.refresh(), sleep(REFRESH_MS)]);
+    await this.refresh();
+    while (viewer.ask === ask && !ask.left) {
       const answer = this.answer(ask);
       const waited = Date.now() - start;
       const isNew = answer.version !== ask.version || answer.picture !== undefined;
       const isEarly = answer.state === "live" && !answer.seen && waited < FIRST_MS;
-      const isEnd = answer.final || ask.left || viewer.ask !== ask || waited >= WAIT_MS;
-      if (viewer.ask === ask)
-        viewer.until = ask.left || answer.state === "done" ? 0 : Date.now() + GLANCE_MS;
-      if (isEnd || (isNew && !isEarly)) return answer;
+      viewer.until = answer.state === "done" ? 0 : Date.now() + GLANCE_MS;
+      if (answer.final || waited >= WAIT_MS || (isNew && !isEarly)) return answer;
+      void this.refresh();
       await this.change(REFRESH_MS);
     }
+    return NOTHING;
   }
 
   /** Whether somebody has the live card before them. The floating window is for when nobody does. */
@@ -331,6 +342,8 @@ export class PreviewSession {
     this.last = undefined;
     this.names.clear();
     this.viewers.clear();
+    for (const feed of this.feeds.values()) feed.drop();
+    this.feeds.clear();
   }
 
   private get current(): View | undefined {
@@ -340,31 +353,40 @@ export class PreviewSession {
   private answer(ask: Ask): Answer {
     if (ask.card !== undefined && ask.card !== this.card)
       return { state: "done", views: this.past.get(ask.card) ?? [], final: true, version: "final" };
+    const { current } = this;
+    const last = Date.now() - this.emptySince < CLOSED_MS ? this.last : undefined;
     const rest = this.running ? 0 : Date.now() - this.lastEnd;
-    const isClosed = !this.stack.length && (!this.last || Date.now() - this.emptySince > CLOSED_MS);
-    if (this.card === 0 || rest > QUIET_MS || (this.running === 0 && isClosed))
+    if (rest > QUIET_MS || !(current ?? last))
       return versioned({ state: "done", views: [...this.names.values()] });
-    const { current, last } = this;
-    if (!current) {
-      if (!last) return versioned({ state: "idle", views: [] });
-      const { view, seen, picture } = last;
-      const about = { state: "idle", views: [view], view: view.id, current: view.id } as const;
-      return withPicture(about, view.id, seen, picture, ask);
-    }
+    // Whoever has its last picture may keep it.
+    if (!current)
+      return versioned({ state: "idle", views: [last!], view: last!.id, current: last!.id });
     const view = this.stack.find((v) => v.id === ask.view) ?? current;
-    const about = { views: this.stack.map(shown), view: view.id, current: current.id };
-    if (view.state !== "live") return versioned({ state: view.state, ...about });
-    const feed = this.feed(view);
-    feed.want(ask.small ? 0 : LINGER_MS);
-    if (feed.state === "held" || feed.state === "private")
-      return versioned({ state: feed.state, ...about });
-    return withPicture(
-      { state: feed.isLost ? "lost" : "live", ...about },
-      view.id,
-      feed.seen,
-      feed.picture,
-      ask,
-    );
+    const feed = view.state === "live" ? this.feed(view) : undefined;
+    feed?.want(ask.small ? 0 : LINGER_MS);
+    const about = {
+      views: this.stack.map((v) => this.shown(v)),
+      view: view.id,
+      current: current.id,
+    };
+    const state = this.stateOf(view);
+    if (!feed || state !== "live") return versioned({ state, ...about });
+    // Two views may look the same.
+    const seen = feed.name && `${view.id}.${feed.name}`;
+    const answer = versioned({ state: feed.isLost ? "lost" : "live", ...about });
+    return { ...answer, seen, ...(seen === ask.seen ? {} : { picture: feed.picture }) };
+  }
+
+  private shown(view: View): Shown {
+    const { id, kind, title } = view;
+    const state = this.stateOf(view);
+    return { id, kind, title, ...(state === "live" ? {} : { hidden: state }) };
+  }
+
+  /** Its pictures may know sooner than the list. */
+  private stateOf({ id, state }: View): View["state"] {
+    const seen = this.feeds.get(id)?.state;
+    return seen === "held" || seen === "private" ? seen : state;
   }
 
   private feed({ id }: View): Feed {
@@ -398,14 +420,17 @@ export class PreviewSession {
     });
   }
 
+  /** Asks the sources what there is, unless they were asked just now. Resolves with the first new answer. */
   private async refresh(): Promise<void> {
+    const before = [...this.reading];
     if (Date.now() - this.refreshedAt >= REFRESH_MS) {
       this.refreshedAt = Date.now();
-      // Each for itself: one that is slow does not hold up the others.
       for (const i of this.sources.keys())
         this.reading[i] ??= this.read(i).finally(() => (this.reading[i] = undefined));
     }
-    await Promise.all(this.reading);
+    // One that is slow holds nobody up who has something to see.
+    const asked = this.reading.filter((r, i) => r && (r !== before[i] || !this.stack.length));
+    if (asked.length) await Promise.race([...asked, sleep(REFRESH_MS)]);
   }
 
   private async read(i: number): Promise<void> {
@@ -417,7 +442,7 @@ export class PreviewSession {
   }
 
   private arrange(): void {
-    const before = this.current;
+    const before = this.current && this.shown(this.current);
     const used = new Map(
       this.known
         .flat()
@@ -431,16 +456,12 @@ export class PreviewSession {
     this.stack = [...kept, ...added];
     if (this.stack.length) this.last = undefined;
     else if (before) {
-      const { seen, picture } = this.feeds.get(before.id) ?? {};
       this.emptySince = Date.now();
-      this.last =
-        before.state === "live" && seen && picture
-          ? { view: shown(before), seen, picture }
-          : undefined;
+      this.last = before.hidden ? undefined : before;
     }
     for (const view of this.stack) {
-      this.names.set(view.id, shown(view));
       if (view.state !== "live") this.feeds.get(view.id)?.drop();
+      this.names.set(view.id, this.shown(view));
     }
     for (const [id, feed] of this.feeds) if (!used.has(id)) (feed.drop(), this.feeds.delete(id));
     this.changed();
@@ -453,16 +474,4 @@ function versioned(answer: Omit<Answer, "version">): Answer {
     .digest("base64url")
     .slice(0, 10);
   return { ...answer, version };
-}
-
-/** The picture goes along if the asker does not have it. Two views may look the same, so its name has the view in it. */
-function withPicture(
-  about: Omit<Answer, "version">,
-  id: string,
-  seen: Seen | undefined,
-  picture: Picture | undefined,
-  ask: Ask,
-): Answer {
-  const name = seen && `${id}.${seen.hash}${seen.sharp ? ".sharp" : ""}`;
-  return { ...versioned(about), seen: name, ...(name === ask.seen ? {} : { picture }) };
 }

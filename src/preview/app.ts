@@ -138,7 +138,7 @@ export function createPreviewApp(o: {
     /** Runs a tool of the agent's. */
     async work<T extends object>(name: string, meta: unknown, run: () => Promise<T>): Promise<T> {
       if (NO_CARD.has(name)) return run();
-      const end = session.begin(turnOf(meta), brings(name));
+      const { card, end } = session.begin(turnOf(meta), brings(name));
       let result: T;
       try {
         result = await run();
@@ -146,8 +146,11 @@ export function createPreviewApp(o: {
         end();
       }
       if (o.perCall || !OPENS.has(name)) return result;
-      const card = (await session.claim(0))?.card ?? 0;
-      return { ...result, _meta: { ...record((result as Json)._meta), [CARD]: card } };
+      const claimed = await session.claim(card, true);
+      return {
+        ...result,
+        _meta: { ...record((result as Json)._meta), [CARD]: claimed?.card ?? 0 },
+      };
     },
 
     async read(address: unknown): Promise<Json> {

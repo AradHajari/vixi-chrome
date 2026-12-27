@@ -12,8 +12,9 @@ Vixi's own border, cursor and bar in it. When the chat is not on the screen, the
 4. **A missed picture is not the end.** The last one stays. After three seconds the card says "Reconnecting".
 5. **Private is private at once.** When the user takes over, during a handoff, and on pages and windows Vixi may not read,
    the next answer (well under a second later) has no picture, and the session and the card forget the ones they have. A
-   picture that was being made at that moment is thrown away. A card that nobody can see keeps none, and one that gets no
-   answers drops its last after 30 seconds.
+   picture that was being made at that moment is thrown away. A card that is scrolled out of sight keeps none, one that gets
+   no answers drops its last after 30 seconds, and the session forgets a picture three seconds after the last question. So
+   who comes back, or has the next card, starts with a new one.
 6. **Looking does not change the work.** Looking at a tab never attaches the debugger, never keeps a tab in use, and is not
    in the activity log. The cursor glides to its next target as it does in a tab the user has in front.
 
@@ -47,14 +48,18 @@ While things move, pictures are JPEG at quality 90 and at full size. Once the vi
 follows as PNG, exact to the pixel, checked against a picture before and after. A PNG over 3 MB is sent as JPEG at quality
 98 instead.
 
-A tab that looks away for a moment, because Chrome has put the extension to sleep or the network is gone, stays in the
-stack for 20 seconds.
+A tab that cannot be reached for a moment, because Chrome has put the extension to sleep or the network is gone, stays in
+the stack for 20 seconds. One source or browser that is slow or gone holds up no picture of another.
+
+A tab belongs to the connection whose call went through there last. A refused call, or a refused step of a batch, takes no
+tab. When the browser was closed and opened again, none of its tabs belongs to anybody.
 
 ## Which call gets the card
 
 T3 Code and Vixi show a card for every finished call of a tool that names a `ui://` document, and read that document once
 per call. If the read answers with no document, they show a plain tool row. So every tool that works in a tab or window
-names the document, and the session hands it out once per reply (`claim`), when there is a first picture. This is on with
+names the document, and the session hands it out once per reply (`claim`), when there is a first picture or after 1.5
+seconds without one. This is on with
 `VIXI_PREVIEW_HOST=t3`, which `install --write` sets.
 
 Other hosts read the document once and use it for every call. There only the tools that open something name it, the result

@@ -1,6 +1,7 @@
 // Which tabs belong to which agent's preview, with a browser that comes and goes.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Bridge, Tab, ToolOutcome } from "../src/mcp/bridge";
+import { chromeTools, type ToolEnv } from "../src/mcp/tools";
 import { Views } from "../src/mcp/views";
 
 beforeEach(() => void vi.useFakeTimers());
@@ -14,8 +15,9 @@ const browser = () => {
     answer: async (): Promise<unknown> => ({ state: "busy" }),
   };
   const bridge = {
+    state: { kind: "listening" },
     run: () => state.run,
-    devices: () => [{ deviceId: "d", tabs: state.run ? state.tabs : [] }],
+    devices: () => [{ deviceId: "d", online: !!state.run, tabs: state.run ? state.tabs : [] }],
     invoke: async (_: string, tool: string, args: object): Promise<ToolOutcome> => {
       state.asked.push([tool, args]);
       return { ok: true, result: await state.answer(), truncated: false };
@@ -28,15 +30,18 @@ const browser = () => {
     active: false,
     ...(work ? { work } : {}),
   });
-  return { state, tab, views: new Views(bridge) };
+  const views = new Views(bridge);
+  /** One call from its start to its end. */
+  const use = (session: string, id: number) => views.visit(session, "d", id, views.call(), true);
+  return { state, tab, use, views, bridge };
 };
 
 it("lists the tabs a connection works in, while Vixi is using them", () => {
-  const { state, tab, views } = browser();
+  const { state, tab, use, views } = browser();
   state.tabs = [tab(1, "One", "on"), tab(2, "", "on"), tab(3, "Mine", "on")];
-  views.visit("a", "d", 1, true);
-  views.visit("a", "d", 2, true);
-  views.visit("b", "d", 3, true);
+  use("a", 1);
+  use("a", 2);
+  use("b", 3);
   expect(views.list("a")).toMatchObject([
     { title: "One", state: "live", kind: "tab" },
     { title: "example.com", state: "live" },
@@ -46,9 +51,9 @@ it("lists the tabs a connection works in, while Vixi is using them", () => {
 });
 
 it("keeps the name a tab had before the user took it", () => {
-  const { state, tab, views } = browser();
+  const { state, tab, use, views } = browser();
   state.tabs = [tab(1, "Shop", "on")];
-  views.visit("a", "d", 1, true);
+  use("a", 1);
   views.list("a");
   state.tabs = [tab(1, "My bank", "held")];
   expect(views.list("a")).toMatchObject([{ title: "Shop", state: "held" }]);
@@ -57,26 +62,29 @@ it("keeps the name a tab had before the user took it", () => {
 });
 
 it("moves a tab to another connection only when its call has gone through", () => {
-  const { state, tab, views } = browser();
+  const { state, tab, use, views } = browser();
   state.tabs = [tab(1, "One", "on")];
-  views.visit("a", "d", 1, true);
-  views.visit("b", "d", 1, false);
+  use("a", 1);
+  const [slow, call] = [views.call(), views.call()];
+  views.visit("b", "d", 1, call, false);
   expect([views.list("a").length, views.list("b").length]).toEqual([1, 0]);
-  views.visit("b", "d", 1, true);
+  views.visit("b", "d", 1, call, true);
+  expect([views.list("a").length, views.list("b").length]).toEqual([0, 1]);
+  views.visit("a", "d", 1, slow, true);
   expect([views.list("a").length, views.list("b").length]).toEqual([0, 1]);
 });
 
 it("knows its tabs again after the extension has slept, and none of them after Chrome was closed", () => {
-  const { state, tab, views } = browser();
+  const { state, tab, use, views } = browser();
   state.tabs = [tab(1, "One", "on")];
-  views.visit("a", "d", 1, true);
+  use("a", 1);
   const [before] = views.list("a");
   state.run = undefined;
-  expect(() => views.list("a")).toThrow("away");
+  expect(views.list("a")).toEqual([before]);
   state.run = "run 1";
   expect(views.list("a")).toEqual([before]);
   state.run = undefined;
-  expect(() => views.list("a")).toThrow("away");
+  expect(views.list("a")).toEqual([before]);
   vi.advanceTimersByTime(30_000);
   expect(views.list("a")).toEqual([]);
   state.run = "run 2";
@@ -84,9 +92,9 @@ it("knows its tabs again after the extension has slept, and none of them after C
 });
 
 it("shows a tab to its own connection alone, and nothing that came after it changed hands", async () => {
-  const { state, tab, views } = browser();
+  const { state, tab, use, views } = browser();
   state.tabs = [tab(1, "One", "on")];
-  views.visit("a", "d", 1, true);
+  use("a", 1);
   const { id } = views.list("a")[0]!;
   state.answer = async () => ({
     state: "live",
@@ -105,8 +113,29 @@ it("shows a tab to its own connection alone, and nothing that came after it chan
   expect(await views.look("b", id, undefined, 100)).toEqual({ state: "busy" });
   expect(state.asked).toHaveLength(length);
   state.answer = async () => {
-    views.visit("b", "d", 1, true);
+    use("b", 1);
     return { state: "live", hash: "h", sharp: false, data: "x" };
   };
   expect(await views.look("a", id, undefined, 100)).toEqual({ state: "gone" });
+});
+
+it("a step that failed takes no tab, and a new browser's tabs are not the old one's", async () => {
+  const { state, tab, use, views, bridge } = browser();
+  const env = { bridge, views, store: { read: () => ({}) } } as unknown as ToolEnv;
+  const tools = chromeTools(env);
+  const call = (name: string, args: object) =>
+    tools.find((t) => t.name === name)!.run({ ...args }, undefined, "b");
+  state.tabs = [tab(1, "One", "on"), tab(2, "Two", "on")];
+  use("a", 1);
+  use("a", 2);
+  const results = [{ ok: true }, { ok: false, error: { code: "user_took_over" } }];
+  state.answer = async () => ({ ok: false, results });
+  const steps = [{ tool: "snapshot" }, { tool: "snapshot", args: { tab: "2" } }];
+  await call("chrome_batch", { tab: "1", steps });
+  expect(views.list("a")).toMatchObject([{ title: "Two" }]);
+  expect(views.list("b")).toMatchObject([{ title: "One" }]);
+  const { length } = state.asked;
+  state.run = "run 2";
+  expect(await call("chrome_snapshot", {})).toMatchObject({ isError: true });
+  expect(state.asked).toHaveLength(length);
 });

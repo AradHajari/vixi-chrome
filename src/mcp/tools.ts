@@ -324,6 +324,8 @@ export interface ToolEnv {
 const MAX_SESSIONS = 64;
 
 interface SessionTabState {
+  /** The browser's, from its start to its end: the next one gives the same numbers to other tabs. */
+  run: string | undefined;
   current?: number;
   owned: number[];
 }
@@ -348,10 +350,12 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       sessions.set(sessionId, byDevice);
     }
     let st = byDevice.get(deviceId);
-    if (!st) {
-      st = { owned: [] };
+    const run = bridge.run(deviceId);
+    if (!st || (run && st.run && st.run !== run)) {
+      st = { run, owned: [] };
       byDevice.set(deviceId, st);
     }
+    st.run ??= run;
     return st;
   };
 
@@ -423,10 +427,11 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     }
 
     /** For the live preview: the call works in this tab, or has done so. */
+    const number = views?.call() ?? 0;
     const visit = (id: unknown, isDone: boolean) => {
       const isWork = tool === "browser.open" || (opts.tabArg !== false && tool !== "browser.close");
       if (opts.sessionId && isWork && isTabId(String(id)))
-        views?.visit(opts.sessionId, target.deviceId, Number(id), isDone);
+        views?.visit(opts.sessionId, target.deviceId, Number(id), number, isDone);
     };
     const invoke = async (p: Args) => {
       visit(p.tab, false);
@@ -439,12 +444,11 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       );
       if (!o.ok) return o;
       const r = isRecord(o.result) ? o.result : {};
-      visit(r.tab ?? p.tab, true);
-      // The steps of a batch may name tabs of their own.
-      const steps = Array.isArray(p.steps)
-        ? p.steps.slice(0, (r.results as unknown[])?.length)
-        : [];
-      for (const step of steps) visit((step as { args?: Args }).args?.tab, true);
+      if (tool !== "browser.batch") visit(r.tab ?? p.tab, true);
+      // The steps of a batch may name tabs of their own, and each may fail.
+      else
+        for (const [i, step] of ((r.results ?? []) as { ok: boolean }[]).entries())
+          if (step.ok) visit((p.steps as { args?: Args }[])[i]?.args?.tab ?? p.tab, true);
       return o;
     };
 
