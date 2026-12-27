@@ -20,6 +20,7 @@ const text = (card: FrameLocator, id: string) => card.locator(id).innerText();
 const pictures = (card: FrameLocator) => card.locator("img").count();
 const open = (page: string, turn: string) =>
   chat.call("chrome_open", { url: `${site.origin}/${page}` }, turn);
+const tabOf = ({ content }: Awaited<ReturnType<typeof open>>) => JSON.parse(content[0].text).tab;
 /** What the user does in the bar at the bottom of the tab. */
 const press = (title: string, action: "takeover" | "handback") =>
   app.worker.evaluate(
@@ -132,11 +133,14 @@ it("is a line once the agent has closed its tabs, and when the chat's agent has 
   for (const tab of tabs) await chat.call("chrome_close", { tab }, "b");
   const card = chat.card(1);
   await until(async () => await card.locator("#line").isVisible());
-  await open("form", "c");
+  const opened = [];
+  for (const page of ["form", "widgets"]) opened.push(tabOf(await open(page, "c")));
   await until(async () => (await pictures(chat.card(2))) === 1);
+  for (const tab of opened) await chat.call("chrome_close", { tab }, "c");
+  await until(async () => (await text(chat.card(2), "#status")) === "Idle");
   chat.down("The app's thread is not running.");
   await until(async () => await chat.card(2).locator("#line").isVisible());
-  expect(await text(chat.card(2), "#line")).toBe("Fixture form");
+  expect(await text(chat.card(2), "#line")).toMatch(/Fixture widgets\s*and 1 more/);
   chat.down(false);
 });
 

@@ -567,6 +567,8 @@
       // ---------------------------------------------------------------------------------------------- drawing
       /** The last answer, without its picture. */
       let now = { state: "", views: [], version: "" };
+      /** Everything it has shown, for the line that is left when nobody answers any more. */
+      const names = new Map(boot?.views?.map((view) => [view.id, view]));
       /** The view the user picked, if any. */
       let picked = "";
       /** The picture on the stage, {view, image}, and the name of the last one that came. */
@@ -655,7 +657,8 @@
       /** What is drawn is what the last answer says: `now` is set at once, and the picture follows when it is decoded. */
       async function take({ picture: taken, ...answer }) {
         now = answer;
-        if (now.final && !now.views.length) now.views = boot.views ?? [];
+        for (const view of now.views) names.set(view.id, view);
+        if (now.final && !now.views.length) now.views = [...names.values()];
         if (picked && !now.views.some((v) => v.id === picked)) picked = "";
         isOver ||= answer.final === true;
         seen = answer.seen;
@@ -734,12 +737,7 @@
             const isGone = silent > (isStopped || !isKnown ? LOST_MS : OVER_MS);
             if (isGone || (isStopped && !isKnown)) {
               isOver = isStopped;
-              now = {
-                ...now,
-                state: "done",
-                views: now.views.length ? now.views : (boot.views ?? []),
-                version: "",
-              };
+              now = { ...now, state: "done", views: [...names.values()], version: "" };
               draw();
             } else if (silent > LOST_MS) lose();
             await Promise.race([sleep(isGone ? 10_000 : 500), woken()]);
