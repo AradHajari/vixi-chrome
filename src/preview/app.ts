@@ -52,6 +52,10 @@ function turnOf(meta: unknown): string | undefined {
   return typeof id === "string" ? id : undefined;
 }
 
+/** Whether the host is one of those for `perCall`, as the settings it starts the server with say. */
+export const isPerCall = (env: NodeJS.ProcessEnv): boolean =>
+  env.VIXI_PREVIEW_HOST === "t3" || env.T3CODE_THREAD_ID !== undefined;
+
 export type PreviewApp = ReturnType<typeof createPreviewApp>;
 
 /**

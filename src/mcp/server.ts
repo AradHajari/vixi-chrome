@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Bridge, RPC_PATH } from "./bridge";
 import { createLanes } from "./lanes";
-import { createPreviewApp } from "../preview/app";
+import { createPreviewApp, isPerCall } from "../preview/app";
 import type { Look, Seen, Source, View } from "../preview/session";
 import { type CallResult, type ToolDef, createMcpHandler } from "./mcp";
 import { DeviceStore, PairingCodes, homeDir } from "./store";
@@ -259,7 +259,7 @@ export function createServer(
       : createPreviewApp({
           name: "vixi-chrome",
           sources: [source],
-          perCall: env.VIXI_PREVIEW_HOST === "t3" || !!env.T3CODE_THREAD_ID,
+          perCall: isPerCall(env),
         });
 
   const readOwner = (): BridgeFile | null => {
