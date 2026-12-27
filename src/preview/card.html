@@ -215,7 +215,8 @@
       #stage img {
         grid-area: 1 / 1;
         display: block;
-        width: min(100cqw, 100cqh * var(--ratio), var(--wide));
+        width: min(100cqw, 100cqh * var(--ratio), var(--wide, 100cqw));
+        border-radius: var(--round);
         transition: opacity 0.2s 0.15s;
       }
       #stage img.old {
@@ -224,6 +225,7 @@
       [data-state="held"] #stage,
       [data-state="private"] #stage {
         height: 176px;
+        max-height: var(--most, 560px);
         aspect-ratio: auto;
       }
       #held {
@@ -263,12 +265,15 @@
         place-items: center;
         overflow: hidden;
         aspect-ratio: 1.67;
+        padding: 0 10px;
         font-style: normal;
+        text-align: center;
         border: 1px solid var(--line);
         border-radius: 8px;
         background: var(--well);
       }
       #grid img {
+        position: absolute;
         width: 100%;
         height: 100%;
         object-fit: cover;
@@ -579,7 +584,9 @@
           rest.textContent = views.length > 1 ? say("more", { n: views.length - 1 }) : "";
           if (isFull) void setFull(false);
         }
-        if (isHidden(picture?.view)) clear();
+        // The picture of another view stays, dimmed, until the one of this view is there, or will not be soon.
+        const isOther = picture && picture.view !== now.view;
+        if (isHidden(picture?.view) || (isOther && state === "lost")) clear();
         const isAway = state === "held" || state === "private";
         $("deck").dataset.state = state;
         $("deck").dataset.more = isGrid ? 0 : Math.min(2, views.length - 1);
@@ -606,8 +613,7 @@
         const image = isAway || isGrid ? undefined : picture?.image;
         for (const old of $("stage").querySelectorAll("img")) if (old !== image) old.remove();
         if (image) {
-          // The picture of another view stays, dimmed, until the one of this view is there.
-          image.classList.toggle("old", picture.view !== now.view);
+          image.classList.toggle("old", isOther);
           if (!image.isConnected) $("stage").append(image);
         }
         // Before the first picture there is no telling how high the card will be.
@@ -617,17 +623,16 @@
         size();
       }
 
-      async function decode({ mime, data, corner }) {
+      async function decode({ mime, data, width, corner }) {
         const image = new Image();
         image.alt = "";
         image.draggable = false;
         image.src = `data:${mime};base64,${data}`;
         await image.decode();
         const ratio = image.naturalWidth / image.naturalHeight;
-        image.style.setProperty("--ratio", ratio);
-        image.style.setProperty("--wide", image.naturalWidth / devicePixelRatio + "px");
+        if (width) image.style.setProperty("--wide", width + "px");
         const across = (corner ?? 0) * 100;
-        image.style.borderRadius = `${across}% / ${across * ratio}%`;
+        image.style.setProperty("--round", `${across}% / ${across * ratio}%`);
         return image;
       }
 
@@ -643,9 +648,10 @@
         const image = await decode(taken).catch(() => undefined);
         if (mine !== paints) return;
         if (image) {
+          const ratio = image.naturalWidth / image.naturalHeight;
           picture = { view: answer.view, image };
-          $("stage").style.setProperty("--ratio", image.style.getPropertyValue("--ratio"));
-          $("stage").style.setProperty("--tall", image.naturalHeight / devicePixelRatio + "px");
+          $("stage").style.setProperty("--ratio", ratio);
+          if (taken.width) $("stage").style.setProperty("--tall", taken.width / ratio + "px");
         } else seen = undefined;
         draw();
       }
@@ -673,7 +679,8 @@
             continue;
           }
           try {
-            if (isGrid) await round();
+            let isAnswered = true;
+            if (isGrid) isAnswered = await round();
             else {
               const about = picked;
               const answer = await Promise.race([
@@ -683,8 +690,11 @@
               // The next question is on its way while this picture is decoded, but never two pictures ahead.
               if (/held|private|done/.test(answer?.state)) clear();
               else await painting;
-              if (answer && about === picked && !isGrid) painting = take(answer);
+              // Meanwhile the card may have gone out of sight, and then it keeps nothing.
+              if (answer && about === picked && !isGrid && isSeen()) painting = take(answer);
+              isAnswered = !!answer;
             }
+            if (!isAnswered) continue;
             answeredAt = Date.now();
             isFailing = false;
             isKnown = true;
@@ -694,9 +704,9 @@
             isFailing = true;
             const silent = Date.now() - answeredAt;
             const isStopped = /not running|unknown resource/i.test(message);
-            const isGone = silent > (isStopped ? LOST_MS : OVER_MS);
-            // A card that has never had an answer is a line until it has one.
-            if (!isKnown || isGone) {
+            // A card that has never had an answer is soon a line, until it has one.
+            const isGone = silent > (isStopped || !isKnown ? LOST_MS : OVER_MS);
+            if (isGone || (isStopped && !isKnown)) {
               isOver = isStopped;
               now = {
                 ...now,
@@ -736,12 +746,13 @@
         draw();
         wake();
       }
-      /** Every view once, one after the other. */
+      /** Every view once, one after the other. Whether there was an answer. */
       async function round() {
         for (const { id } of now.views) {
           const seen = $("tile-" + id)?.dataset.seen;
           const answer = await Promise.race([ask({ view: id, seen, small: 1 }), woken()]);
-          if (!answer || !isGrid || !isSeen()) return;
+          if (!answer) return false;
+          if (!isGrid || !isSeen()) return true;
           const { state, views, current, picture: taken } = answer;
           // Its state is that of one tile.
           const view = views.some((v) => v.id === now.view) ? now.view : current;
@@ -756,6 +767,7 @@
           tile.firstElementChild.replaceChildren(image);
         }
         await Promise.race([sleep(1000), woken()]);
+        return true;
       }
       function tiles() {
         const views = isGrid ? now.views : [];

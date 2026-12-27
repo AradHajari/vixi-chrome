@@ -150,6 +150,7 @@ async function sendTabs(force = false): Promise<void> {
   if (!node.conn?.isOpen) return;
   const mine = await workspace.ownedIds();
   const tabs = await allKnownTabs(mine);
+  const front = await chrome.windows?.getLastFocused().catch(() => undefined);
   const params = {
     run: await browserRun,
     tabs: tabs
@@ -161,6 +162,7 @@ async function sendTabs(force = false): Promise<void> {
         active: !!t.active,
         ...(mine.has(t.id!) ? { agent: true } : {}),
         ...workOf(t),
+        ...(t.active && front?.focused && t.windowId === front.id ? { front: true } : {}),
       })),
   };
   const json = JSON.stringify(params);
@@ -224,7 +226,10 @@ try {
 }
 (globalThis as unknown as EventTarget).addEventListener?.("online", wake);
 
-chrome.windows?.onFocusChanged.addListener(wake);
+chrome.windows?.onFocusChanged.addListener(() => {
+  tabsChanged();
+  wake();
+});
 
 chrome.tabs.onCreated.addListener((tab) => {
   void workspace.onTabCreated(tab);

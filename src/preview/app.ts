@@ -140,7 +140,12 @@ export function createPreviewApp(o: {
     },
 
     /** Runs a tool of the agent's. */
-    async work<T extends object>(name: string, meta: unknown, run: () => Promise<T>): Promise<T> {
+    async work<T extends object>(
+      name: string,
+      meta: unknown,
+      run: () => Promise<T>,
+      signal?: AbortSignal,
+    ): Promise<T> {
       if (NO_CARD.has(name)) return run();
       const { card, end } = session.begin(turnOf(meta), brings(name));
       let result: T;
@@ -150,17 +155,17 @@ export function createPreviewApp(o: {
         end();
       }
       if (o.perCall || !OPENS.has(name)) return result;
-      const claimed = await session.claim(card, true);
+      const claimed = await session.claim(card, { isBlank: true, signal });
       return {
         ...result,
         _meta: { ...record((result as Json)._meta), [CARD]: claimed?.card ?? 0 },
       };
     },
 
-    async read(address: unknown): Promise<Json> {
+    async read(address: unknown, signal?: AbortSignal): Promise<Json> {
       if (address === uri) {
         if (!o.perCall) return html(document({ base }));
-        const card = await session.claim();
+        const card = await session.claim(undefined, { signal });
         return card ? html(document({ base, ...card })) : { contents: [] };
       }
       if (typeof address !== "string" || address.length > 1024 || !LOOK.test(address))

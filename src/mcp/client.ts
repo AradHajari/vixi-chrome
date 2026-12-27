@@ -17,9 +17,15 @@ const daemonEnv = () =>
     ),
   );
 
+/**
+ * An app such as T3 Code ends whatever an agent's session has started, once that session is over, and finds it by its
+ * parents. So a shell starts the daemon and is gone at once: the daemon belongs to every session, not to this one.
+ */
 const spawnDaemon = () => {
-  const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
-  const child = spawn(process.execPath, [cli, "serve"], {
+  const daemon = [process.execPath, fileURLToPath(new URL("./cli.mjs", import.meta.url)), "serve"];
+  const [file, ...args] =
+    process.platform === "win32" ? daemon : ["/bin/sh", "-c", '"$@" &', "sh", ...daemon];
+  const child = spawn(file!, args, {
     detached: true,
     stdio: "ignore",
     env: daemonEnv(),

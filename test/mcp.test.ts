@@ -57,8 +57,13 @@ const pair = async (code: string) =>
 const mintCode = async () =>
   JSON.parse((await callTool("chrome_connect")).content[0]!.text).code as string;
 
-/** A fake extension: registers, publishes tabs and answers tool.invoke with `answer`. */
-const connectExtension = (token: string, answer: (p: Json) => Json, port = srv.bridge.port) =>
+/** A fake extension: registers, publishes tabs (once `isReady`) and answers tool.invoke with `answer`. */
+const connectExtension = (
+  token: string,
+  answer: (p: Json) => Json,
+  port = srv.bridge.port,
+  { run, isReady }: { run?: string; isReady?: Promise<void> } = {},
+) =>
   new Promise<{ ws: WebSocket; invokes: Json[]; closed: Promise<number> }>((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/browser-extension`, [
       "vixi-browser-2",
@@ -80,12 +85,12 @@ const connectExtension = (token: string, answer: (p: Json) => Json, port = srv.b
             label: "Work Chrome",
             browser: "chrome",
             extensionVersion: "1.2.3",
-            tools: ["browser.snapshot"],
+            tools: ["browser.snapshot", "browser.look"],
           },
         }),
       );
     ws.on("open", () => expect(ws.protocol).toBe("vixi-browser-2"));
-    ws.on("message", (raw) => {
+    ws.on("message", async (raw) => {
       const m = JSON.parse(raw.toString()) as Json;
       // The signed handshake (the extension checks the signature; see handshake.test.ts), then the token.
       if (m.method === "auth.hello")
@@ -95,11 +100,13 @@ const connectExtension = (token: string, answer: (p: Json) => Json, port = srv.b
       else if (m.id === "a1") register();
       else if (m.id === "b1") {
         expect(m.result).toEqual({ ok: true });
+        await isReady;
         ws.send(
           JSON.stringify({
             jsonrpc: "2.0",
             method: "tabs.update",
             params: {
+              ...(run ? { run } : {}),
               tabs: [{ tabId: 7, title: "Docs", url: "https://docs.example/", active: true }],
             },
           }),
@@ -409,6 +416,40 @@ describe("vixi-chrome MCP bridge", () => {
     expect(await pending).toBeNull();
     while (!cancels.length) await new Promise((r) => setTimeout(r, 5));
     expect(cancels[0]!.call_id).toBe(ext.invokes[0]!.call_id);
+  });
+
+  it("does not start a call that was cancelled as it came in", async () => {
+    const res = await pair(await mintCode());
+    const { token } = (await res.json()) as { token: string };
+    const ext = await connectExtension(token, () => ({ ok: true, result: {}, truncated: false }));
+    const params = { name: "chrome_snapshot", arguments: { tab: "7" } };
+    const pending = srv.handle({ jsonrpc: "2.0", id: 78, method: "tools/call", params });
+    const cancel = { method: "notifications/cancelled", params: { requestId: 78 } };
+    await srv.handle({ jsonrpc: "2.0", ...cancel });
+    expect(await pending).toBeNull();
+    expect(ext.invokes).toHaveLength(0);
+  });
+
+  it("after Chrome was started again, waits for its tabs and forgets the old ones", async () => {
+    const res = await pair(await mintCode());
+    const { token } = (await res.json()) as { token: string };
+    const answer = () => ({ ok: true, result: { tab: "7" }, truncated: false });
+    const { port } = srv.bridge;
+    const first = await connectExtension(token, answer, port, { run: "1" });
+    expect((await callTool("chrome_open", { url: "https://docs.example/" })).isError).toBeFalsy();
+    expect((await callTool("chrome_snapshot")).isError).toBeFalsy();
+    first.ws.close();
+    await first.closed;
+    let ready = () => {};
+    const isReady = new Promise<void>((resolve) => (ready = resolve));
+    const second = connectExtension(token, answer, port, { run: "2", isReady });
+    while (!srv.bridge.devices().some((d) => d.online)) await new Promise((r) => setTimeout(r, 5));
+    const call = callTool("chrome_snapshot");
+    await new Promise((r) => setTimeout(r, 50));
+    ready();
+    const { invokes } = await second;
+    expect((await call).content[0]!.text).toMatch(/no open tab/);
+    expect(invokes).toHaveLength(0);
   });
 
   it("refuses uploads outside the allowed folders before anything is sent", async () => {

@@ -17,6 +17,7 @@ const browser = () => {
   const bridge = {
     state: { kind: "listening" },
     run: () => state.run,
+    waitForTabs: async () => undefined,
     devices: () => [{ deviceId: "d", online: !!state.run, tabs: state.run ? state.tabs : [] }],
     invoke: async (_: string, tool: string, args: object): Promise<ToolOutcome> => {
       state.asked.push([tool, args]);
@@ -32,7 +33,11 @@ const browser = () => {
   });
   const views = new Views(bridge);
   /** One call from its start to its end. */
-  const use = (session: string, id: number) => views.visit(session, "d", id, views.call(), true);
+  const use = (session: string, id: number, isOk = true) => {
+    const call = views.call();
+    views.start(session, "d", id, call);
+    views.end(session, "d", id, call, isOk);
+  };
   return { state, tab, use, views, bridge };
 };
 
@@ -48,6 +53,14 @@ it("lists the tabs a connection works in, while Vixi is using them", () => {
   ]);
   state.tabs = [tab(1, "One")];
   expect(views.list("a")).toEqual([]);
+});
+
+it("says which tab the user is looking at", () => {
+  const { state, tab, use, views } = browser();
+  state.tabs = [tab(1, "One", "on"), { ...tab(2, "Two", "on"), front: true }];
+  use("a", 1);
+  use("a", 2);
+  expect(views.list("a").map((view) => view.isInFront ?? false)).toEqual([false, true]);
 });
 
 it("keeps the name a tab had before the user took it", () => {
@@ -66,12 +79,39 @@ it("moves a tab to another connection only when its call has gone through", () =
   state.tabs = [tab(1, "One", "on")];
   use("a", 1);
   const [slow, call] = [views.call(), views.call()];
-  views.visit("b", "d", 1, call, false);
+  views.start("b", "d", 1, call);
   expect([views.list("a").length, views.list("b").length]).toEqual([1, 0]);
-  views.visit("b", "d", 1, call, true);
+  views.end("b", "d", 1, call, true);
   expect([views.list("a").length, views.list("b").length]).toEqual([0, 1]);
-  views.visit("a", "d", 1, slow, true);
+  views.end("a", "d", 1, slow, true);
   expect([views.list("a").length, views.list("b").length]).toEqual([0, 1]);
+});
+
+it("a call that failed neither shows a tab nor keeps it from the next one", () => {
+  const { state, tab, use, views } = browser();
+  state.tabs = [tab(1, "Mine", "held"), tab(2, "Two", "on")];
+  const refused = views.call();
+  views.start("a", "d", 1, refused);
+  expect(views.list("a")).toEqual([]);
+  views.end("a", "d", 1, refused, false);
+  state.tabs = [tab(1, "Mine", "on"), tab(2, "Two", "on")];
+  expect(views.list("a")).toEqual([]);
+  use("a", 2);
+  const other = views.call();
+  use("a", 2, false);
+  views.end("b", "d", 2, other, true);
+  expect(views.list("b")).toMatchObject([{ title: "Two" }]);
+});
+
+it("a tab counts as used from when the call started", () => {
+  const { state, tab, views } = browser();
+  state.tabs = [tab(1, "One", "on")];
+  const call = views.call();
+  views.start("a", "d", 1, call);
+  const [first] = views.list("a");
+  vi.advanceTimersByTime(5000);
+  views.end("a", "d", 1, call, true);
+  expect(views.list("a")).toEqual([first]);
 });
 
 it("knows its tabs again after the extension has slept, and none of them after Chrome was closed", () => {

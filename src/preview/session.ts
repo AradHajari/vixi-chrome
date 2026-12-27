@@ -11,16 +11,20 @@ export interface View {
   readonly id: string;
   readonly kind: "tab" | "window";
   readonly title: string;
-  /** When a call last used it (Date.now). */
+  /** When the last call that used it started (Date.now). */
   readonly at: number;
   /** held: the user has it. private: it shows something Vixi may not read. */
   readonly state: "live" | "held" | "private";
+  /** The user has the real one before them. */
+  readonly isInFront?: boolean;
 }
 
 export interface Picture {
   readonly mime: "image/jpeg" | "image/png";
   readonly data: string;
-  /** The radius of the window's corners, as a part of the picture's width. */
+  /** How wide the tab or window is on its own screen, in points. The picture may have several pixels for each. */
+  readonly width?: number;
+  /** The radius of the window's corners, as a part of its width. */
   readonly corner?: number;
 }
 
@@ -83,6 +87,17 @@ export interface Answer {
   readonly version: string;
   readonly seen?: string | undefined;
   readonly picture?: Picture | undefined;
+}
+
+/** What the floating window goes by. */
+export interface Glance {
+  readonly card: number;
+  /** The work is over. */
+  readonly isOver: boolean;
+  /** Somebody has the card before them. */
+  readonly isWatched: boolean;
+  /** What the agent is in, if that may be shown, and its place in the stack, from 1. */
+  readonly view?: View & { readonly place: number; readonly count: number };
 }
 
 /** The longest an answer waits for something new, and for the first picture of a view. */
@@ -156,14 +171,12 @@ class Feed {
   /** Asks for pictures for the next `ms`, and for one at least. */
   want(ms: number): void {
     this.until = Math.max(this.until, Date.now() + ms);
+    clearTimeout(this.forget);
+    this.forget = setTimeout(() => this.drop(), this.until - Date.now() + LINGER_MS);
     if (this.isRunning) return;
     this.isRunning = true;
     this.answeredAt = performance.now();
-    clearTimeout(this.forget);
-    void this.run().finally(() => {
-      this.isRunning = false;
-      this.forget = setTimeout(() => this.drop(), LINGER_MS);
-    });
+    void this.run().finally(() => (this.isRunning = false));
   }
 
   private async run(): Promise<void> {
@@ -220,6 +233,8 @@ export class PreviewSession {
   /** The last view of a stack that has become empty. */
   private last: Shown | undefined;
   private emptySince = 0;
+  /** Views that a look found gone, and when they had last been used: the lists may go on naming them for a while. */
+  private readonly gone = new Map<string, number>();
   /** Everything the card has had in its stack, for the line that is left of it. */
   private readonly names = new Map<string, Shown>();
   private readonly past = new Map<number, Shown[]>();
@@ -264,17 +279,21 @@ export class PreviewSession {
 
   /**
    * The card to put in the chat now: once for every card, and not before there is something in it. `isBlank`: its first
-   * picture may come later.
+   * picture may come later. Whoever takes the question back leaves the card for the next one.
    */
   async claim(
     card = this.card,
-    isBlank = false,
+    { isBlank = false, signal }: { isBlank?: boolean; signal?: AbortSignal | undefined } = {},
   ): Promise<{ card: number; views: Shown[] } | undefined> {
     const until = Date.now() + FIRST_MS;
     this.changed(true);
-    while (this.due && card === this.card) {
+    for (;;) {
+      await this.refresh();
+      if (!this.due || card !== this.card || signal?.aborted) return undefined;
       const view = this.current;
       const feed = view?.state === "live" ? this.feed(view) : undefined;
+      // Nothing to wait for: the user has it, or it is private.
+      if (view && this.stateOf(view) !== "live" && !isBlank) return undefined;
       const isLate = Date.now() >= until;
       // A page may take long to draw itself: rather a card without a picture than none for the whole reply.
       if (view && (isBlank || feed?.picture || (feed && isLate))) {
@@ -283,10 +302,8 @@ export class PreviewSession {
       }
       if (isLate) return undefined;
       feed?.want(LINGER_MS);
-      void this.refresh();
       await this.change(REFRESH_MS);
     }
-    return undefined;
   }
 
   /** Waits for something the asker does not have yet. */
@@ -296,7 +313,7 @@ export class PreviewSession {
     viewer.ask = ask;
     if (ask.left !== "hidden") viewer.hasMovedOn = ask.left === "scrolled";
     if (ask.left) viewer.until = 0;
-    if (ask.card !== undefined && ask.card === this.card) this.viewers.set(ask.viewer, viewer);
+    if (ask.card === undefined || ask.card === this.card) this.viewers.set(ask.viewer, viewer);
     if (this.viewers.size > VIEWERS) this.viewers.delete(this.viewers.keys().next().value!);
     this.changed();
     await this.refresh();
@@ -305,7 +322,8 @@ export class PreviewSession {
       const waited = Date.now() - start;
       const isNew = answer.version !== ask.version || answer.picture !== undefined;
       const isEarly = answer.state === "live" && !answer.seen && waited < FIRST_MS;
-      viewer.until = answer.state === "done" ? 0 : Date.now() + GLANCE_MS;
+      const isCard = ask.card !== undefined && answer.state !== "done";
+      viewer.until = isCard ? Date.now() + GLANCE_MS : 0;
       if (answer.final || waited >= WAIT_MS || (isNew && !isEarly)) return answer;
       void this.refresh();
       await this.change(REFRESH_MS);
@@ -313,9 +331,22 @@ export class PreviewSession {
     return NOTHING;
   }
 
+  /** What there is to see, without a picture being taken for it. */
+  async glance(): Promise<Glance> {
+    await this.refresh();
+    const { card, isWatched, isOver, current: view } = this;
+    if (isOver || !view || this.stateOf(view) !== "live") return { card, isOver, isWatched };
+    const place = this.stack.indexOf(view) + 1;
+    return { card, isOver, isWatched, view: { ...view, place, count: this.stack.length } };
+  }
+
   /** Whether somebody has the live card before them. The floating window is for when nobody does. */
-  get isWatched(): boolean {
+  private get isWatched(): boolean {
     return [...this.viewers.values()].some((v) => Date.now() < v.until);
+  }
+
+  private get isOver(): boolean {
+    return !this.running && Date.now() - this.lastEnd > QUIET_MS;
   }
 
   /** The card was looked at, and the user has scrolled on. */
@@ -355,8 +386,7 @@ export class PreviewSession {
       return { state: "done", views: this.past.get(ask.card) ?? [], final: true, version: "final" };
     const { current } = this;
     const last = Date.now() - this.emptySince < CLOSED_MS ? this.last : undefined;
-    const rest = this.running ? 0 : Date.now() - this.lastEnd;
-    if (rest > QUIET_MS || !(current ?? last))
+    if (this.isOver || !(current ?? last))
       return versioned({ state: "done", views: [...this.names.values()] });
     // Whoever has its last picture may keep it.
     if (!current)
@@ -393,11 +423,14 @@ export class PreviewSession {
     let feed = this.feeds.get(id);
     if (!feed) {
       const source = this.sourceOf(id);
-      feed = new Feed(
-        async (seen, signal) =>
-          source ? source.look(id, seen, LOOK_MS, signal) : { state: "gone" as const },
-        () => this.changed(),
-      );
+      const take = async (seen: Seen | undefined, signal: AbortSignal): Promise<Look> =>
+        source ? source.look(id, seen, LOOK_MS, signal) : { state: "gone" };
+      const mine = new Feed(take, () => {
+        if (mine.state !== "gone") return this.changed();
+        this.gone.set(id, this.stack.find((view) => view.id === id)?.at ?? 0);
+        this.arrange();
+      });
+      feed = mine;
       this.feeds.set(id, feed);
     }
     return feed;
@@ -443,10 +476,12 @@ export class PreviewSession {
 
   private arrange(): void {
     const before = this.current && this.shown(this.current);
+    const listed = this.known.flat();
+    for (const id of this.gone.keys())
+      if (!listed.some((view) => view.id === id)) this.gone.delete(id);
     const used = new Map(
-      this.known
-        .flat()
-        .filter((view) => view.at >= this.since)
+      listed
+        .filter(({ id, at }) => at >= this.since && at > (this.gone.get(id) ?? 0))
         .sort((a, b) => a.at - b.at)
         .map((view) => [view.id, view]),
     );

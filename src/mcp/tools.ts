@@ -405,6 +405,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
   ): Promise<CallResult> => {
     const down = bridgeDown();
     if (down) return down;
+    await bridge.waitForTabs(signal);
     const tab = args.tab as string | number | undefined;
     const target = resolveTarget({
       devices: bridge.devices(),
@@ -426,30 +427,33 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         );
     }
 
-    /** For the live preview: the call works in this tab, or has done so. */
-    const number = views?.call() ?? 0;
-    const visit = (id: unknown, isDone: boolean) => {
-      const isWork = tool === "browser.open" || (opts.tabArg !== false && tool !== "browser.close");
-      if (opts.sessionId && isWork && isTabId(String(id)))
-        views?.visit(opts.sessionId, target.deviceId, Number(id), number, isDone);
+    /** For the live preview: which tabs the call works in. */
+    const { sessionId } = opts;
+    const me = views?.call();
+    const isWork = tool === "browser.open" || (opts.tabArg !== false && tool !== "browser.close");
+    const tell = (id: unknown, isOk?: boolean) => {
+      if (!views || !me || !sessionId || !isWork || !isTabId(String(id))) return;
+      if (isOk === undefined) views.start(sessionId, target.deviceId, Number(id), me);
+      else views.end(sessionId, target.deviceId, Number(id), me, isOk);
     };
     const invoke = async (p: Args) => {
-      visit(p.tab, false);
-      const o = await bridge.invoke(
-        target.deviceId,
-        tool,
-        p,
-        opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        signal,
-      );
-      if (!o.ok) return o;
-      const r = isRecord(o.result) ? o.result : {};
-      if (tool !== "browser.batch") visit(r.tab ?? p.tab, true);
-      // The steps of a batch may name tabs of their own, and each may fail.
-      else
-        for (const [i, step] of ((r.results ?? []) as { ok: boolean }[]).entries())
-          if (step.ok) visit((p.steps as { args?: Args }[])[i]?.args?.tab ?? p.tab, true);
-      return o;
+      const ms = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+      let used: unknown[] = [];
+      tell(p.tab);
+      try {
+        const o = await bridge.invoke(target.deviceId, tool, p, ms, signal);
+        const r = o.ok && isRecord(o.result) ? o.result : {};
+        if (tool === "browser.batch") {
+          // Its steps may name tabs of their own, and each may fail.
+          const steps = p.steps as { args?: Args }[];
+          const results = (r.results ?? []) as { ok: boolean }[];
+          used = results.flatMap((step, i) => (step.ok ? [steps[i]?.args?.tab ?? p.tab] : []));
+        } else if (o.ok) used = [r.tab ?? p.tab];
+        return o;
+      } finally {
+        for (const id of used) tell(id, true);
+        tell(p.tab, false);
+      }
     };
 
     const recordNewTabs = (list: unknown) => {

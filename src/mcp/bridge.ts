@@ -19,6 +19,8 @@ export const MAX_TIMEOUT_S = 960;
 /** A call from another process of the same user, with the files of an upload in it (upload.ts). */
 const MAX_RPC_BODY = 80 * 1024 * 1024;
 const GRACE_MS = 5_000;
+/** The longest a call waits for the tabs of a browser that has just connected. */
+const TABS_MS = 2_000;
 
 const WORK = ["on", "held", "private"] as const;
 export type Work = (typeof WORK)[number];
@@ -31,6 +33,8 @@ export interface Tab {
   agent?: true;
   /** Set while Vixi is using it. held: the user has it. private: it shows what Vixi may not read. */
   work?: Work;
+  /** The user is looking at it: the one on top in the window that has the focus. */
+  front?: true;
 }
 
 export interface ToolOutcome {
@@ -43,7 +47,8 @@ interface Live {
   /** From when the browser started until it closes: only so long does a number mean the same tab. */
   run?: string;
   ws: WebSocket;
-  tabs: Tab[];
+  /** None before the browser has said which there are, soon after it has connected. */
+  tabs?: Tab[];
   tools: string[];
   extensionVersion: string;
   pending: Map<number, (o: ToolOutcome) => void>;
@@ -90,6 +95,7 @@ const toTab = (v: unknown): Tab | undefined => {
     active: v.active === true,
     ...(v.agent === true ? { agent: true as const } : {}),
     ...(WORK.includes(v.work as Work) ? { work: v.work as Work } : {}),
+    ...(v.front === true ? { front: true as const } : {}),
   };
 };
 
@@ -194,7 +200,8 @@ export class Bridge {
   });
   private nextId = 0;
   private rpc: RpcRoute | null = null;
-  private onlineWaiters = new Set<() => void>();
+  /** Whoever waits for a browser to connect, or to say which tabs it has. */
+  private waiters = new Set<() => void>();
 
   constructor(private o: BridgeOptions) {
     this.server = createServer((req, res) => void this.http(req, res));
@@ -268,21 +275,35 @@ export class Bridge {
 
   /** Resolves true once a browser is connected, false after `ms` or as soon as `signal` aborts. */
   waitForOnline(ms: number, signal?: AbortSignal): Promise<boolean> {
-    if (this.live.size) return Promise.resolve(true);
-    if (signal?.aborted) return Promise.resolve(false);
-    return new Promise((resolve) => {
-      const done = (v: boolean) => {
-        clearTimeout(timer);
-        this.onlineWaiters.delete(wake);
-        signal?.removeEventListener("abort", stop);
-        resolve(v);
-      };
-      const wake = () => done(true);
-      const stop = () => done(false);
-      const timer = setTimeout(stop, ms);
-      this.onlineWaiters.add(wake);
-      signal?.addEventListener("abort", stop, { once: true });
-    });
+    return this.until(() => this.live.size > 0, ms, signal);
+  }
+
+  /**
+   * Waits for a browser that has just connected to say which tabs it has. It may have been started again since the last
+   * time, and then a number that somebody remembers is another tab's.
+   */
+  async waitForTabs(signal?: AbortSignal): Promise<void> {
+    await this.until(() => [...this.live.values()].every((l) => l.tabs), TABS_MS, signal);
+  }
+
+  private async until(is: () => boolean, ms: number, signal?: AbortSignal): Promise<boolean> {
+    const late = AbortSignal.timeout(ms);
+    const over = signal ? AbortSignal.any([signal, late]) : late;
+    while (!is() && !over.aborted)
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          this.waiters.delete(wake);
+          over.removeEventListener("abort", wake);
+          resolve();
+        };
+        this.waiters.add(wake);
+        over.addEventListener("abort", wake, { once: true });
+      });
+    return is();
+  }
+
+  private wake() {
+    for (const wake of [...this.waiters]) wake();
   }
 
   /** Unpairs a browser: its token stops working and a live socket is closed as unauthorized, so the extension shows it. */
@@ -474,7 +495,6 @@ export class Bridge {
     const previous = this.live.get(deviceId);
     const me: Live = {
       ws,
-      tabs: [],
       tools: [],
       extensionVersion: "",
       pending: new Map(),
@@ -524,6 +544,7 @@ export class Bridge {
       if (m.method === "tabs.update") {
         l.tabs = (Array.isArray(p.tabs) ? p.tabs : []).flatMap((t) => toTab(t) ?? []);
         if (typeof p.run === "string") l.run = p.run;
+        this.wake();
         return;
       }
       if (!hasId) return;
@@ -541,7 +562,7 @@ export class Bridge {
           ...(browser ? { browser } : {}),
         });
         reply({ result: { ok: true } });
-        for (const wake of [...this.onlineWaiters]) wake();
+        this.wake();
         return;
       }
       if (m.method === "node.ping") return reply({ result: { ok: true } });
@@ -617,10 +638,10 @@ export class Bridge {
         // Eagerly keep the cached tab list accurate before the 300 ms debounced tabs.update arrives.
         const closed = (args as { tab?: unknown } | null)?.tab;
         if (tool === "browser.close" && o.ok && closed != null) {
-          l.tabs = l.tabs.filter((t) => String(t.tabId) !== String(closed));
+          l.tabs = l.tabs?.filter((t) => String(t.tabId) !== String(closed));
         } else if (tool === "browser.open" && o.ok && isRecord(o.result)) {
           const openedId = Number(o.result.tab);
-          if (Number.isInteger(openedId) && !l.tabs.some((t) => t.tabId === openedId)) {
+          if (Number.isInteger(openedId) && l.tabs?.every((t) => t.tabId !== openedId)) {
             l.tabs = [
               ...l.tabs,
               {

@@ -1,8 +1,8 @@
 # The live preview
 
 While an agent works in a tab or an app, the chat shows it: a card with the real picture of that tab or window, with
-Vixi's own border, cursor and bar in it. When the chat is not on the screen, the same picture is in a small floating window
-(with Vixi Computer Use installed).
+Vixi's own border, cursor and bar in it. When the user sees neither the chat nor the real thing, the same picture is in a
+small [floating window](#the-floating-window) (with Vixi Computer Use installed).
 
 ## Rules
 
@@ -46,12 +46,13 @@ and there is no polling interval to tune. A viewer has one question open: the ne
 
 While things move, pictures are JPEG at quality 90 and at full size. Once the view has looked the same for 0.6 seconds, it
 follows as PNG, exact to the pixel, checked against a picture before and after. A PNG over 3 MB is sent as JPEG at quality
-98 instead.
+98 instead. Each picture says how wide the real thing is, so that a small window is not blown up to the width of the card.
 
 A tab that cannot be reached for a moment, because Chrome has put the extension to sleep or the network is gone, stays in
 the stack for 20 seconds. One source or browser that is slow or gone holds up no picture of another.
 
-A tab belongs to the connection whose call went through there last. A refused call, or a refused step of a batch, takes no
+A tab belongs to the connection whose call went through there last. While a connection's first call in a tab is still
+running, the tab shows once the browser says the work in it has begun. A refused call, or a refused step of a batch, takes no
 tab. When the browser was closed and opened again, none of its tabs belongs to anybody.
 
 ## Which call gets the card
@@ -60,7 +61,7 @@ T3 Code and Vixi show a card for every finished call of a tool that names a `ui:
 per call. If the read answers with no document, they show a plain tool row. So every tool that works in a tab or window
 names the document, and the session hands it out once per reply (`claim`), when there is a first picture or after 1.5
 seconds without one. This is on with
-`VIXI_PREVIEW_HOST=t3`, which `install --write` sets.
+`VIXI_PREVIEW_HOST=t3`, which Vixi Computer Use's `install --write` sets.
 
 Other hosts read the document once and use it for every call. There only the tools that open something name it, the result
 says which card it is (`_meta["vixi/card"]`), and a card that is not the live one takes no space.
@@ -68,3 +69,13 @@ says which card it is (`_meta["vixi/card"]`), and a card that is not the live on
 A new reply is known by the turn id Codex sends with each call. Claude Code sends none. There, a new card starts when the
 last one's work was over (90 seconds without a call, when Vixi lets go of its tabs), or after 8 seconds without a call if
 the user has scrolled the last card out of sight.
+
+## The floating window
+
+It belongs to Vixi Computer Use, which is what can draw on the screen, and works for tabs as well when both run as one server
+(`--chrome`). The MCP server says four times a second what its agent is in, and sends pictures only when asked. What is on
+the screens decides whether it shows: not while the app with the chat is in front, not while the real window or tab can be
+seen, and not over a film, slides or a call.
+
+It is one window for all chats, never takes the keyboard, and stays in the corner it was dragged to. A click on the picture
+brings the real thing forward. × hides it for the rest of the reply.

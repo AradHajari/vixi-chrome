@@ -145,7 +145,7 @@ it("a host that shows a card only for some tools keeps the live one until the ne
   const { session, tabs } = start();
   session.begin("1", true).end();
   tabs.use("t");
-  expect((await settle(session.claim(1, true)))?.card).toBe(1);
+  expect((await settle(session.claim(1, { isBlank: true })))?.card).toBe(1);
   session.begin("2", false).end();
   expect((await settle(session.look(ask()))).state).toBe("live");
   session.begin("2", true).end();
@@ -298,17 +298,79 @@ it("one source that is silent does not hold up another", async () => {
   }
 });
 
+it("drops a view that a look finds gone, whatever the list still says, until it is used again", async () => {
+  const { tabs, session, work } = start();
+  await work("one");
+  await work("two");
+  await settle(session.look(ask()));
+  const look = vi.spyOn(tabs, "look").mockResolvedValue({ state: "gone" });
+  tabs.pictures.set("two", "changed");
+  await pass(1100);
+  look.mockRestore();
+  const answer = await settle(session.look(ask()));
+  expect(answer.views.map(({ id }) => id)).toEqual(["one"]);
+  await pass(10);
+  await work("two");
+  const next = await settle(session.look(ask()));
+  expect(next.views.map(({ id }) => id)).toEqual(["one", "two"]);
+});
+
+it("a question for the card that was taken back leaves it for the next one", async () => {
+  const { tabs, session, work } = start();
+  await work("t");
+  const cancel = new AbortController();
+  const claim = session.claim(1, { signal: cancel.signal });
+  cancel.abort();
+  expect(await settle(claim)).toBeUndefined();
+  tabs.set("t", "held");
+  const before = Date.now();
+  // Nothing to wait for while the user has it.
+  expect(await settle(session.claim())).toBeUndefined();
+  expect(Date.now() - before).toBeLessThan(500);
+  tabs.set("t", "live");
+  expect((await settle(session.claim()))?.card).toBe(1);
+});
+
+it("forgets a picture soon after the last question, also while the next one is being taken", async () => {
+  const { tabs, session, work } = start();
+  await work("t");
+  await settle(session.look(ask()));
+  tabs.gate = new Promise(() => undefined);
+  await pass(3100);
+  tabs.gate = undefined;
+  const asked = session.look(ask({ version: "x", seen: "t.t" }));
+  await pass(1);
+  const answer = await settle(asked);
+  expect(answer.picture).toBeUndefined();
+});
+
 it("ends a question when the same viewer asks another", async () => {
   const { session, work } = start();
   await work("t", "1");
   const { version, seen } = await settle(session.look(ask()));
   const old = session.look(ask({ version, seen }));
   await pass(100);
-  expect(session.isWatched).toBe(true);
+  expect(await settle(session.glance())).toMatchObject({ isWatched: true });
   void session.look(ask({ left: "hidden" }));
   await pass(20);
   await old;
-  expect(session.isWatched).toBe(false);
+  expect(await settle(session.glance())).toMatchObject({ isWatched: false });
+});
+
+it("says what there is to see without taking a picture", async () => {
+  const { tabs, session, work } = start();
+  expect(await settle(session.glance())).toEqual({ card: 0, isOver: true, isWatched: false });
+  await work("one", "1", "One");
+  await work("two", "1", "Two");
+  await pass(300);
+  const view = { id: "two", title: "Two", kind: "tab", place: 2, count: 2 };
+  expect(await settle(session.glance())).toMatchObject({ card: 1, isOver: false, view });
+  tabs.set("two", "held");
+  await pass(300);
+  expect((await settle(session.glance())).view).toBeUndefined();
+  expect(tabs.looks).toBe(0);
+  await pass(91_000);
+  expect(await settle(session.glance())).toEqual({ card: 1, isOver: true, isWatched: false });
 });
 
 it("leaves the card as it is for a moment when the last tab is closed, then the work is over", async () => {

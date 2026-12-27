@@ -28,9 +28,9 @@ _**1× real time**, 1 min 37 s · 119 steps in 16 batches · Gemini Helium · 1.
 
 You need Node.js 22+ and Chrome 116+ (or another Chromium browser), Firefox 140+, or Zen based on Firefox 140+.
 
-**1. Get the files.** Download **`vixi-chrome-1.4.0.zip`** from the
+**1. Get the files.** Download **`vixi-chrome-1.5.0.zip`** from the
 [latest release](https://github.com/AradHajari/vixi-chrome/releases/latest) and unpack it somewhere it can stay. It has
-both extensions and the MCP server. (`vixi-browser-firefox-1.4.0.zip` is the Firefox/Zen add-on alone, without the
+both extensions and the MCP server. (`vixi-browser-firefox-1.5.0.zip` is the Firefox/Zen add-on alone, without the
 server.)
 
 Or build from source:
@@ -96,6 +96,17 @@ scripted actions still work. Other tabs can go on using it.
 To hide the bar on macOS, quit Chrome and start it with
 `open -a "Google Chrome" --args --silent-debugger-extension-api`. That hides it for every extension, so do it only if
 you trust all of yours.
+
+## Watch it live
+
+In T3 Code and Vixi, the chat shows the tab your agent is in: the real picture, with Vixi's border, cursor and bar.
+Several tabs make a stack. Click the picture to go to the tab. Take over, or open a page Vixi may not read, and it's gone
+from the card at once.
+
+Add the variable `VIXI_PREVIEW_HOST` with the value `t3` to the server in **Settings → Tools**. With
+[Vixi Computer Use](https://github.com/AradHajari/vixi-computer), windows of other apps are in the same stack, and a small
+floating window has the picture while you're elsewhere. Not in Firefox and Zen yet.
+[How it works](docs/PREVIEW.md).
 
 ## See it work
 
@@ -213,7 +224,7 @@ claude mcp add vixi-chrome -- ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -i ~
 ## Development
 
 ```sh
-npm test                   # 445 unit tests
+npm test                   # 484 unit tests
 npm run test:e2e           # 49 end-to-end tests in Chromium, with the real server
 npm run bench:tasks        # the scripted benchmark
 npm run bench:agents       # the same with a real agent (needs Google's agy CLI; a fresh run costs about $7)

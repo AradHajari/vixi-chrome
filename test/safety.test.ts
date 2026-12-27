@@ -589,6 +589,7 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
         },
       ],
       run: () => "run",
+      waitForTabs: async () => undefined,
       invoke: async (_deviceId: string, tool: string, args: Record<string, unknown>) => {
         if (tool === "browser.open") {
           const next = args.url === "https://a.test" ? 101 : 102;

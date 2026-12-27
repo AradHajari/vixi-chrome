@@ -77,7 +77,7 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
   };
 
   return {
-    /** {tab, hash?, sharp?, ms} → {state: "live", hash, sharp, mime?, data?} | {state: "held" | "private" | "gone" | "busy"} */
+    /** {tab, hash?, sharp?, ms} → {state: "live", hash, sharp, mime?, data?, width?} | {state: "held" | "private" | "gone" | "busy"} */
     "browser.look": async (args: ToolArgs, ctx: ToolContext) => {
       await workspace.load();
       const id = num(args.tab);
@@ -102,11 +102,12 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
           // The user may have had the tab, or the page gone elsewhere, while the picture was made.
           const after = await chrome.tabs.get(id).catch(() => null);
           const isValid =
-            after?.url === tab!.url &&
-            standing(d, after!) === "on" &&
+            after !== null &&
+            after.url === tab!.url &&
+            standing(d, after) === "on" &&
             workspace.turns === turns &&
             !workspace.isBare(id);
-          if (picture && isValid) return { state: "live", ...picture };
+          if (picture && isValid) return { state: "live", ...picture, width: after.width };
           isSame = picture === undefined && isValid;
         }
         if (Date.now() >= until)
