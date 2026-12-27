@@ -235,8 +235,9 @@
           transition: none;
         }
       }
-      [data-state="held"] #stage,
-      [data-state="private"] #stage {
+      /* A card that has not had a picture yet. One that has keeps its height, so nothing moves under the user's hand. */
+      [data-state="held"] #stage:not([style]),
+      [data-state="private"] #stage:not([style]) {
         height: 176px;
         max-height: var(--most, 560px);
         aspect-ratio: auto;

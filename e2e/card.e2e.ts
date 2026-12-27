@@ -81,11 +81,14 @@ it("shows them all, and the one that is picked until the user follows again", as
 
 it("has no picture of a tab the user has taken, wherever there was one", async () => {
   const card = chat.card(0);
+  const before = (await card.locator("#stage").boundingBox())!;
   await press("Fixture widgets", "takeover");
   await until(
     async () => (await card.locator("#held").isVisible()) && (await pictures(card)) === 0,
   );
   expect(await text(card, "#held")).toContain("You’re in control");
+  // Nothing in the chat moves.
+  expect((await card.locator("#stage").boundingBox())!.height).toBeCloseTo(before.height, 0);
   await card.locator("#count").click();
   await until(async () => (await card.locator("#grid img").count()) === 2);
   await card.locator("#close").click();

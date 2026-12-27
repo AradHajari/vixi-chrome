@@ -521,7 +521,8 @@ function build(): Api {
           mount();
           handoffSite.textContent = location.hostname;
           handoffText.textContent = m.message
-            ? th("yourTurnMsg", m.message.slice(0, 300))
+            ? // The sentence goes on after it.
+              th("yourTurnMsg", m.message.slice(0, 300).replace(/[\s.!。]+$/, ""))
             : th("yourTurn");
           handoff.hidden = m.open === false;
           break;

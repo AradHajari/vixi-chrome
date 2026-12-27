@@ -1059,7 +1059,11 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       inputSchema: schema(
         {
           ...withTab,
-          message: { type: "string", description: "What the user should do." },
+          message: {
+            type: "string",
+            description:
+              "What the user should do, in a few words. That they then click Continue is said for you.",
+          },
           timeoutMs: { type: "number", description: "Default 300000." },
         },
         ["message"],
