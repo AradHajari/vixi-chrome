@@ -8,7 +8,7 @@ import { request } from "node:http";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Bridge, RPC_PATH } from "./bridge";
+import { Bridge, RETURN_MS, RPC_PATH } from "./bridge";
 import { createLanes } from "./lanes";
 import { createPreviewApp, isPerCall } from "../preview/app";
 import type { Look, Source, View, Wish } from "../preview/session";
@@ -20,9 +20,6 @@ import { Views } from "./views";
 declare const __VIXI_MCP_VERSION__: string | undefined;
 export const VERSION = typeof __VIXI_MCP_VERSION__ === "string" ? __VIXI_MCP_VERSION__ : "dev";
 export const DEFAULT_PORT = 19989;
-/** After taking the port, how long browser calls wait for the extension to reconnect (its backoff is 1–15 s). */
-const RECONNECT_WAIT_MS = 20_000;
-const NO_BROWSER_TOOLS = new Set(["chrome_status", "chrome_connect", "chrome_set_default"]);
 
 export interface BridgeFile {
   pid: number;
@@ -208,7 +205,6 @@ export function createServer(
   const sessionId = randomUUID();
   const file = join(store.dir, "bridge.json");
   let owner = false;
-  let ownedAt = 0;
 
   bridge.setRpc({
     secret,
@@ -331,7 +327,6 @@ export function createServer(
     const st = await bridge.start();
     if (st.kind === "listening") {
       owner = true;
-      ownedAt = Date.now();
       writeOwner();
       log(`owning the Chrome bridge on port ${bridge.port}`);
     } else if (st.kind === "inuse") {
@@ -358,23 +353,13 @@ export function createServer(
       claiming = null;
     }));
 
-  /** Runs a tool on the port owner; a browser call soon after taking the port first gives the extension time to reconnect. */
-  const runLocal = async (
+  /** Runs a tool on the port owner. */
+  const runLocal = (
     t: ToolDef,
     args: Record<string, unknown>,
     signal?: AbortSignal,
-    callerSessionId?: string,
-  ) => {
-    const wait = ownedAt + RECONNECT_WAIT_MS - Date.now();
-    if (
-      wait > 0 &&
-      !NO_BROWSER_TOOLS.has(t.name) &&
-      store.read().devices.length &&
-      !bridge.devices().some((d) => d.online)
-    )
-      await bridge.waitForOnline(wait, signal);
-    return t.run(args, signal, callerSessionId ?? sessionId);
-  };
+    callerSessionId: string = sessionId,
+  ) => t.run(args, signal, callerSessionId);
 
   const asProxy = (name: string, r: CallResult, o: BridgeFile): CallResult => {
     if (name !== "chrome_status" || r.content[0]?.type !== "text") return r;
@@ -410,7 +395,7 @@ export function createServer(
           `Port ${port} is held by a program that is not a vixi-chrome owner. Set VIXI_CHROME_PORT to a free port (the extension must then be re-paired).`,
         );
       }
-      const timeoutMs = toolTimeoutMs(t.name, args) + RECONNECT_WAIT_MS + 10_000;
+      const timeoutMs = toolTimeoutMs(t.name, args) + RETURN_MS + 10_000;
       for (let attempt = 0; attempt < 2; attempt++) {
         const r = await forward(o, t.name, args, timeoutMs, signal, sessionId);
         switch (r.kind) {

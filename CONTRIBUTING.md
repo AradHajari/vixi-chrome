@@ -29,7 +29,7 @@ Chromium with the extension already paired.
 npm run format:check  # npm run format fixes it
 npm run typecheck
 npm run build:all
-npm test              # 495 unit tests in v1.5.0
+npm test              # 500 unit tests in v1.5.0
 npm run test:e2e      # 49 end-to-end tests, Chromium only
 ```
 

@@ -17,6 +17,7 @@ const browser = () => {
   const bridge = {
     state: { kind: "listening" },
     run: () => state.run,
+    waitForReturn: async () => undefined,
     waitForTabs: async () => true,
     devices: () => [{ deviceId: "d", online: !!state.run, tabs: state.run ? state.tabs : [] }],
     invoke: async (_: string, tool: string, args: object): Promise<ToolOutcome> => {

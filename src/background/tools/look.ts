@@ -13,6 +13,9 @@ import { assertScriptable, sleep } from "./tabs";
 
 /** Between two pictures: the connection has room for the agent's answers too. */
 const FRAME_MS = 40;
+const QUALITY = 90;
+/** Of a tab whose frames are too large to send. */
+const LOW_QUALITY = 60;
 /** How long the tab has to look the same before the picture with every pixel is worth its size. */
 const STILL_MS = 600;
 /** How often to see whether Vixi still has the tab, and to try again when there is no telling what it looks like. */
@@ -65,16 +68,24 @@ class Cast {
   constructor(
     private readonly url: string | undefined,
     private readonly turns: number,
-    readonly px: number,
+    private readonly px: number,
   ) {}
 
   suits(url: string | undefined, turns: number, px: number): boolean {
-    return !this.isOver && this.url === url && this.turns === turns && this.px >= px;
+    return !this.isOver && this.url === url && this.turns === turns && this.px === px;
   }
 
   take(data: string): void {
-    if (data === this.frame?.data) return;
+    if (!this.isOn || this.isOver || data === this.frame?.data) return;
     this.frame = { data, hash: hashOf(data), since: Date.now() };
+    for (const wake of [...this.waiting]) wake();
+  }
+
+  /** No frame of it is to be seen any more. */
+  end(): void {
+    clearTimeout(this.timer);
+    this.isOver = true;
+    this.frame = undefined;
     for (const wake of [...this.waiting]) wake();
   }
 
@@ -91,34 +102,43 @@ class Cast {
     });
   }
 
-  /** `end` follows unless this is called again in time. */
-  keep(end?: () => void): void {
+  /** `stop` follows unless this is called again in time. */
+  keep(stop: () => void): void {
     clearTimeout(this.timer);
-    this.timer = end && setTimeout(end, LINGER_MS);
+    this.timer = setTimeout(stop, LINGER_MS);
   }
 }
 
 export function lookTools(d: ToolDeps): Record<string, ToolFn> {
   const { cdp, workspace } = d;
   const casts = new Map<number, Cast>();
+  /** Tabs whose frames have been too large. */
+  const heavy = new Set<number>();
 
   cdp.listen((id, method, params) => {
     const cast = casts.get(id);
     if (!cast) return;
     // Another page: what is still on its way may be of the one before.
     if (method === "Page.frameNavigated" && !(params.frame as { parentId?: string }).parentId)
-      cast.isOver = true;
+      cast.end();
     if (method !== "Page.screencastFrame") return;
-    if (cast.isOn) cast.take(params.data as string);
+    // For a moment, for a screenshot of the agent's, Vixi's border may be off the page.
+    if (!workspace.isBare(id)) cast.take(params.data as string);
     // Without this Chrome sends no more.
     const { sessionId } = params;
-    cdp.peek(id, "Page.screencastFrameAck", { sessionId }).catch(() => (cast.isOver = true));
+    cdp.peek(id, "Page.screencastFrameAck", { sessionId }).catch(() => cast.end());
   });
-  cdp.onDetach((id) => casts.delete(id));
+  const drop = (id: number) => {
+    casts.get(id)?.end();
+    casts.delete(id);
+  };
+  cdp.onDetach((id) => {
+    drop(id);
+    heavy.delete(id);
+  });
 
   const stop = async (id: number) => {
-    casts.get(id)?.keep();
-    casts.delete(id);
+    drop(id);
     await cdp.peek(id, "Page.stopScreencast", {}).catch(() => undefined);
   };
   const castOf = async (tab: chrome.tabs.Tab, px: number): Promise<Cast> => {
@@ -126,19 +146,22 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
     let cast = casts.get(id);
     if (!cast?.suits(tab.url, workspace.turns, px)) {
       const mine = new Cast(tab.url, workspace.turns, px);
-      cast?.keep();
+      cast?.end();
       casts.set(id, (cast = mine));
       mine.ready = (async () => {
         // It may still run, also from before the extension was started again.
         await cdp.peek(id, "Page.stopScreencast", {}).catch(() => undefined);
+        // Nobody would stop it.
+        if (mine.isOver) throw new Error("no longer wanted");
         mine.isOn = true;
+        const quality = heavy.has(id) ? LOW_QUALITY : QUALITY;
         const size = { maxWidth: px, maxHeight: MOST_PX };
-        await cdp.peek(id, "Page.startScreencast", { format: "jpeg", quality: 90, ...size });
+        await cdp.peek(id, "Page.startScreencast", { format: "jpeg", quality, ...size });
       })();
     }
     cast.keep(() => void (casts.get(id) === cast && stop(id)));
     await cast.ready.catch((e: unknown) => {
-      cast.isOver = true;
+      cast.end();
       throw e;
     });
     return cast;
@@ -159,33 +182,33 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
 
   /** A picture that is not the one `seen`, if there is one within `ms`. */
   const next = async (
-    tab: chrome.tabs.Tab,
-    px: number,
+    id: number,
+    cast: Cast,
     seen: { hash: string; sharp: boolean },
     ms: number,
   ) => {
     const end = Date.now() + ms;
-    const cast = await castOf(tab, px);
     for (;;) {
       const { frame } = cast;
+      if (frame && frame.data.length > MAX_SIZE) {
+        heavy.add(id);
+        cast.end();
+        throw new Error("too large to send");
+      }
       const hash = await frame?.hash;
+      if (cast.isOver) throw new Error("another page, or another turn");
       let wait = end - Date.now();
       if (frame && hash !== seen.hash) {
         const rest = cast.sentAt + FRAME_MS - Date.now();
         if (rest <= 0) {
           cast.sentAt = Date.now();
-          const { data } = frame;
-          return {
-            hash,
-            sharp: false,
-            ...(data.length > MAX_SIZE ? {} : { mime: "image/jpeg", data }),
-          };
+          return { hash, sharp: false, mime: "image/jpeg", data: frame.data };
         }
         wait = rest;
       } else if (frame && !seen.sharp) {
         const still = frame.since + STILL_MS - Date.now();
         if (still <= 0) {
-          const picture = await sharpest(tab.id!, seen.hash);
+          const picture = await sharpest(id, seen.hash);
           // Otherwise it has moved again, and that is on its way.
           if (cast.frame === frame) return picture;
           continue;
@@ -194,7 +217,8 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
       }
       if (wait > 0) await cast.next(wait);
       else if (frame) return undefined;
-      else throw new Error("no frame yet");
+      // Chrome draws nothing by itself, as nothing moves.
+      else cast.take(await capture(id, { format: "jpeg", quality: QUALITY }));
     }
   };
 
@@ -216,16 +240,19 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
           return { state: now ?? "gone" };
         }
         // Under a dialog nothing moves, and Chrome takes no pictures.
-        let isSame = cdp.hasLog(id) && !!cdp.log(id).dialog;
-        if (!isSame && !workspace.isBare(id) && cdp.isAttached(id)) {
+        const isPaused = cdp.hasLog(id) && !!cdp.log(id).dialog;
+        let isSame = isPaused;
+        if (!isPaused && !workspace.isBare(id) && cdp.isAttached(id)) {
           watched(id);
           const { turns } = workspace;
           const ms = Math.min(CHECK_MS, Math.max(0, until - Date.now()));
           // It fails on a page that is just being replaced.
-          const picture = await next(tab!, px, seen, ms).catch(() => null);
+          const cast = await castOf(tab!, px).catch(() => undefined);
+          const picture = cast && (await next(id, cast, seen, ms).catch(() => null));
           // The user may have had the tab, or the page gone elsewhere, while the picture was made.
           const after = await chrome.tabs.get(id).catch(() => null);
           const isValid =
+            cast?.isOver === false &&
             after !== null &&
             after.url === tab!.url &&
             standing(d, after) === "on" &&
@@ -236,7 +263,7 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
         }
         if (Date.now() >= until)
           return isSame && seen.hash ? { state: "live", ...seen } : { state: "busy" };
-        if (!isSame) await sleep(AGAIN_MS, ctx.signal);
+        if (isPaused || !isSame) await sleep(isPaused ? CHECK_MS : AGAIN_MS, ctx.signal);
       }
     },
     "browser.show": async (args: ToolArgs) => {

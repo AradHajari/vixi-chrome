@@ -155,7 +155,8 @@ class Feed {
   state: Look["state"] = "busy";
   private seen: Seen | undefined;
   private until = 0;
-  private px = 0;
+  /** Who looks, until when, and how many pixels across they can show. */
+  private readonly askers = new Map<string, { readonly until: number; readonly px: number }>();
   private isRunning = false;
   private answeredAt = 0;
   private forget: ReturnType<typeof setTimeout> | undefined;
@@ -178,19 +179,29 @@ class Feed {
     this.abort = new AbortController();
     this.seen = this.picture = this.name = undefined;
     this.state = "busy";
-    this.until = this.px = 0;
+    this.until = 0;
+    this.askers.clear();
   }
 
-  /** Asks for pictures for the next `ms`, and for one at least. Of all who look, the one with the most pixels counts. */
-  want(ms: number, px = PX): void {
-    this.px = Math.max(this.px, px);
-    this.until = Math.max(this.until, Date.now() + ms);
+  /** Asks for pictures for the next `ms`, and for one at least. */
+  want(asker: string, ms: number, px = PX): void {
+    const until = Date.now() + ms;
+    this.askers.delete(asker);
+    this.askers.set(asker, { until, px });
+    this.until = Math.max(this.until, until);
     clearTimeout(this.forget);
     this.forget = setTimeout(() => this.drop(), this.until - Date.now() + LINGER_MS);
     if (this.isRunning) return;
     this.isRunning = true;
     this.answeredAt = performance.now();
     void this.run().finally(() => (this.isRunning = false));
+  }
+
+  /** Of all who look, the one with the most pixels counts. Of those who no longer do, the last if there is nobody else. */
+  private get px(): number {
+    for (const [asker, { until }] of this.askers)
+      if (until < Date.now() && this.askers.size > 1) this.askers.delete(asker);
+    return Math.max(...[...this.askers.values()].map(({ px }) => px));
   }
 
   private async run(): Promise<void> {
@@ -318,7 +329,7 @@ export class PreviewSession {
         return { card, views: [...this.names.values()] };
       }
       if (isLate) return undefined;
-      feed?.want(LINGER_MS);
+      feed?.want("", LINGER_MS);
       await this.change(REFRESH_MS);
     }
   }
@@ -413,7 +424,7 @@ export class PreviewSession {
       return versioned({ state: "idle", views: [last!], view: last!.id, current: last!.id });
     const view = this.stack.find((v) => v.id === ask.view) ?? current;
     const feed = view.state === "live" ? this.feed(view) : undefined;
-    feed?.want(ask.small ? 0 : LINGER_MS, ask.px);
+    feed?.want(ask.viewer, ask.small ? 0 : LINGER_MS, ask.px);
     const about = {
       views: this.stack.map((v) => this.shown(v)),
       view: view.id,

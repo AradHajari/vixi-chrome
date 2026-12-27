@@ -621,7 +621,6 @@
         $("prev").hidden = $("next").hidden = $("count").hidden = isGrid;
         $("count").textContent = say("count", { n: views.indexOf(view) + 1, m: views.length });
         $("close").hidden = !isGrid;
-        $("full").hidden = !canFill || (isFull ? hasOwnExit : isGrid || isAway);
         $("follow").hidden = isGrid || !picked || picked === now.current;
         $("held").hidden = !isAway;
         if (isAway) {
@@ -629,6 +628,7 @@
           $("held").children[1].textContent = say(state + "More");
         }
         const image = isAway || isGrid ? undefined : picture?.image;
+        $("full").hidden = !canFill || (isFull ? hasOwnExit : !image);
         for (const old of $("stage").querySelectorAll("img")) if (old !== image) old.remove();
         if (image) {
           image.classList.toggle("old", isOther);
@@ -688,7 +688,7 @@
         const { views = [] } = boot;
         if (now.state === "live") now = { ...now, state: "lost", version: "" };
         else if (!now.state && views.length)
-          now = { ...now, state: "lost", views, view: views.at(-1).id };
+          now = { ...now, state: views.at(-1).hidden ?? "lost", views, view: views.at(-1).id };
         draw();
       }
 
@@ -733,8 +733,7 @@
             isFailing = true;
             const silent = Date.now() - answeredAt;
             const isStopped = /not running|unknown resource/i.test(message);
-            // A card that has never had an answer is soon a line, until it has one.
-            const isGone = silent > (isStopped || !isKnown ? LOST_MS : OVER_MS);
+            const isGone = silent > (isStopped ? LOST_MS : OVER_MS);
             if (isGone || (isStopped && !isKnown)) {
               isOver = isStopped;
               now = { ...now, state: "done", views: [...names.values()], version: "" };

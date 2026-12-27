@@ -298,8 +298,12 @@ it("asks for as many pixels as the largest screen that shows it", async () => {
   tabs.pictures.set("t", "two");
   await pass(1200);
   expect(tabs.px).toBe(2400);
-  await pass(5000);
-  await looking("phone", 1200);
+  // The large one has gone, and the small one goes on.
+  for (let i = 0; i < 5; i++) {
+    tabs.pictures.set("t", `more ${i}`);
+    await looking("phone", 1200);
+    await pass(500);
+  }
   expect(tabs.px).toBe(1200);
 });
 

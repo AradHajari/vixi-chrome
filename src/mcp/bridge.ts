@@ -22,6 +22,8 @@ const MAX_RPC_BODY = 80 * 1024 * 1024;
 const GRACE_MS = 5_000;
 /** The longest a call waits for the tabs of a browser that has just connected. */
 const TABS_MS = 2_000;
+/** The longest a call waits for a browser to connect again: the extension tries after 1 to 15 s. */
+export const RETURN_MS = 20_000;
 
 const WORK = ["on", "held", "private"] as const;
 export type Work = (typeof WORK)[number];
@@ -202,6 +204,9 @@ export class Bridge {
     maxPayload: 16 * 1024 * 1024,
     handleProtocols: (protocols) => (protocols.has(SUBPROTOCOL_V2) ? SUBPROTOCOL_V2 : false),
   });
+  private startedAt = 0;
+  /** When each browser was last there. */
+  private readonly leftAt = new Map<string, number>();
   private nextId = 0;
   private rpc: RpcRoute | null = null;
   /** Whoever waits for a browser to connect, or to say which tabs it has. */
@@ -247,6 +252,7 @@ export class Bridge {
         const addr = this.server.address();
         const port = typeof addr === "object" && addr ? addr.port : this.o.port;
         this.state = { kind: "listening", port };
+        this.startedAt = Date.now();
         this.log(`bridge: listening on http://127.0.0.1:${port}`);
         resolve(this.state);
       };
@@ -277,9 +283,16 @@ export class Bridge {
     this.state = { kind: "starting" };
   }
 
-  /** Resolves true once a browser is connected, false after `ms` or as soon as `signal` aborts. */
-  waitForOnline(ms: number, signal?: AbortSignal): Promise<boolean> {
-    return this.until(() => this.live.size > 0, ms, signal);
+  /**
+   * Waits for a browser, or without `deviceId` for any, that is about to connect again: it was there a moment ago, or this
+   * server has only just taken over. An update of the extension or of the server takes no longer.
+   */
+  async waitForReturn(deviceId?: string, signal?: AbortSignal): Promise<void> {
+    const paired = this.o.store.read().devices.map((d) => d.deviceId);
+    const meant = deviceId === undefined ? paired : paired.filter((id) => id === deviceId);
+    const left = Math.max(...meant.map((id) => this.leftAt.get(id) ?? this.startedAt));
+    const isBack = () => meant.some((id) => this.live.has(id));
+    if (!isBack()) await this.until(isBack, left + RETURN_MS - Date.now(), signal);
   }
 
   /**
@@ -288,11 +301,13 @@ export class Bridge {
    */
   async waitForTabs(deviceId: string, signal?: AbortSignal): Promise<boolean> {
     const live = () => this.live.get(deviceId);
-    await this.until(() => !live() || !!live()!.tabs, TABS_MS, signal);
-    return !!live()?.tabs;
+    const isKnown = () => !!live()?.tabs && !!live()!.tools.length;
+    await this.until(() => !live() || isKnown(), TABS_MS, signal);
+    return isKnown();
   }
 
   private async until(is: () => boolean, ms: number, signal?: AbortSignal): Promise<boolean> {
+    if (ms <= 0) return is();
     const late = AbortSignal.timeout(ms);
     const over = signal ? AbortSignal.any([signal, late]) : late;
     while (!is() && !over.aborted)
@@ -518,6 +533,7 @@ export class Bridge {
     ws.on("close", () => {
       if (this.live.get(deviceId) !== me) return;
       this.live.delete(deviceId);
+      this.leftAt.set(deviceId, Date.now());
       this.failPending(me, "The browser disconnected.");
       this.wake();
       this.log(`bridge: browser ${deviceId} disconnected`);

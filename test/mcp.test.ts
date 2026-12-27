@@ -384,9 +384,11 @@ describe("vixi-chrome MCP bridge", () => {
     while (srv.bridge.devices().some((d) => d.online)) await new Promise((r) => setTimeout(r, 5));
     // Waiting for the browser to come back ends with the call, not 15 s later.
     const waiting = new AbortController();
-    const wait = srv.bridge.waitForOnline(60_000, waiting.signal);
+    const start = Date.now();
+    const wait = srv.bridge.waitForReturn(deviceId, waiting.signal);
     waiting.abort();
-    expect(await wait).toBe(false);
+    await wait;
+    expect(Date.now() - start).toBeLessThan(5000);
   });
 
   it("passes a client's cancellation on to the browser and sends no response", async () => {
@@ -451,6 +453,28 @@ describe("vixi-chrome MCP bridge", () => {
     const { invokes } = await second;
     expect((await call).content[0]!.text).toMatch(/no open tab/);
     expect(invokes).toHaveLength(0);
+  });
+
+  it("waits for the browser of the session that has gone for a moment, also when another one is there", async () => {
+    const answer = () => ({ ok: true, result: { tab: "7" }, truncated: false });
+    const { port } = srv.bridge;
+    const join = async () => {
+      const paired = (await (await pair(await mintCode())).json()) as { token: string };
+      return () => connectExtension(paired.token, answer, port, { run: "1" });
+    };
+    const [other, mine] = [await join(), await join()];
+    const { invokes: elsewhere } = await other();
+    const first = await mine();
+    const { deviceId } = srv.bridge.devices().at(-1)!;
+    await callTool("chrome_open", { url: "https://docs.example/", deviceId });
+    first.ws.close();
+    while (srv.bridge.devices().every((d) => d.online)) await new Promise((r) => setTimeout(r, 5));
+    const calls = [callTool("chrome_snapshot"), callTool("chrome_tabs", { deviceId })];
+    await new Promise((r) => setTimeout(r, 50));
+    const { invokes } = await mine();
+    for (const r of await Promise.all(calls)) expect(r.isError).toBeFalsy();
+    expect(invokes.map((i) => i.tool).sort()).toEqual(["browser.snapshot", "browser.tabs"]);
+    expect(elsewhere).toHaveLength(0);
   });
 
   it("does nothing in a tab before the browser has said which ones it has", async () => {

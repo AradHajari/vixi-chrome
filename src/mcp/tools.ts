@@ -101,6 +101,8 @@ export function resolveTarget(input: {
   return withTab(chosen);
 }
 
+const JUST_CONNECTED = "busy: the browser has only just connected. Try again in a moment.";
+
 const text = (s: string, isError = false): CallResult => ({
   content: [{ type: "text", text: s }],
   ...(isError ? { isError: true } : {}),
@@ -378,9 +380,9 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
   };
 
   /** The browser with the session's own tab, or with its last one: that need not be the default browser. */
-  const homeOf = (sessionId: string, tab?: string | number): string | undefined => {
+  const homeOf = (sessionId: string, tab?: string | number, isAway = false): string | undefined => {
     const homes = bridge.devices().flatMap(({ online, deviceId }) => {
-      if (!online) return [];
+      if (!online && !isAway) return [];
       const { current, owned, turn } = sessionState(sessionId, deviceId);
       const tabs = current === undefined ? owned : [current, ...owned];
       return (tab === undefined ? tabs.length : tabs.includes(Number(tab)))
@@ -438,24 +440,30 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
               : undefined,
         tab,
       });
+    // Its browser may have gone just now, and be about to come back: no other is taken for it meanwhile.
+    const named = args.deviceId ? findDevice(bridge.devices(), String(args.deviceId)) : undefined;
+    const home = isTab && opts.sessionId ? homeOf(opts.sessionId, tab, true) : undefined;
+    await bridge.waitForReturn(named && "deviceId" in named ? named.deviceId : home, signal);
     // A title may be that of a tab in any browser.
-    if (!isTab && opts.tabArg !== false && !args.deviceId)
-      await Promise.all(
-        bridge.devices().map((d) => d.online && bridge.waitForTabs(d.deviceId, signal)),
-      );
+    if (!isTab && opts.tabArg !== false && !args.deviceId) {
+      const online = bridge.devices().filter((d) => d.online);
+      const known = await Promise.all(online.map((d) => bridge.waitForTabs(d.deviceId, signal)));
+      if (known.includes(false)) return text(JUST_CONNECTED, true);
+    }
     let target = find();
     // Until a browser has said which tabs it has, every number that the session remembers may be another tab's. Then it may
     // turn out that another browser is meant.
     let known: string | undefined;
     while (!("error" in target) && target.deviceId !== known) {
-      if (!(await bridge.waitForTabs(target.deviceId, signal))) break;
-      known = target.deviceId;
+      const { deviceId } = target;
+      const isKnown = await bridge.waitForTabs(deviceId, signal);
       target = find();
+      if (isKnown) known = deviceId;
+      else if ("error" in target || target.deviceId === deviceId) break;
     }
     if ("error" in target) return text(target.error, true);
     const isKnown = target.deviceId === known;
-    if (!isKnown && opts.tabArg !== false)
-      return text("busy: the browser has only just connected. Try again in a moment.", true);
+    if (!isKnown && opts.tabArg !== false) return text(JUST_CONNECTED, true);
     const payload = { ...extArgs };
     const st = opts.sessionId ? sessionState(opts.sessionId, target.deviceId) : null;
     const explicitTab = opts.tabArg !== false && tab !== undefined;

@@ -589,6 +589,7 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
         },
       ],
       run: () => "run",
+      waitForReturn: async () => undefined,
       waitForTabs: async () => true,
       invoke: async (_deviceId: string, tool: string, args: Record<string, unknown>) => {
         if (tool === "browser.open") {
@@ -639,6 +640,7 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
       state: { kind: "listening", port: 19989 },
       devices: () => [device("main"), device("second")],
       run: () => "run",
+      waitForReturn: async () => undefined,
       waitForTabs: async () => true,
       invoke: async (deviceId: string, tool: string, args: Record<string, unknown>) => {
         calls.push(`${deviceId} ${tool} ${args.tab ?? ""}`.trim());
@@ -686,6 +688,7 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
           return { deviceId, label: deviceId, online: true, tabs };
         }),
       run: (deviceId: string) => runs[deviceId],
+      waitForReturn: async () => undefined,
       waitForTabs: async (deviceId: string) => {
         if (!known[deviceId]) {
           calls.push(`${deviceId} waited for`);
@@ -716,6 +719,12 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
     expect(await run("chrome_snapshot", { tab: "Shop" })).toEqual(inMain);
     await run("chrome_open", { url: "https://a.test", deviceId: "second" });
     expect(await run("chrome_snapshot", {})).toEqual(["second browser.snapshot 8"]);
+    // One that does not say what it has may have a shop too.
+    delete known.main;
+    const { waitForTabs } = bridge;
+    bridge.waitForTabs = async (deviceId) => deviceId !== "main" && waitForTabs(deviceId);
+    expect(await run("chrome_snapshot", { tab: "Shop" })).toEqual([]);
+    bridge.waitForTabs = waitForTabs;
     // Both are started again. The session's tabs are gone, and no other is taken for one of them.
     delete known.main;
     delete known.second;
