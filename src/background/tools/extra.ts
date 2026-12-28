@@ -215,6 +215,9 @@ export async function runBatch(
   let acted: { since: number; actedAt?: number } | undefined; // until a step has waited for the page (settle.ts)
   // Each step reports where the tab is; say it again only when it changed (a long batch repeated it for every click).
   let page = "";
+  const enter = (step: number, tab: unknown) => {
+    if (tab != null && Number.isInteger(Number(tab))) ctx.enter?.(Number(tab), step);
+  };
   const samePage = (result: unknown) => {
     if (!result || typeof result !== "object" || Array.isArray(result)) return result;
     const { url, title, ...rest } = result as Record<string, unknown>;
@@ -249,6 +252,7 @@ export async function runBatch(
     };
     if (tool === "browser.screenshot" && pictures > MAX_PICTURES)
       return refused("invalid", "too many pictures for one batch: take the rest in another");
+    if (i > 0) enter(i, stepArgs.tab);
     const before = lastRequest();
     const more = i < steps.length - 1;
     const batch: ToolContext["batch"] = { more, ...acted };
@@ -283,14 +287,15 @@ export async function runBatch(
       r.error?.code === "outcome_unknown";
     if (held || (!r.ok && args.continueOnError !== true)) break;
   }
-  const snapshot =
-    args.snapshot === true && !held
-      ? await outline(
-          tools,
-          { ...inTab, interactiveOnly: args.interactiveOnly },
-          { ...ctx, batch: { more: false, ...acted } },
-        )
-      : undefined;
+  const withSnapshot = args.snapshot === true && !held;
+  if (withSnapshot) enter(steps.length, tab);
+  const snapshot = withSnapshot
+    ? await outline(
+        tools,
+        { ...inTab, interactiveOnly: args.interactiveOnly },
+        { ...ctx, batch: { more: false, ...acted } },
+      )
+    : undefined;
   return {
     ok: results.length === steps.length && results.every((r) => r.ok),
     results,

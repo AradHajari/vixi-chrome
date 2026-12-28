@@ -57,7 +57,11 @@ interface Live {
   tools: string[];
   extensionVersion: string;
   pending: Map<number, (o: ToolOutcome) => void>;
+  /** By the call's id: who wants to know in which tab a step of it starts. */
+  entering: Map<string, OnEnter>;
 }
+
+type OnEnter = (tab: number, step: number) => void;
 
 export interface DeviceView {
   deviceId: string;
@@ -213,6 +217,8 @@ export class Bridge {
   private rpc: RpcRoute | null = null;
   /** Whoever waits for a browser to connect, or to say which tabs it has. */
   private waiters = new Set<() => void>();
+  /** A browser has said which tabs it has. */
+  onTabs?: (deviceId: string) => void;
 
   constructor(private o: BridgeOptions) {
     this.server = createServer((req, res) => void this.http(req, res));
@@ -350,6 +356,11 @@ export class Bridge {
   /** The browser's run, if it is connected and has said so. */
   run(deviceId: string): string | undefined {
     return this.live.get(deviceId)?.run;
+  }
+
+  /** A tab of a browser that is connected, as it was last heard of. */
+  tab(deviceId: string, tabId: number): Tab | undefined {
+    return this.live.get(deviceId)?.tabs?.find((t) => t.tabId === tabId);
   }
 
   /** Whether the browser is connected and can show what its tabs look like. Firefox cannot. */
@@ -537,6 +548,7 @@ export class Bridge {
       tools: [],
       extensionVersion: "",
       pending: new Map(),
+      entering: new Map(),
     };
     this.live.set(deviceId, me);
     if (previous) {
@@ -585,7 +597,13 @@ export class Bridge {
       if (m.method === "tabs.update") {
         l.tabs = (Array.isArray(p.tabs) ? p.tabs : []).flatMap((t) => toTab(t) ?? []);
         if (typeof p.run === "string") l.run = p.run;
+        if (this.live.get(deviceId) === l) this.onTabs?.(deviceId);
         this.wake();
+        return;
+      }
+      if (m.method === "tool.enter") {
+        if (Number.isInteger(p.tab) && Number.isInteger(p.step))
+          l.entering.get(String(p.call_id))?.(p.tab as number, p.step as number);
         return;
       }
       if (!hasId) return;
@@ -635,13 +653,17 @@ export class Bridge {
     resolve({ ok: r.ok !== false, result: r.result ?? null, truncated: r.truncated === true });
   }
 
-  /** Runs one extension tool. Resolves with the extension's outcome (ok or not); rejects only on timeout / offline. */
+  /**
+   * Runs one extension tool. Resolves with the extension's outcome (ok or not); rejects only on timeout / offline. `onEnter`:
+   * a step of it starts, after the first.
+   */
   invoke(
     deviceId: string,
     tool: string,
     args: unknown,
     timeoutMs: number,
     signal?: AbortSignal,
+    onEnter?: OnEnter,
   ): Promise<ToolOutcome> {
     const l = this.live.get(deviceId);
     if (!l || l.ws.readyState !== WebSocket.OPEN)
@@ -660,6 +682,7 @@ export class Bridge {
       const stop = (e: ToolCallError) => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
+        l.entering.delete(callId);
         if (!l.pending.delete(rpcId)) return;
         if (l.ws.readyState === WebSocket.OPEN)
           l.ws.send(
@@ -673,8 +696,10 @@ export class Bridge {
         timeoutS * 1000 + GRACE_MS,
       );
       signal?.addEventListener("abort", onAbort, { once: true });
+      if (onEnter) l.entering.set(callId, onEnter);
       l.pending.set(rpcId, (o) => {
         clearTimeout(timer);
+        l.entering.delete(callId);
         signal?.removeEventListener("abort", onAbort);
         // Eagerly keep the cached tab list accurate before the 300 ms debounced tabs.update arrives.
         const closed = (args as { tab?: unknown } | null)?.tab;

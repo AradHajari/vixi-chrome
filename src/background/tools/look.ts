@@ -257,7 +257,7 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
   };
 
   return {
-    /** {tab, hash?, sharp?, ms, px?} → {state: "live", hash, sharp, mime?, data?, width?} | {state: "held" | "private" | "gone" | "busy"} */
+    /** {tab, hash?, sharp?, ms, px?} → {state: "live", hash, sharp, mime?, data?, width?} | {state: "held" | "private" | "busy"} | {state: "gone", isClosed: true} */
     "browser.look": async (args: ToolArgs, ctx: ToolContext) => {
       await workspace.load();
       const id = num(args.tab);
@@ -271,7 +271,8 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
         const now = tab ? standing(d, tab) : undefined;
         if (now !== "on") {
           if (casts.has(id)) await stop(id);
-          return { state: now ?? "gone" };
+          // One that Vixi has let go of is the user's again: the list is about to be without it.
+          return tab ? { state: now ?? "busy" } : { state: "gone", isClosed: true };
         }
         // Under a dialog nothing moves.
         const isPaused = hasDialog(id);

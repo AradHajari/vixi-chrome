@@ -7,25 +7,27 @@ small [floating window](#the-floating-window) (with Vixi Computer Use, on macOS 
 ## Rules
 
 1. **Real pixels only.** A picture is what the browser or the window server drew. Nothing is painted on top of it later.
-2. **One live card per reply.** Work in a new reply gets a new card, and the earlier one folds into one line.
+2. **One live card at a time.** Work in a new reply gets a new card, and the earlier one folds into one line. Claude Code
+   does not say when a reply begins, so there two quick replies can [share a card](#which-call-gets-the-card).
 3. **No card without work.** Looking up the status or the list of tabs shows nothing.
-4. **A missed picture is not the end.** The last one stays. After three seconds the card says "Reconnecting", or after
-   eight when it has no answer at all.
+4. **A missed picture is not the end.** The last one stays. After three seconds the card, or that tab among several, says
+   "Reconnecting", or after eight when it has no answer at all.
 5. **Private is private at once.** When the user takes over, during a handoff, and on pages and windows Vixi may not read,
    the next answer (well under a second later) has no picture, and the session and the card forget the ones they have. A
-   picture that was being made at that moment is thrown away. A card that is scrolled out of sight keeps none, one that gets
-   no answers drops its last after 30 seconds, and the session forgets a picture three seconds after the last question. So
-   who comes back, or has the next card, starts with a new one.
+   picture that was being made at that moment is thrown away. The same goes for a tab or window that is not Vixi's any more:
+   only of one that was closed while Vixi had it does the last picture stay, until there is another. A card that nobody can
+   see, because it is scrolled away or its chat is hidden, keeps none, one that gets no answers drops its last after 30
+   seconds, and the session forgets a picture three seconds after the last question. So who comes back, or has the next
+   card, starts with a new one.
 6. **Looking does not change the work.** Looking at a tab never attaches the debugger, never keeps a tab in use, and is not
    in the activity log. The cursor glides to its next target as it does in a tab the user has in front.
 
 ## Parts
 
 ```
-agent ──tools/call──▶ MCP server ─────────────▶ Chrome extension / computer daemon
-                        │  PreviewSession             │
-card in the chat ──resources/read──▶ │ ◀── pictures ──┘
-floating window  ──look────────────▶ │
+agent ────────────tools/call─────▶ MCP server ──calls────▶ Chrome extension
+card in the chat ─resources/read─▶ (PreviewSession) ◀─pictures─ or computer daemon
+floating window ──look───────────▶
 ```
 
 | Part | File | Does |
@@ -41,15 +43,17 @@ windows share one card.
 
 ## One question at a time
 
-The card asks `ui://vixi-preview/<session>/look?card=3&viewer=…&version=…&seen=…`. The answer comes when something differs
-from what the card has, or after five seconds. So a change is on its way as soon as it happens, a still page sends nothing,
-and there is no polling interval to tune. A viewer has one question open: the next one ends it.
+The card asks `ui://vixi-preview/<session>/look?card=3&viewer=…&version=…&seen=…&has=…`. The answer comes when something
+differs from what the card has, or after five seconds. With `has` the card names the tabs and windows it has a picture of:
+when one of them has to go, the answer does not wait for the next picture. So a change is on its way as soon as it happens,
+a still page sends nothing, and there is no polling interval to tune. A viewer has one question open: the next one ends it.
 
 While things move, pictures are JPEG at quality 90, up to 25 a second for a tab, and no wider than the largest card that
-shows them has pixels (`px`): more would only make them late. Once the view has looked the same for 0.6 seconds, it follows
-as PNG with every pixel. A PNG over 3 MB is sent as JPEG at quality 98 instead, and any picture still over that at half
-the size. Each picture says how wide the real thing is,
-so that a small window is not blown up to the width of the card.
+shows them has pixels (`px`): more would only make them late. They travel as base64, as everything in MCP does. Once the
+view has looked the same for 0.6 seconds, it follows as PNG with every pixel. A tab's PNG over 3 MB is sent as JPEG at
+quality 98 instead, and any picture still over that at half the size. Windows have limits of their own, which
+[Vixi Computer Use](https://github.com/AradHajari/vixi-computer) sets. Each picture says how wide the real thing is, so that
+a small window is not blown up to the width of the card.
 
 Chrome sends the frames of a tab as it draws them (`Page.startScreencast`), and none while nothing changes. That is also so
 in a background tab. The frames of a page or a turn that is over are thrown away: every new one starts them again.
@@ -57,9 +61,16 @@ in a background tab. The frames of a page or a turn that is over are thrown away
 A tab that cannot be reached for a moment, because Chrome has put the extension to sleep or the network is gone, stays in
 the stack for 20 seconds. One source or browser that is slow or gone holds up no picture of another.
 
-A tab belongs to the connection whose call went through there last. While a connection's first call in a tab is still
-running, the tab shows once the browser says the work in it has begun. A refused call, or a refused step of a batch, takes no
-tab. When the browser was closed and opened again, none of its tabs belongs to anybody.
+Every 250 ms the session asks each source for one list: the tabs or windows that are there, and those that have been closed.
+What was in it before and is in neither now, somebody else has. So all of it changes in one step: there is no moment in
+which it is still to be found out whether an old picture may be seen.
+
+A tab belongs to the connection that was there last with a call, or a step of a batch, that went through. While a
+connection's first call in a tab is still running, the tab shows once the browser says the work in it has begun. A batch
+that goes through several tabs shows each as it gets there, and ends in the one of its last step that went through. A call
+that is refused or fails, or such a step of a batch, takes no tab. While another connection's call that works in a tab is
+running, the one that has the tab gets no new picture of it. When the browser was closed and opened again, none of its tabs belongs to
+anybody.
 
 ## Which call gets the card
 
@@ -75,8 +86,8 @@ Other hosts read the document once and use it for every call. There only the too
 says which card it is (`_meta["vixi/card"]`), and a card that is not the live one takes no space.
 
 A new reply is known by the turn id Codex sends with each call. Claude Code sends none. There, a new card starts when the
-last one's work was over (90 seconds without a call, when Vixi lets go of its tabs), or when the last card is out of sight
-and there has been a pause of 8 seconds since it came.
+last one's work was over (90 seconds without a call, when Vixi lets go of its tabs), or when the user has scrolled on from
+the last card and there have been 8 seconds without a call since it came.
 
 ## The floating window
 

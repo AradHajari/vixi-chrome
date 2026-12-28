@@ -19,7 +19,7 @@ const open = async (page: string) => {
   return JSON.parse(textOf(r)).tab as string;
 };
 const viewOf = async (title: string) => {
-  const view = (await app.srv.source.views()).find((v) => v.title === title);
+  const view = (await app.srv.source.views()).views.find((v) => v.title === title);
   if (!view) throw new Error(`no view ${title}`);
   return view.id;
 };

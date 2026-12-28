@@ -16,6 +16,7 @@ afterEach(() => void vi.useRealTimers());
 /** A source with a set of tabs, each showing `pictures.get(id)`. */
 class Tabs implements Source {
   list: View[] = [];
+  closed: string[] = [];
   pictures = new Map<string, string>();
   looks = 0;
   /** What was asked for last. */
@@ -25,6 +26,7 @@ class Tabs implements Source {
   isSilent = false;
 
   use(id: string, title = id, picture = id): void {
+    this.closed = this.closed.filter((one) => one !== id);
     this.list = this.list.filter((view) => view.id !== id);
     this.list.push({ id, kind: "tab", title, at: Date.now(), state: "live" });
     this.pictures.set(id, picture);
@@ -33,12 +35,18 @@ class Tabs implements Source {
     this.list = this.list.map((view) => (view.id === id ? { ...view, state } : view));
   }
   close(id: string): void {
+    this.drop(id);
+    this.closed.push(id);
+    this.pictures.delete(id);
+  }
+  /** Vixi has let go of it: it is there, but the user's. */
+  drop(id: string): void {
     this.list = this.list.filter((view) => view.id !== id);
   }
 
   async views() {
     if (this.isSilent) return new Promise<never>(() => undefined);
-    return this.list;
+    return { views: this.list, closed: this.closed };
   }
   async look(id: string, { seen, ms, px }: Wish): Promise<Look> {
     this.px = px;
@@ -50,6 +58,7 @@ class Tabs implements Source {
       await new Promise((r) => setTimeout(r, 40));
       data = this.pictures.get(id)!;
     }
+    if (data === undefined) return { state: "gone" };
     const picture = seen?.hash === data ? undefined : jpeg(data);
     return { state: "live", hash: data, sharp: false, ...(picture ? { picture } : {}) };
   }
@@ -264,6 +273,39 @@ it("whoever comes back, or has the next card, never sees what was there before",
   await work("t", "2");
   tabs.pictures.set("t", "next");
   expect((await settle(session.look(ask({ card: 2 })))).picture?.data).toBe("next");
+});
+
+it.each(["a look", "the list"])(
+  "whoever comes back after a moment hears first from %s that the user has the tab now",
+  async (who) => {
+    const { tabs, session, work } = start();
+    await work("t", "1");
+    expect((await settle(session.look(ask()))).picture).toBeDefined();
+    await settle(session.look(ask({ left: "scrolled" })));
+    const silent = () => new Promise<never>(() => undefined);
+    if (who === "a look") tabs.views = silent;
+    tabs.set("t", "held");
+    vi.spyOn(tabs, "look").mockImplementation(async () => {
+      if (who === "the list") return silent();
+      await new Promise((r) => setTimeout(r, 200));
+      return { state: "held" };
+    });
+    await pass(50);
+    const answer = await settle(session.look(ask()));
+    expect(answer).toMatchObject({ state: "held" });
+    expect(answer.picture).toBeUndefined();
+  },
+);
+
+it("whoever comes back to a tab that looks as before has its picture at once", async () => {
+  const { session, work } = start();
+  await work("t", "1");
+  await settle(session.look(ask()));
+  await settle(session.look(ask({ left: "scrolled" })));
+  await pass(300);
+  const at = Date.now();
+  expect((await settle(session.look(ask()))).picture).toEqual(jpeg("t"));
+  expect(Date.now() - at).toBeLessThan(100);
 });
 
 it("shows nobody a picture from before without having looked again", async () => {
@@ -563,6 +605,143 @@ it("leaves the card as it is for a moment when the last tab is closed, then the 
   expect(await settle(session.look(ask()))).toMatchObject({ state: "live", view: "u" });
 });
 
+it("goes on with the tab that was on the screen when several are closed at once", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1", "Tab");
+  await work("u", "1", "Other");
+  await settle(session.look(ask()));
+  tabs.close("u");
+  tabs.close("t");
+  await pass(300);
+  const idle = await settle(session.look(ask({ has: ["u"] })));
+  expect(idle).toMatchObject({ state: "idle", view: "u", views: [{ title: "Other" }] });
+  expect(idle.closed).toContain("u");
+});
+
+it("keeps nothing of a tab that is not Vixi's any more, but still there", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1", "Tab");
+  const { version, seen } = await settle(session.look(ask()));
+  const next = settle(session.look(ask({ version, seen, has: ["t"] })));
+  const before = Date.now();
+  // As when the user takes over during the first call in a tab of theirs.
+  tabs.drop("t");
+  const answer = await next;
+  expect(Date.now() - before).toBeLessThan(400);
+  expect(answer).toMatchObject({ state: "done", views: [{ title: "Tab" }] });
+  expect(answer.closed).toBeUndefined();
+});
+
+it("does not wait for the next picture when the one there is has to go", async () => {
+  for (const isClosed of [false, true]) {
+    const { tabs, session, work } = start();
+    await work("b", "1");
+    await work("a", "1");
+    const { version, seen } = await settle(session.look(ask()));
+    const look = tabs.look.bind(tabs);
+    tabs.look = async (id, wish) => {
+      // The next picture takes long.
+      if (id === "b") await new Promise((resolve) => setTimeout(resolve, 1200));
+      return look(id, wish);
+    };
+    const before = Date.now();
+    if (isClosed) tabs.close("a");
+    else tabs.set("a", "private");
+    await work("b", "1");
+    const answer = await settle(session.look(ask({ version, seen, has: ["a"] })));
+    expect(answer).toMatchObject({ state: "live", view: "b" });
+    const waited = Date.now() - before;
+    if (isClosed) expect([waited > 900, answer.picture?.data]).toEqual([true, "b"]);
+    else expect([waited < 500, answer.picture]).toEqual([true, undefined]);
+  }
+});
+
+it("gives nobody a picture of a tab that somebody else has now, nor of one that is hidden in the same moment", async () => {
+  const { tabs, session, work } = start();
+  for (const id of ["c", "b", "a"]) await work(id, "1");
+  for (const view of ["b", "a"])
+    expect((await settle(session.look(ask({ view })))).picture?.data).toBe(view);
+  tabs.looks = 0;
+  tabs.drop("a");
+  tabs.set("b", "held");
+  await pass(260);
+  for (const viewer of ["a", "b"]) {
+    const answer = await settle(session.look(ask({ viewer, view: "a", has: ["a", "b"], ms: 100 })));
+    expect(answer).toMatchObject({ state: "held", view: "b", closed: [] });
+    expect(answer.picture).toBeUndefined();
+  }
+  // Nobody has looked at what is in it now.
+  expect(tabs.looks).toBe(0);
+});
+
+it("goes on hiding a tab that nobody has looked at since a look found that the user has it", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1");
+  await settle(session.look(ask()));
+  const { look } = tabs;
+  tabs.look = async () => ({ state: "held" });
+  tabs.pictures.set("t", "other");
+  await pass(1200);
+  expect((await settle(session.look(ask()))).state).toBe("held");
+  await pass(5000);
+  expect(session.mayKeep("t")).toBe(false);
+  // Only a look can say otherwise, also when there is no card and only the floating window asks. It takes none before the
+  // agent has been there again.
+  tabs.look = look;
+  const { looks } = tabs;
+  for (const isBack of [false, true]) {
+    if (isBack) await work("t", "1");
+    await pass(300);
+    await settle(session.glance());
+    await pass(300);
+    expect((await settle(session.glance())).view?.id).toBe(isBack ? "t" : undefined);
+    expect(tabs.looks).toBe(looks + (isBack ? 1 : 0));
+  }
+});
+
+it("waits for the first picture also when there is no telling for a moment, after something private", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1");
+  const { look } = tabs;
+  tabs.look = async () => ({ state: "private" });
+  expect(await settle(session.claim())).toBeUndefined();
+  const { end } = session.begin("1", true);
+  tabs.use("t");
+  tabs.look = async () => ({ state: "busy" });
+  setTimeout(() => (tabs.look = look), 370);
+  const claimed = settle(session.claim());
+  end();
+  expect(await claimed).toMatchObject({ card: 1 });
+});
+
+it("keeps nothing for anybody of a tab that was closed after one of them saw that the user has it", async () => {
+  const { tabs, session, work } = start();
+  await work("b", "1");
+  await work("a", "1");
+  await settle(session.look(ask()));
+  const look = tabs.look.bind(tabs);
+  tabs.look = async (id, wish) => (id === "a" ? { state: "held" } : look(id, wish));
+  await settle(session.look(ask({ viewer: "b" })));
+  await pass(1200);
+  expect((await settle(session.look(ask({ viewer: "b" })))).state).toBe("held");
+  // The pictures say no more, and then it is closed.
+  tabs.look = async (id, wish) =>
+    id !== "a" ? look(id, wish) : { state: tabs.pictures.has("a") ? "busy" : "gone" };
+  await pass(300);
+  const late = await settle(session.look(ask({ has: ["a"] })));
+  expect(late).toMatchObject({ state: "held", views: [{ id: "b" }, { id: "a", hidden: "held" }] });
+  expect(session.mayKeep("a")).toBe(false);
+  tabs.close("a");
+  await pass(300);
+  const after = await settle(session.look(ask({ has: ["a"] })));
+  expect(after).toMatchObject({ state: "live", view: "b", closed: [] });
+  tabs.close("b");
+  await pass(300);
+  const idle = await settle(session.look(ask({ has: ["a", "b"] })));
+  expect(idle).toMatchObject({ state: "idle", view: "b", closed: ["b"] });
+  expect([session.mayKeep("a"), session.mayKeep("b")]).toEqual([false, true]);
+});
+
 it("keeps nothing of a tab that was closed while the user had it", async () => {
   const { tabs, session, work } = start();
   await work("t", "1");
@@ -641,6 +820,11 @@ it("elsewhere: one document for all, and the result says which card it is", asyn
   const { base } = JSON.parse(/const boot = (\{.*?\});/.exec(page)![1]!);
   expect(JSON.parse((await read(`${base}?viewer=a&card=1`))!)).toMatchObject({
     state: "live",
+    view: "t",
+  });
+  // A card that shows a hundred tabs names them all.
+  const has = Array.from({ length: 100 }, () => crypto.randomUUID());
+  expect(JSON.parse((await read(`${base}?viewer=a&card=1&has=${has}`))!)).toMatchObject({
     view: "t",
   });
   const [tool] = made.tools as { name: string }[];

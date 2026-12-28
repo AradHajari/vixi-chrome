@@ -144,7 +144,7 @@ const browserRun = (async () => {
   return run;
 })();
 
-// `tabs.update` notifications: debounced snapshot of open tabs for the daemon.
+// `tabs.update` notifications: a snapshot of the open tabs for the daemon, soon after something has changed.
 let sentTabs = "";
 async function sendTabs(force = false): Promise<void> {
   if (!node.conn?.isOpen) return;
@@ -176,9 +176,17 @@ async function sendTabs(force = false): Promise<void> {
   node.notify("tabs.update", params);
 }
 let tabsTimer: ReturnType<typeof setTimeout> | undefined;
+let tabsDue = Infinity;
+/** What comes meanwhile goes with it, and puts nothing off: least of all that the user has taken over. */
 const tabsChanged = (ms = 300) => {
+  const due = Date.now() + ms;
+  if (due >= tabsDue) return;
   clearTimeout(tabsTimer);
-  tabsTimer = setTimeout(() => void sendTabs(), ms);
+  tabsDue = due;
+  tabsTimer = setTimeout(() => {
+    tabsDue = Infinity;
+    void sendTabs();
+  }, ms);
 };
 
 // No tool runs before the paired server's own origin and browser identity are loaded.

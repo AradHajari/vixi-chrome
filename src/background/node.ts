@@ -118,6 +118,7 @@ export class BrowserNode {
       tools: d.tools,
       isPaused: () => this.settingsCache.paused,
       onActivity: (a) => void this.onActivity(a),
+      onEnter: (call_id, tab, step) => this.notify("tool.enter", { call_id, tab, step }),
       maxTimeoutS: 960, // browser.handoff waits up to 15 minutes for the user
     });
   }

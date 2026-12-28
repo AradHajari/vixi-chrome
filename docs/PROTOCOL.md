@@ -53,11 +53,12 @@ The daemon sends no CORS headers and checks every request:
 | `node.ping`     | Both         | `{}` → `{ ok: true }`. The extension pings every 20 s. Two intervals without inbound traffic close the socket with `4900`                                            |
 | `tabs.update`   | Ext → Daemon | Notification `{ run, tabs: [{ tabId, title, url, active, agent?, work?, bounds? }] }`, debounced 300 ms, URLs redacted. `run` is new each time the browser starts, when tab IDs begin again. `work` is `on`, `held` or `private` in tabs Vixi uses, `bounds` where the front tab of a window is on the screen                                                                    |
 | `tool.invoke`   | Daemon → Ext | `{ call_id, tool, args, timeout_s }` → `{ call_id, ok, result, truncated }`. A duplicate ID joins the running call or reuses a cached result (up to 32, for 120 s)   |
+| `tool.enter`    | Ext → Daemon | Notification `{ call_id, tab, step }`: a step of a batch starts, after the first, so that the live preview goes there too                                                             |
 | `tool.cancel`   | Daemon → Ext | Notification `{ call_id }`: aborts that call                                                                                                                         |
 | `node.unpair`   | Ext → Daemon | `{}` → `{ ok: true }`: revokes the device token at once                                                                                                              |
 
-**Limits.** The extension queues messages at 40 per second and turns a tool reply over 8,000,000 UTF-8 bytes into an
-`invalid` error. The daemon accepts WebSocket messages up to 16 MiB and `/mcp-rpc` bodies up to 80 MiB, which fits
+**Limits.** The extension queues messages at 40 per second. A tool reply over 8,000,000 UTF-8 bytes becomes a `too_large`
+error: the call has run, only its answer is lost. The daemon accepts WebSocket messages up to 16 MiB and `/mcp-rpc` bodies up to 80 MiB, which fits
 [50 MiB of uploads](../SECURITY.md#uploads) in base64.
 
 ### Close codes
@@ -99,8 +100,10 @@ An action returns what it did, plus any of these that apply:
 ## Live preview
 
 - `browser.look` takes `{ tab, hash?, sharp?, ms, px? }` and answers when the tab no longer looks like the picture with that
-  `hash`, at the latest after `ms`: `{ state: "live", hash, sharp, mime?, data?, width? }`, or `{ state }` with `held`,
-  `private`, `gone` or `busy`. Without `data` nothing has changed. Only browsers with a debugger offer it.
+  `hash`, at the latest after `ms`: `{ state: "live", hash, sharp, mime?, data?, width? }`, `{ state }` with `held`,
+  `private` or `busy`, or `{ state: "gone", isClosed: true }` of a tab that has been closed. Extensions before 1.5.1 also say
+  `gone`, without `isClosed`, of a tab that Vixi has only let go of. Without `data` nothing has changed. Only browsers with a
+  debugger offer it.
 - `browser.show` brings `{ tab }` to the front.
 
 ## Batches
