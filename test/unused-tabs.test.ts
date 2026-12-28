@@ -127,7 +127,7 @@ it("closes a tab that was only read and is not used for five minutes, and the la
   await expect(ws.resolveTab(String(a3))).rejects.toMatchObject({
     code: "no_tab",
     message: expect.stringMatching(
-      /^no tab 5 \(Vixi closed it.*with chrome_open: https:\/\/shop\.example\/5\)$/,
+      /^tab 5 is not there: Vixi closed it.*with chrome_open: https:\/\/shop\.example\/5$/,
     ),
   });
 });
@@ -275,7 +275,7 @@ it("tells a call that comes too late that the tab was closed, and where it was",
 it.each([
   ["shop.example/basket?token=abcdefghijklmnop0123456789", /\?token=\[redacted\] \(parts of/],
   ["me:pass@shop.example/basket", /https:\/\/shop\.example\/basket \(parts of/],
-  ["shop.example/basket?page=2", /\?page=2\)$/],
+  ["shop.example/basket?page=2", /\?page=2$/],
 ])("says so if parts of the address %s are left out, as they may be secret", async (url, says) => {
   const id = await open("a");
   tabs.get(id)!.url = `https://${url}`;
@@ -339,6 +339,10 @@ it("closes a tab for a call that was cancelled, unless the user knows it or an a
   user.clicks(1);
   ws.keep(used);
   for (const id of [unseen, seen, front, used]) await ws.discard(id);
+  expect(closed).toEqual([unseen]);
+  const renamed = await open("a");
+  groups.find(({ id }) => id === tabs.get(renamed)!.groupId)!.title = "Trip";
+  await ws.discard(renamed);
   expect(closed).toEqual([unseen]);
 });
 
@@ -412,18 +416,27 @@ it("takes a tab out of the group that an older server has had opened", async () 
   expect([closed, inGroup()]).toEqual([[], []]);
 });
 
-it("leaves a tab where it is that the user moves while Vixi asks for its group", async () => {
-  const id = await open("a");
-  await pass(UNGROUP_MS);
-  const { get } = chrome.tabGroups;
-  chrome.tabGroups.get = (async (groupId: number) => {
-    const group = await get(groupId);
-    void ws.onTabUpdated(id, { groupId: 80 });
-    return group;
-  }) as never;
-  await sweep();
-  expect(closed).toEqual([]);
-});
+it.each([true, false])(
+  "leaves a tab where the user moves it while Vixi asks for its group (it was only read: %s)",
+  async (isSpare) => {
+    const id = await open("a");
+    if (!isSpare) ws.keep(id);
+    await pass(UNGROUP_MS);
+    const { get } = chrome.tabGroups;
+    chrome.tabGroups.get = (async (groupId: number) => {
+      const group = await get(groupId);
+      tabs.get(id)!.groupId = 70;
+      void ws.onTabUpdated(id, { groupId: 70 });
+      return group;
+    }) as never;
+    await sweep();
+    expect([closed, tabs.get(id)!.groupId]).toEqual([[], 70]);
+    // Also when an agent uses it again later.
+    await sweep();
+    await use(id, "a");
+    expect(tabs.get(id)!.groupId).toBe(70);
+  },
+);
 
 it.each([true, false])("nor when that happens just now (it was only read: %s)", async (isSpare) => {
   const id = await open("a");

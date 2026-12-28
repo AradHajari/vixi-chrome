@@ -611,7 +611,12 @@ it("closes a tab that was still loading when its call was cancelled, but not one
   });
   await until(async () => (await doing("draft")) === "");
   await cancelled("unseen", async () => undefined);
-  await until(async () => !find("unseen"));
+  // It has loaded, and Vixi waits for what the page still asks for.
+  await cancelled("loaded", async (opened) => {
+    await opened.evaluate(() => addEventListener("load", () => void fetch("/form?more&slow")));
+    await opened.waitForLoadState("load");
+  });
+  await until(async () => !find("unseen") && !find("loaded"));
   expect(await find("draft")!.locator("#name").inputValue()).toBe("Arad");
   await find("draft")!.close();
 });
@@ -668,7 +673,7 @@ it("closes the tabs that were only read, and none that something was done in", a
   await later(6, asks);
   expect(await left()).toEqual([changed, waited, declared, typed, last]);
   const gone = await vixi.call("chrome_snapshot", { tab: read });
-  expect(textOf(gone)).toMatch(/^no_tab: .*Vixi closed it.*chrome_open: \S+\/form\?read\)$/);
+  expect(textOf(gone)).toMatch(/^no_tab: .*Vixi closed it.*chrome_open: \S+\/form\?read$/);
 
   await later(31, last);
   expect(await left()).toEqual([changed, waited, declared, typed]);

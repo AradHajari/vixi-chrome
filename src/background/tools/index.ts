@@ -172,42 +172,42 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const anchorTabId = num(args.anchor_tab);
       const words = cursorWords("open", hostLabel(url));
       let createdId = -1;
-      const load = navigateAndWait(
-        async () => {
-          const created = await workspace.openTab(url, {
-            foreground,
-            anchorTabId,
-            signal: ctx.signal,
-            session: ctx.session,
-          });
-          createdId = created.id!;
-          workspace.say(createdId, ctx.session, words, Infinity);
-          return createdId;
-        },
-        { signal: ctx.signal, usable: (id) => isUsable(d, id) },
-      );
-      const t = await load
-        .finally(() => workspace.hasDone(createdId, ctx.session))
-        .catch(async (e: unknown) => {
-          if (createdId >= 0) await workspace.discard(createdId);
-          throw e;
+      const load = async () => {
+        const created = await workspace.openTab(url, {
+          foreground,
+          anchorTabId,
+          signal: ctx.signal,
+          session: ctx.session,
         });
-      await leaveBlocked(d, t, createdId, true);
-      if (await showsErrorPage(t)) {
-        await closeTab(d, createdId).catch(() => undefined);
-        throw new ToolError(
-          "unreachable",
-          "The site didn't load (the address may be mistyped, or the site is down or offline).",
-        );
+        createdId = created.id!;
+        workspace.say(createdId, ctx.session, words, Infinity);
+        return createdId;
+      };
+      try {
+        const t = await navigateAndWait(load, {
+          signal: ctx.signal,
+          usable: (id) => isUsable(d, id),
+        }).finally(() => workspace.hasDone(createdId, ctx.session));
+        await leaveBlocked(d, t, createdId, true);
+        if (await showsErrorPage(t)) {
+          await closeTab(d, createdId).catch(() => undefined);
+          throw new ToolError(
+            "unreachable",
+            "The site didn't load (the address may be mistyped, or the site is down or offline).",
+          );
+        }
+        if (t) await settled({ d, t: { ...t, id: createdId }, signal: ctx.signal }, 0);
+        const now = await chrome.tabs.get(createdId).catch(() => t);
+        await leaveBlocked(d, now, createdId, true); // a script of the page may have gone on to another address
+        const res = { ...tabInfo(now, createdId), opened: true, group: GROUP_TITLE };
+        const out = await decorate(d, createdId, res, true, requestsSince(d, createdId, 0));
+        workspace.leave(createdId, ctx.session, true);
+        if (args.snapshot !== true) return out;
+        return { ...(out as object), snapshot: await outline(all, { tab: createdId }, ctx) };
+      } catch (e) {
+        if (ctx.signal.aborted) await workspace.discard(createdId);
+        throw e;
       }
-      if (t) await settled({ d, t: { ...t, id: createdId }, signal: ctx.signal }, 0);
-      const now = await chrome.tabs.get(createdId).catch(() => t);
-      await leaveBlocked(d, now, createdId, true); // a script of the page may have gone on to another address
-      const res = { ...tabInfo(now, createdId), opened: true, group: GROUP_TITLE };
-      const out = await decorate(d, createdId, res, true, requestsSince(d, createdId, 0));
-      workspace.leave(createdId, ctx.session, true);
-      if (args.snapshot !== true) return out;
-      return { ...(out as object), snapshot: await outline(all, { tab: createdId }, ctx) };
     },
 
     "browser.close": tabTool(

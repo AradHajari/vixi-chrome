@@ -145,6 +145,14 @@ it("says with every answer what the agent is doing, also when the tab looks the 
   expect((await look({ hash, sharp: true })).doing).toBeUndefined();
 });
 
+it("does not take a tab for closed while the user drags one, and Chrome does not say", async () => {
+  const { get, look } = browser();
+  get.mockRejectedValueOnce(new Error("Tabs cannot be queried right now (user may be dragging)."));
+  expect(await look()).toEqual({ state: "busy" });
+  get.mockRejectedValueOnce(new Error("No tab with id: 7."));
+  expect(await look()).toEqual({ state: "gone", isClosed: true });
+});
+
 it("sends no more than 25 pictures a second, and always the newest", async () => {
   const { show, look } = browser();
   let { hash } = await look();

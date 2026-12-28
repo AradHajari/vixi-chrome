@@ -320,7 +320,8 @@ export class Workspace {
     const why = url
       ? `Vixi closed it, as it had only been read and was not used for a while. Its page can be opened again with chrome_open: ${url}${isWhole ? "" : " (parts of the address are left out here)"}`
       : "it may have been closed; list tabs again";
-    throw new ToolError("no_tab", `no tab ${id} (${why})`);
+    // Not "no tab 7": then a server up to 1.5.1 would try an older one of the session's.
+    throw new ToolError("no_tab", `tab ${id} is not there: ${why}`);
   }
 
   // ------------------------------------------------------------------ opening tabs in the workspace
@@ -353,7 +354,8 @@ export class Workspace {
   /** Closes a tab whose call has ended before the agent could know of it, unless the user has been there. */
   async discard(tabId: number): Promise<void> {
     await afterDrag(async () => {
-      if (this.isSpare(tabId)) await chrome.tabs.remove(tabId);
+      const rec = this.recs.get(tabId);
+      if (rec?.spare && (await this.untouched(rec)) && rec.spare) await chrome.tabs.remove(tabId);
     }).catch(() => undefined);
   }
 
@@ -720,9 +722,8 @@ export class Workspace {
   private async close(rec: TabRecord, isOn: () => boolean): Promise<void> {
     const { tabId } = rec;
     if (!isOn() || !this.isOver(rec)) return;
-    const isInGroup = !chrome.tabGroups || (await this.isInGroup(rec));
-    const tab = await chrome.tabs.get(tabId);
-    if (tab.active || tab.pinned || tab.audible || !isInGroup) return this.keep(tabId);
+    const tab = await this.untouched(rec);
+    if (!tab) return this.keep(tabId);
     if (!isOn() || !this.isOver(rec)) return;
     const url = tabUrl(tab);
     const shown = redactUrl(url);
@@ -739,22 +740,29 @@ export class Workspace {
 
   private async ungroup(rec: TabRecord, isOn: () => boolean): Promise<void> {
     const mayLeave = () => isOn() && rec.owned && !rec.loose && this.isUnused(rec, UNGROUP_MS);
-    if (!mayLeave()) return;
-    const isInGroup = await this.isInGroup(rec);
-    if (!mayLeave()) return;
+    if (!mayLeave() || !(await this.inPlace(rec)) || !mayLeave()) return;
     rec.loose = true;
     try {
-      if (isInGroup) await chrome.tabs.ungroup(rec.tabId);
+      await chrome.tabs.ungroup(rec.tabId);
     } catch {
       rec.loose = undefined;
     }
     await this.persist();
   }
 
-  /** Whether it still is where Vixi has put it, and the user has not given that group another name. */
-  private async isInGroup({ tabId, groupId }: TabRecord): Promise<boolean> {
-    if (groupId === undefined || (await chrome.tabs.get(tabId)).groupId !== groupId) return false;
-    return (await chrome.tabGroups.get(groupId)).title === GROUP_TITLE;
+  /** The tab, if it still is in the group that Vixi has put it in, and the user has not given that another name. */
+  private async inPlace({ tabId, groupId }: TabRecord): Promise<chrome.tabs.Tab | null> {
+    if (groupId === undefined) return null;
+    const { title } = await chrome.tabGroups.get(groupId);
+    // Last: the user may move it meanwhile.
+    const tab = await chrome.tabs.get(tabId);
+    return title === GROUP_TITLE && tab.groupId === groupId ? tab : null;
+  }
+
+  /** The tab, if there is no sign of the user in it. */
+  private async untouched(rec: TabRecord): Promise<chrome.tabs.Tab | null> {
+    const tab = await (chrome.tabGroups ? this.inPlace(rec) : chrome.tabs.get(rec.tabId));
+    return tab && !tab.active && !tab.pinned && !tab.audible ? tab : null;
   }
 
   /** The group outlives the records when the browser or the extension restarts, and its tabs would stay in it for good. */

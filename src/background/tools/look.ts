@@ -10,7 +10,7 @@ import { type ToolDeps, num, str } from "./common";
 import { watched } from "./cursor";
 import { handoffs } from "./extra";
 import { blobToB64 } from "./screenshot";
-import { assertScriptable, sleep } from "./tabs";
+import { assertScriptable, isTabsLocked, sleep } from "./tabs";
 
 /** Between two pictures: the connection has room for the agent's answers too. */
 const FRAME_MS = 40;
@@ -268,12 +268,13 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
       const doing = () => workspace.doing(id, ctx.session);
       for (;;) {
         ctx.signal.throwIfAborted();
-        const tab = await chrome.tabs.get(id).catch(() => null);
+        // While the user drags a tab, Chrome may not say.
+        const tab = await chrome.tabs.get(id).catch((e) => (isTabsLocked(e) ? undefined : null));
         const now = tab ? standing(d, tab) : undefined;
         if (now !== "on") {
           if (casts.has(id)) await stop(id);
           // One that Vixi has let go of is the user's again: the list is about to be without it.
-          return tab ? { state: now ?? "busy" } : { state: "gone", isClosed: true };
+          return tab === null ? { state: "gone", isClosed: true } : { state: now ?? "busy" };
         }
         // Under a dialog nothing moves.
         const isPaused = hasDialog(id);

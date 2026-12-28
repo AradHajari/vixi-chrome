@@ -377,7 +377,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       }
       seen?.views.did(deviceId, worked, seen.call);
       // Last: a batch can have worked in a tab that is gone by its end.
-      for (const tab of closed) its.forget(tab);
+      for (const tab of closed) its.close(tab);
       for (const tab of missing) its.miss(tab);
     };
     /** Until the browser has said which tabs it has, nobody knows which run of it the numbers are from. */
@@ -427,7 +427,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
 
     // Without a tab it is about the session's last one. If that has gone, it fails: what is meant for one tab, such as a text
     // for a form, must not end up in another.
-    const last = opts.tabArg !== false && !explicitTab ? its?.own[0] : undefined;
+    const last = opts.tabArg !== false && !explicitTab ? its?.current : undefined;
     // Nor in whichever tab the extension used last: it may be another agent's.
     if (its && opts.tabArg === undefined && !explicitTab && last === undefined)
       return text(
@@ -440,7 +440,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         const { tabs = [] } = bridge.devices().find((d) => d.deviceId === deviceId) ?? {};
         // The list may not have the new one yet.
         const all = new Set([...tabs.map(({ tabId }) => tabId), its.current]);
-        const open = its.own.filter((id) => all.has(id)).length;
+        const open = [...its.opened].filter((id) => all.has(id)).length;
         const hint = `You have ${open} tabs open. Close those you no longer need (chrome_close).`;
         if (open > MANY_TABS) o = { ...o, result: { ...(o.result as object), hint } };
       }

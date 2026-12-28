@@ -50,7 +50,7 @@ The stdio process reads uploads itself, with its own working directory, permissi
 only a [restricted environment](../SECURITY.md#pairing-and-local-processes).
 
 **Routing.** Each session has a current tab per browser: the one it opened or used last, or after closing that itself, the
-one before. If the current tab has gone, the call fails with `no_tab`, and the session has none until the agent names or
+one it used before. If the current tab has gone, the call fails with `no_tab`, and the session has none until the agent names or
 opens one. It is never swapped for another: what is meant for one tab, such as a text for a form, must not end up in a
 different one. Any session can use a tab it names.
 
@@ -93,7 +93,8 @@ the same. It stops being spare, for good, as soon as
 - the agent uses any tool there but those that read, scroll, hover, wait or go to another address;
 - a script of the agent's does more than read. Chrome itself finds that out: it runs the script with `throwOnSideEffect`,
   which stops it before it changes or declares anything or waits for something. If it is stopped, the tab is no longer
-  spare, and only then the script runs without that;
+  spare, and only then the script runs without that. (So a script that only asks whether somebody has just clicked,
+  `navigator.userActivation`, hears "no" there);
 - another session uses the tab;
 - the user has it in front, pins it or moves it to another group or none, or it plays sound, if only for a moment.
 

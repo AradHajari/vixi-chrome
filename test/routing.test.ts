@@ -417,6 +417,44 @@ it("goes on in the tab before when the agent has closed its last one, also if th
   }
 });
 
+it("goes on in the tab that it used before the one it has closed, not in the one it opened before", async () => {
+  const { connect, open, run } = world();
+  connect("a").say("a1", { tab: 5, title: "Mail" }, { tab: 7 }, { tab: 8 }, { tab: 9 });
+  for (const before of [7, 5]) {
+    await open("a", 7);
+    await open("a", 8);
+    await run("snapshot", { tab: before });
+    await open("a", 9);
+    await run("close", { tab: 9 });
+    expect(await run("snapshot")).toBe(`a snapshot ${before}`);
+  }
+});
+
+it("stays in the tab that it works in when that opens another, also with an action that fails", async () => {
+  const { connect, open, run, answers } = world();
+  connect("a").say("a1", { tab: 7 }, { tab: 8 }, { tab: 9 });
+  await open("a", 7);
+  for (const [tab, error] of [[8], [9, { code: "covered" }]] as const) {
+    answers(async () => ({ new_tabs: [{ tab }], ...(error ? { error } : {}) }));
+    await run("act", { kind: "click", selector: "#x" });
+    answers(async () => ({}));
+    expect(await run("snapshot")).toBe("a snapshot 7");
+  }
+  await run("close");
+  expect(await run("snapshot")).toBe("a snapshot 9");
+});
+
+it("does not close another browser's tab when it closes one twice", async () => {
+  for (const answer of [{}, { error: { code: "no_tab", message: "no tab 7" } }]) {
+    const { connect, open, run, answers } = world();
+    connect("a").say("a1", { tab: 7, title: "Bank" });
+    connect("b").say("b1", { tab: 8 });
+    await open("b", 7);
+    answers(async () => answer);
+    for (let i = 0; i < 3; i++) expect(await run("close", { tab: 7 })).toBe("b close 7");
+  }
+});
+
 it("does not take another browser's tab for one that has gone", async () => {
   const { connect, open, run, answers } = world();
   connect("a").say("a1", { tab: 7, title: "Bank" });
@@ -554,11 +592,11 @@ it("takes no older tab of the session's when the browser it worked in last was s
   expect(await run("snapshot")).toMatch(/^no_tab: a has been started again/);
   await run("tabs", { deviceId: "a" });
   expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
-  // A tab that the session has closed is not lost.
+  // Nor one that has the number of a tab that the session has closed.
   await open("a", 11);
   await run("close", { tab: 11 });
-  connect("a").say("a3");
-  expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+  connect("a").say("a3", { tab: 11, title: "Bank" });
+  expect(await run("snapshot", { tab: 11 })).toMatch(/^no_tab: a has been started again/);
 });
 
 it("takes no other browser for the default one while that connects again", async () => {
