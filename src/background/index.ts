@@ -1,6 +1,5 @@
 // Service worker entry (MV3, module). Listeners are registered synchronously at top level so Chrome
 // can wake the worker for them; state is restored lazily from chrome.storage on every restart.
-import { redactUrl } from "../shared/redact";
 import type { Request, Status } from "../shared/types";
 import {
   type RuntimeBrowserInfo,
