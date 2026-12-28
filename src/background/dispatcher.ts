@@ -153,7 +153,7 @@ export class Dispatcher {
     const same = this.inflight.get(callId);
     if (same) return same;
     const done = this.finished.get(callId);
-    if (done && Date.now() - done.at <= RESULT_TTL_MS) return done.out;
+    if (done && Date.now() - done.at <= RESULT_TTL_MS) return { ...done.out };
     const run = this.run(callId, p.tool, p);
     this.inflight.set(callId, run);
     try {

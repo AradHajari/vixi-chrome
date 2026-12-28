@@ -102,6 +102,9 @@ describe("Dispatcher", () => {
     });
     expect(c).toEqual({ jsonrpc: "2.0", id: 2, result: { call_id: "k", cancelled: true } });
     expect(await p).toBeNull();
+    // Whoever asks again does.
+    const again = await d.handle(invoke(3, { call_id: "k", tool: "browser.wait" }));
+    expect(again).toMatchObject({ id: 3, result: { result: { error: { code: "cancelled" } } } });
     expect(activity).toEqual(["start:browser.wait", "end:browser.wait:cancelled"]);
   });
 

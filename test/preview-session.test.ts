@@ -212,6 +212,17 @@ it("goes on with its look, however often an earlier reply's card asks", async ()
   expect((await settle(next)).picture?.data).toBe("other");
 });
 
+it("takes whoever has all of them open for there, although that asks only once a second", async () => {
+  const { session, work } = start();
+  await work("t");
+  await settle(session.claim());
+  await settle(session.look(ask({ view: "t", small: true })));
+  await pass(1100);
+  expect(await settle(session.glance())).toMatchObject({ isWatched: true });
+  await pass(500);
+  expect(await settle(session.glance())).toMatchObject({ isWatched: false });
+});
+
 it("answers when something is new, and says nothing new after five seconds", async () => {
   const { tabs, session, work } = start();
   await work("t", "1");

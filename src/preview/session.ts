@@ -159,8 +159,8 @@ export const QUIET_MS = 90_000;
 const PAUSE_MS = 8000;
 /** The agent closed the last of its tabs. It may be about to open another: the card stays as it is. */
 const CLOSED_MS = 8000;
-/** Somebody who has just had an answer is still looking. */
-const GLANCE_MS = 1000;
+/** Somebody who has just had an answer is still looking. Who has all of them open asks once a second. */
+const GLANCE_MS = 1500;
 /** Cards of earlier replies whose names are remembered. */
 const PAST = 100;
 /** Screens a card is remembered to have been on. */
