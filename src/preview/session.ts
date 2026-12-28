@@ -426,7 +426,7 @@ export class PreviewSession {
     if (ask.left) viewer.until = 0;
     if (ask.card === undefined || ask.card === this.card) this.viewers.set(ask.viewer, viewer);
     if (this.viewers.size > VIEWERS) this.viewers.delete(this.viewers.keys().next().value!);
-    if (ask.card !== undefined && !ask.left && start > viewer.until)
+    if (ask.card === this.card && !ask.left && start > viewer.until)
       for (const feed of this.feeds.values()) feed.again();
     this.changed();
     await this.refresh();

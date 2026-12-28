@@ -15,8 +15,11 @@ beforeAll(async () => {
 });
 /** A new card with these tabs. */
 const opened = async (...pages: string[]) => {
-  for (const page of pages)
-    await chat.call("chrome_open", { url: `${site.origin}/${page}` }, String(turns));
+  for (const page of pages) {
+    const url = `${site.origin}/${page}`;
+    const { isError, content } = await chat.call("chrome_open", { url }, String(turns));
+    if (isError) throw new Error(content[0].text);
+  }
   card = chat.card((await chat.count()) - 1);
   await chat.page.bringToFront();
   await until(async () => (await status()) === "Live");
@@ -66,7 +69,16 @@ it("shows nothing that came before the chat was hidden once it is back", async (
   await wait(500);
   chat.silent(true);
   await hide(true);
+  await wait(700);
   await hide(false);
+  // Nor that it is connecting, before anybody could read it.
+  const held = card.locator("#held");
+  const isSaid = () => held.evaluate((e) => Number(getComputedStyle(e).opacity) > 0.5);
+  expect([await held.innerText(), await isSaid()]).toEqual([
+    "Connecting\nThe preview is on its way",
+    false,
+  ]);
+  await until(isSaid, 2000);
   await decoding("go");
   await wait(500);
   expect(await pictures()).toBe(0);

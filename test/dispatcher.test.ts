@@ -90,8 +90,8 @@ describe("Dispatcher", () => {
     }
   });
 
-  it("cancels a running call with tool.cancel", async () => {
-    const { d } = make({ "browser.wait": () => new Promise(() => {}) });
+  it("cancels a running call with tool.cancel, and sends no answer that nobody waits for", async () => {
+    const { d, activity } = make({ "browser.wait": () => new Promise(() => {}) });
     const p = d.handle(invoke(1, { call_id: "k", tool: "browser.wait" }));
     await new Promise((r) => setTimeout(r, 0));
     const c = await d.handle({
@@ -101,8 +101,8 @@ describe("Dispatcher", () => {
       params: { call_id: "k" },
     });
     expect(c).toEqual({ jsonrpc: "2.0", id: 2, result: { call_id: "k", cancelled: true } });
-    const r = (await p) as { result: { result: { error: { code: string } } } };
-    expect(r.result.result.error.code).toBe("cancelled");
+    expect(await p).toBeNull();
+    expect(activity).toEqual(["start:browser.wait", "end:browser.wait:cancelled"]);
   });
 
   it("cancelRunning stops every running call (Pause)", async () => {

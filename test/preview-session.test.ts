@@ -195,6 +195,23 @@ it("a host that shows a card only for some tools keeps the live one until the ne
   expect(await settle(session.look(ask()))).toMatchObject({ state: "done", final: true });
 });
 
+it("goes on with its look, however often an earlier reply's card asks", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1");
+  await settle(session.claim());
+  await settle(session.look(ask()));
+  await work("t", "2");
+  const { version, seen } = await settle(session.look(ask({ card: 2 })));
+  const next = session.look(ask({ card: 2, version, seen }));
+  await pass(100);
+  const { looks } = tabs;
+  for (let i = 0; i < 20; i++)
+    expect(await settle(session.look(ask({ viewer: "b" })))).toMatchObject({ final: true });
+  expect(tabs.looks).toBe(looks);
+  tabs.pictures.set("t", "other");
+  expect((await settle(next)).picture?.data).toBe("other");
+});
+
 it("answers when something is new, and says nothing new after five seconds", async () => {
   const { tabs, session, work } = start();
   await work("t", "1");

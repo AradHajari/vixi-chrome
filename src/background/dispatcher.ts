@@ -56,6 +56,8 @@ export interface DispatcherOptions {
 /** The live preview looks many times a minute. That is no activity of the agent's, and nothing to answer twice. */
 const QUIET = new Set(["browser.look"]);
 
+const CANCELLED = new ToolError("cancelled", "the call was cancelled");
+
 const INVALID_REQUEST = -32600;
 const METHOD_NOT_FOUND = -32601;
 const INVALID_PARAMS = -32602;
@@ -81,6 +83,8 @@ export class Dispatcher {
   private runningTool = new Map<string, string>();
   private inflight = new Map<string, Promise<InvokeResult>>();
   private finished = new Map<string, { at: number; out: InvokeResult }>();
+  /** Of calls that the server has cancelled: it waits for them no longer, and they would hold up the other answers. */
+  private unwanted = new WeakSet<object>();
   constructor(private o: DispatcherOptions) {}
 
   /** Cancels running calls (all, or those whose tool name matches). Returns how many were cancelled. */
@@ -115,7 +119,8 @@ export class Dispatcher {
       if (typeof params !== "object" || Array.isArray(params))
         throw new RpcError(INVALID_PARAMS, "params must be an object");
       const result = await this.call(m.method, params as Json);
-      return isNote ? null : { jsonrpc: "2.0", id: m.id, result };
+      if (isNote || this.unwanted.has(result as object)) return null;
+      return { jsonrpc: "2.0", id: m.id, result };
     } catch (e) {
       if (isNote) return null;
       if (e instanceof RpcError) return err(m.id, e.code, e.message);
@@ -130,7 +135,7 @@ export class Dispatcher {
       case "tool.cancel": {
         const cid = p.call_id;
         const ac = typeof cid === "string" ? this.running.get(cid) : undefined;
-        if (ac) ac.abort(new ToolError("cancelled", "the call was cancelled"));
+        if (ac) ac.abort(CANCELLED);
         return { call_id: cid, cancelled: !!ac };
       }
       case "node.ping":
@@ -221,6 +226,7 @@ export class Dispatcher {
       this.running.delete(callId);
       this.runningTool.delete(callId);
     }
+    if (ac.signal.reason === CANCELLED) this.unwanted.add(out);
     const code = out.ok ? undefined : (out.result as { error: { code: string } }).error.code;
     report?.({ phase: "end", callId, tool, args, ok: out.ok, code });
     return out;
