@@ -199,6 +199,7 @@ it("is a line once the agent has closed its tabs, and when the chat's agent has 
   await until(async () => await card.locator("#line").isVisible());
   const opened = [];
   for (const page of ["form", "widgets"]) opened.push(tabOf(await open(page, "c")));
+  await until(async () => (await text(chat.card(2), "#title")) === "Fixture widgets");
   await until(async () => (await pictures(chat.card(2))) === 1);
   for (const tab of opened) await chat.call("chrome_close", { tab }, "c");
   await until(async () => (await text(chat.card(2), "#status")) === "Idle");
