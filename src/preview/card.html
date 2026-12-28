@@ -279,7 +279,7 @@
         display: block;
         width: min(100cqw, 100cqh * var(--ratio), var(--wide, 100cqw));
         border-radius: var(--round);
-        transition: opacity 0.2s 0.15s;
+        transition: opacity 0.2s;
       }
       #stage img.old {
         opacity: 0.35;
@@ -673,9 +673,11 @@
       const names = new Map(boot?.views?.map((view) => [view.id, view]));
       /** The view the user picked, if any. */
       let picked = "";
+      /** Counts up when they pick one, or go to all of them and back: an answer from before is about something else. */
+      let picks = 0;
       /**
-       * The picture on the stage, {view, image}, and the name of the last one that came. `isOld`: it is from before, and only
-       * there until the next one is.
+       * The picture on the stage, {view, image, name}, and the name of the last one that came. `isOld`: it is from before, and
+       * only there until the next one is.
        */
       let picture;
       let seen;
@@ -688,8 +690,10 @@
 
       const isHidden = (id) => now.views.find((v) => v.id === id)?.hidden;
       /** Whether a picture of it may be there. One that was closed keeps its last until there is another. */
-      const mayStay = (id) =>
-        now.closed?.includes(id) || now.views.some((v) => v.id === id && !v.hidden);
+      const mayStay = (id) => {
+        const view = now.views.find((v) => v.id === id);
+        return view ? !view.hidden : now.closed?.includes(id);
+      };
       /** The views of which there is a picture in this document. */
       const shown = () => {
         const tiles = [...$("grid").children].filter((tile) => tile.querySelector("img"));
@@ -702,15 +706,17 @@
         for (const image of document.querySelectorAll("img")) image.remove();
         for (const tile of $("grid").children) delete tile.dataset.seen;
       }
-      /** The same for a picture on the stage that may not be seen any more. */
+      /** The same for a picture on the stage that may not be seen any more. Whether there was one. */
       function purge() {
-        if ([picture?.view, coming].some((id) => id && !mayStay(id))) clear();
+        const mustGo = [picture?.view, coming].some((id) => id && !mayStay(id));
+        if (mustGo) clear();
+        return mustGo;
       }
 
-      function show(view, image, isOld) {
+      function show(view, image, name, isOld = false) {
         const ratio = image.naturalWidth / image.naturalHeight;
         const wide = parseFloat(image.style.getPropertyValue("--wide"));
-        picture = { view, image, isOld };
+        picture = { view, image, name, isOld };
         $("stage").style.setProperty("--ratio", ratio);
         $("stage").style.setProperty("--tall", wide ? wide / ratio + "px" : "");
       }
@@ -807,17 +813,22 @@
 
       /** What is drawn is what the last answer says, which is known already. Its picture follows when it is decoded. */
       async function take({ picture: taken, view, seen: name }) {
-        // It may have had to go meanwhile: then it is asked for again.
-        seen = taken || picture?.view === view ? name : undefined;
+        // The one it speaks of may have had to go meanwhile, or never have come: then it is asked for again.
+        if (!taken && picture?.name !== name) now.seen = undefined;
+        seen = now.seen;
         if (!taken) return draw();
         const mine = ++paints;
         coming = view;
         const image = await decode(taken).catch(() => undefined);
         if (mine !== paints || isOver || !mayStay(view)) return;
         coming = undefined;
-        if (image) show(view, image);
-        else seen = undefined;
+        if (image) show(view, image, name);
+        else seen = now.seen = undefined;
         draw();
+        if (image) return;
+        // The question on its way still says that it is there. Asked again at once, it may come no better.
+        await sleep(500);
+        wake();
       }
 
       // ---------------------------------------------------------------------------------------------- the loop
@@ -839,6 +850,13 @@
       /** When the last answer came, and what follows when there is none any more, also while a question is still open. */
       let answeredAt;
       let over;
+      let slow;
+      let isKnown = false;
+      /** A question is on its way: the next answer should be there soon. */
+      function patience() {
+        clearTimeout(slow);
+        slow = isKnown ? setTimeout(lose, SLOW_MS) : setTimeout(expect, FIRST_MS);
+      }
       function heard() {
         answeredAt = Date.now();
         endIn(OVER_MS);
@@ -868,7 +886,6 @@
       async function follow() {
         heard();
         let isFailing = false;
-        let isKnown = false;
         let painting;
         while (!isOver) {
           if (!isSeen()) {
@@ -879,25 +896,27 @@
             heard();
             continue;
           }
-          const slow = isKnown ? setTimeout(lose, SLOW_MS) : setTimeout(expect, FIRST_MS);
+          patience();
           try {
             let isAnswered = true;
             if (isGrid) isAnswered = await round();
             else {
-              const about = picked;
+              const about = picks;
               const answer = await Promise.race([
                 ask({ view: picked, version: now.version, seen }),
                 woken(),
               ]);
-              const isWanted = () => answer && about === picked && !isGrid && isSeen();
+              const isWanted = () => answer && about === picks && !isGrid && isSeen();
               if (isWanted() && !isOver) {
                 const { picture: _, ...rest } = answer;
                 learn(rest);
                 // What may not be seen any more goes first of all.
-                purge();
+                if (purge()) draw();
                 // The next question is on its way while this picture is decoded, but never two pictures ahead.
+                const before = paints;
                 await painting;
-                if (isWanted()) painting = take(answer);
+                // Nor is this one wanted if all of them had to go meanwhile.
+                if (isWanted() && before === paints) painting = take(answer);
               }
               isAnswered = !!answer;
             }
@@ -924,6 +943,7 @@
       }
 
       function pick(id) {
+        picks++;
         picked = id === now.current ? "" : id;
         if (isGrid) closeGrid(id);
         paints++;
@@ -944,6 +964,7 @@
       function openGrid() {
         const { view, image } = picture ?? {};
         clear();
+        picks++;
         isGrid = true;
         now = { ...now, version: "" };
         draw();
@@ -956,7 +977,7 @@
         const image = $("tile-" + id)?.querySelector("img");
         clear();
         isGrid = false;
-        if (image) show(id, image, true);
+        if (image) show(id, image, undefined, true);
       }
       /** Every view once, one after the other, and those that come meanwhile. Whether there was an answer. */
       async function round() {
@@ -966,6 +987,7 @@
           asked.add(id);
           const tile = $("tile-" + id);
           const { seen } = tile.dataset;
+          patience();
           const answer = await Promise.race([ask({ view: id, seen, small: 1 }), woken()]);
           if (!answer) return false;
           heard();
@@ -983,7 +1005,8 @@
           if (!isGrid || isOver) return true;
           const mine = paints;
           const image = taken && (await decode(taken).catch(() => undefined));
-          if (!isGrid || mine !== paints || answer.view !== id || isHidden(id)) continue;
+          if (!isGrid) return true;
+          if (mine !== paints || answer.view !== id || isHidden(id)) continue;
           if (!image) continue;
           tile.dataset.seen = answer.seen;
           tile.firstElementChild.replaceChildren(image);
@@ -993,6 +1016,7 @@
       }
       function tiles() {
         const views = isGrid ? now.views : [];
+        const isLost = now.state === "lost";
         for (const old of [...$("grid").children])
           if (!views.some((v) => "tile-" + v.id === old.id)) old.remove();
         for (const { id, title, hidden } of views) {
@@ -1007,7 +1031,7 @@
             $("grid").append(tile);
           }
           const [well, name] = tile.children;
-          const words = hidden ? say(hidden) : "lost" in tile.dataset ? say("lost") : "";
+          const words = say(hidden ?? (isLost || "lost" in tile.dataset ? "lost" : ""));
           if (words) delete tile.dataset.seen;
           if (well.textContent !== words) well.textContent = words;
           name.textContent = tile.title = title;

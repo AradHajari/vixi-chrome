@@ -290,3 +290,87 @@ it("a step that failed takes no tab, and a new browser's tabs are not the old on
   expect(await call("chrome_snapshot", {})).toMatchObject({ isError: true });
   expect(state.asked).toHaveLength(length);
 });
+
+it("gives a tab to whoever has been there last, however long ago their call began", () => {
+  const { state, tab, use, views } = browser();
+  state.tabs = [tab(1, "One", "on"), tab(2, "Two", "on")];
+  const batch = views.call();
+  views.start("a", "d", 1, batch);
+  use("b", 2);
+  expect(views.list("b")).toMatchObject([{ title: "Two" }]);
+  views.start("a", "d", 2, batch);
+  views.did("a", "d", [1, 2], batch);
+  views.end(batch);
+  expect(views.list("a")).toMatchObject([{ title: "One" }, { title: "Two" }]);
+  expect(views.list("b")).toEqual([]);
+  // The other way round: it was there before.
+  const early = views.call();
+  views.start("a", "d", 1, early);
+  views.start("a", "d", 2, early);
+  use("b", 1);
+  views.did("a", "d", [1, 2], early);
+  views.end(early);
+  expect(views.list("a")).toMatchObject([{ title: "Two" }]);
+  expect(views.list("b")).toMatchObject([{ title: "One" }]);
+});
+
+it("knows the last tab of a batch also from an extension that does not say where it goes", () => {
+  const { state, tab, views } = browser();
+  state.tabs = [tab(1, "One", "on"), tab(2, "Two", "on")];
+  const batch = views.call();
+  views.start("a", "d", 1, batch);
+  views.did("a", "d", [1, 2], batch);
+  views.end(batch);
+  const [one, two] = views.list("a");
+  expect([one!.title, two!.title]).toEqual(["One", "Two"]);
+  expect(two!.at).toBeGreaterThanOrEqual(one!.at);
+});
+
+it("a call that failed does not change which of two tabs of one moment is the last", () => {
+  const { state, tab, use, views } = browser();
+  state.tabs = [tab(1, "One", "on"), tab(2, "Two", "on")];
+  const batch = views.call();
+  for (const id of [1, 2, 1]) views.start("a", "d", id, batch);
+  views.did("a", "d", [1, 2], batch);
+  views.end(batch);
+  const titles = () => views.list("a").map((view) => view.title);
+  expect(titles()).toEqual(["One", "Two"]);
+  use("a", 1, false);
+  expect(titles()).toEqual(["One", "Two"]);
+});
+
+it("does not bring back a tab that was closed when the browser goes away", () => {
+  const { state, tab, use, views } = browser();
+  state.tabs = [tab(1, "One", "on"), tab(2, "Two", "on")];
+  use("a", 1);
+  use("a", 2);
+  state.tabs = [tab(2, "Two", "on")];
+  expect(views.list("a")).toMatchObject([{ title: "Two" }]);
+  state.run = undefined;
+  expect(views.list("a")).toMatchObject([{ title: "Two" }]);
+  // Nor any tab from before the browser was started again.
+  [state.run, state.tabs] = ["run 2", [tab(1, "New", "on")]];
+  expect(views.list("a")).toEqual([]);
+  state.run = undefined;
+  expect(views.list("a")).toEqual([]);
+});
+
+it("knows that a tab was closed without waiting for the browser, and only then", async () => {
+  const { state, tab, use, views, bridge } = browser();
+  state.tabs = [tab(1, "One", "on"), tab(2, "Two", "on")];
+  use("a", 1);
+  const { id } = views.list("a")[0]!;
+  const look = () => views.look("a", id, { ms: 100, px: 800 });
+  // The extension of 1.5.0 says the same of a tab that it has let go of.
+  state.answer = async () => ({ state: "gone" });
+  expect(await look()).toEqual({ state: "busy" });
+  state.answer = async () => ({ state: "gone", isClosed: true });
+  expect(await look()).toEqual({ state: "gone" });
+  const { length } = state.asked;
+  state.tabs = [tab(2, "Two", "on")];
+  expect(await look()).toEqual({ state: "gone" });
+  expect(state.asked).toHaveLength(length);
+  bridge.isReady = () => false;
+  state.answer = async () => ({ state: "busy" });
+  expect(await look()).toEqual({ state: "busy" });
+});

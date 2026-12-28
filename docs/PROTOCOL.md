@@ -100,8 +100,10 @@ An action returns what it did, plus any of these that apply:
 ## Live preview
 
 - `browser.look` takes `{ tab, hash?, sharp?, ms, px? }` and answers when the tab no longer looks like the picture with that
-  `hash`, at the latest after `ms`: `{ state: "live", hash, sharp, mime?, data?, width? }`, or `{ state }` with `held`,
-  `private`, `gone` or `busy`. Without `data` nothing has changed. Only browsers with a debugger offer it.
+  `hash`, at the latest after `ms`: `{ state: "live", hash, sharp, mime?, data?, width? }`, `{ state }` with `held`,
+  `private` or `busy`, or `{ state: "gone", isClosed: true }` of a tab that has been closed. Extensions before 1.5.1 also say
+  `gone`, without `isClosed`, of a tab that Vixi has only let go of. Without `data` nothing has changed. Only browsers with a
+  debugger offer it.
 - `browser.show` brings `{ tab }` to the front.
 
 ## Batches

@@ -15,7 +15,7 @@ small [floating window](#the-floating-window) (with Vixi Computer Use, on macOS 
 5. **Private is private at once.** When the user takes over, during a handoff, and on pages and windows Vixi may not read,
    the next answer (well under a second later) has no picture, and the session and the card forget the ones they have. A
    picture that was being made at that moment is thrown away. The same goes for a tab or window that is not Vixi's any more:
-   only of one that was closed does the last picture stay, until there is another. A card that nobody can see, because it is
+   only of one that was closed while Vixi had it does the last picture stay, until there is another. A card that nobody can see, because it is
    scrolled away or its chat is hidden, keeps none, one that gets no answers drops its last after 30 seconds, and the
    session forgets a picture three seconds after the last question. So who comes back, or has the next card, starts with a
    new one.
@@ -60,7 +60,7 @@ in a background tab. The frames of a page or a turn that is over are thrown away
 A tab that cannot be reached for a moment, because Chrome has put the extension to sleep or the network is gone, stays in
 the stack for 20 seconds. One source or browser that is slow or gone holds up no picture of another.
 
-A tab belongs to the connection whose call went through there last. While a connection's first call in a tab is still
+A tab belongs to the connection that was there last with a call, or a step of a batch, that went through. While a connection's first call in a tab is still
 running, the tab shows once the browser says the work in it has begun. A batch that goes through several tabs shows each as
 it gets there, and ends in the one of its last step that went through. A call that is refused or fails, or such a step of a batch, takes no tab. When the browser was closed and opened again, none of its tabs belongs to anybody.
 

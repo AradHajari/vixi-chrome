@@ -620,6 +620,53 @@ it("does not wait for the next picture when the one there is has to go", async (
   }
 });
 
+it("gives nobody a picture of a tab that is not in the list any more, while it is still unknown why", async () => {
+  const { tabs, session, work } = start();
+  await work("b", "1");
+  await work("a", "1");
+  expect((await settle(session.look(ask()))).picture?.data).toBe("a");
+  const look = tabs.look.bind(tabs);
+  tabs.look = async (id, wish) => {
+    if (!tabs.list.some((view) => view.id === id)) await new Promise((r) => setTimeout(r, 200));
+    return look(id, wish);
+  };
+  tabs.drop("a");
+  await pass(260);
+  const first = session.look(ask({ has: ["a"] }));
+  await pass(50);
+  const other = await settle(session.look(ask({ viewer: "b", ms: 100 })));
+  expect([other.view, other.picture, other.seen]).toEqual(["a", undefined, undefined]);
+  expect(await settle(first)).toMatchObject({ view: "b", closed: [] });
+});
+
+it("keeps nothing for anybody of a tab that was closed after one of them saw that the user has it", async () => {
+  const { tabs, session, work } = start();
+  await work("b", "1");
+  await work("a", "1");
+  await settle(session.look(ask()));
+  const look = tabs.look.bind(tabs);
+  tabs.look = async (id, wish) => (id === "a" ? { state: "held" } : look(id, wish));
+  await settle(session.look(ask({ viewer: "b" })));
+  await pass(1200);
+  expect((await settle(session.look(ask({ viewer: "b" })))).state).toBe("held");
+  // The pictures say no more, and then it is closed.
+  tabs.look = async (id, wish) =>
+    id !== "a" ? look(id, wish) : { state: tabs.pictures.has("a") ? "busy" : "gone" };
+  await pass(300);
+  const late = await settle(session.look(ask({ has: ["a"] })));
+  expect(late).toMatchObject({ state: "held", views: [{ id: "b" }, { id: "a", hidden: "held" }] });
+  expect(session.mayKeep("a")).toBe(false);
+  tabs.close("a");
+  await pass(300);
+  const after = await settle(session.look(ask({ has: ["a"] })));
+  expect(after).toMatchObject({ state: "live", view: "b", closed: [] });
+  tabs.close("b");
+  await pass(300);
+  const idle = await settle(session.look(ask({ has: ["a", "b"] })));
+  expect(idle).toMatchObject({ state: "idle", view: "b", closed: ["b"] });
+  expect([session.mayKeep("a"), session.mayKeep("b")]).toEqual([false, true]);
+});
+
 it("keeps nothing of a tab that was closed while the user had it", async () => {
   const { tabs, session, work } = start();
   await work("t", "1");

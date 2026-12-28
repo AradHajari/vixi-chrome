@@ -164,6 +164,8 @@ class Feed {
   /** What it is a picture of, as `Seen`. */
   name: string | undefined;
   state: Look["state"] = "busy";
+  /** Why nobody may see it, for as long as no look has found otherwise. */
+  hidden: Shown["hidden"];
   private seen: Seen | undefined;
   private until = 0;
   /** Who looks, until when, and how many pixels across they can show. */
@@ -197,11 +199,17 @@ class Feed {
   }
 
   /** Forgets every picture, the one being taken included. */
-  drop(): void {
+  blank(): void {
     this.abort.abort();
     this.abort = new AbortController();
     this.seen = this.picture = this.name = undefined;
     this.state = "busy";
+  }
+
+  /** And everything else. */
+  drop(): void {
+    this.blank();
+    this.hidden = undefined;
     this.until = 0;
     this.askers.clear();
   }
@@ -248,7 +256,9 @@ class Feed {
         look.state !== this.state ||
         (look.state === "live" && (isFirst || look.picture !== undefined));
       this.state = look.state;
+      if (look.state === "held" || look.state === "private") this.hidden = look.state;
       if (look.state === "live") {
+        this.hidden = undefined;
         const { hash, sharp, picture } = look;
         if (picture) [this.picture, this.name] = [picture, `${hash}${sharp ? ".sharp" : ""}`];
         // Sharp without a picture: it is too large to send, and must not be asked for again.
@@ -300,7 +310,7 @@ export class PreviewSession {
   private emptySince = 0;
   /** Views that a look found gone, and when they had last been used: the lists may go on naming them for a while. */
   private readonly gone = new Map<string, number>();
-  /** Views of this card that have been closed. */
+  /** Views of this card that have been closed while they could be seen. */
   private readonly closed = new Set<string>();
   /** Everything the card has had in its stack, for the line that is left of it. */
   private readonly names = new Map<string, Shown>();
@@ -398,14 +408,12 @@ export class PreviewSession {
       const answer = this.answer(ask, start);
       const waited = Date.now() - start;
       const isNew = answer.version !== ask.version || answer.picture !== undefined;
-      const mayKeep = (id: string) =>
-        this.closed.has(id) || answer.views.some((v) => v.id === id && !v.hidden);
       // The first picture of a view comes with the news of it, unless the one the asker has must go.
       const isEarly =
         answer.state === "live" &&
         !answer.seen &&
         waited < Math.min(FIRST_MS, ms) &&
-        (ask.has ?? []).every(mayKeep);
+        (ask.has ?? []).every((id) => this.mayKeep(id));
       const isCard = ask.card !== undefined && answer.state !== "done";
       viewer.until = isCard ? Date.now() + GLANCE_MS : 0;
       if (answer.final || waited >= ms || (isNew && !isEarly)) return answer;
@@ -415,6 +423,12 @@ export class PreviewSession {
     }
     if (viewer.ask === ask) viewer.until = 0;
     return NOTHING;
+  }
+
+  /** Whether the last picture of a view may stay until there is another: no one else has the view. */
+  mayKeep(id: string): boolean {
+    const view = this.stack.find((v) => v.id === id);
+    return view ? this.stateOf(view) === "live" : this.closed.has(id);
   }
 
   /** What there is to see, without a picture being taken for it. */
@@ -480,7 +494,8 @@ export class PreviewSession {
     if (!current) {
       // Of several that were closed, the one that is on the screen.
       const id = closed[0] ?? last!.id;
-      const views = [this.names.get(id)!];
+      const { kind, title } = this.names.get(id)!;
+      const views = [{ id, kind, title }];
       return { ...versioned({ state: "idle", views, view: id, current: id }), closed };
     }
     const view = this.stack.find((v) => v.id === ask.view) ?? current;
@@ -516,8 +531,7 @@ export class PreviewSession {
 
   /** Its pictures may know sooner than the list. */
   private stateOf({ id, state }: View): View["state"] {
-    const seen = this.feeds.get(id)?.state;
-    return seen === "held" || seen === "private" ? seen : state;
+    return this.feeds.get(id)?.hidden ?? state;
   }
 
   private feed({ id }: View): Feed {
@@ -528,7 +542,7 @@ export class PreviewSession {
         source ? source.look(id, wish, signal) : { state: "gone" };
       const mine = new Feed(take, () => {
         if (mine.state !== "gone") return this.changed();
-        this.closed.add(id);
+        this.close(id);
         this.gone.set(id, this.stack.find((view) => view.id === id)?.at ?? 0);
         this.arrange();
       });
@@ -576,6 +590,8 @@ export class PreviewSession {
     const missing = this.stack.filter(
       ({ id }) => this.known[i]!.some((v) => v.id === id) && !views.some((v) => v.id === id),
     );
+    // Whatever has become of them, nobody gets a picture of them any more.
+    for (const { id } of missing) this.feeds.get(id)?.blank();
     if (missing.length)
       await Promise.race([Promise.all(missing.map((v) => this.check(i, v.id))), sleep(REFRESH_MS)]);
     this.heardAt[i] = at;
@@ -589,7 +605,13 @@ export class PreviewSession {
     const look = await this.sources[i]!.look(id, wish, new AbortController().signal).catch(
       () => {},
     );
-    if (look?.state === "gone") this.closed.add(id);
+    if (look?.state === "gone") this.close(id);
+  }
+
+  /** What the user had, or was private, stays out of sight. */
+  private close(id: string): void {
+    if (this.stack.some((view) => view.id === id && this.stateOf(view) === "live"))
+      this.closed.add(id);
   }
 
   private arrange(): void {

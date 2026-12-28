@@ -10,12 +10,16 @@ export async function startChat(app: Vixi, origin: string) {
   let ids = 1000;
   let problem: string | false = false;
   let isLost = false;
+  let asked = 0;
   let blind: string | undefined;
+  type Change = (answer: Json, query: URLSearchParams) => Json | Promise<Json>;
+  let change: Change | undefined;
   let silence: Promise<void> | undefined;
   let speak = () => {};
   const request = async (method: string, params: Json): Promise<Json> => {
     if (problem) throw new Error(problem);
     if (params.uri?.includes("/look?")) {
+      asked++;
       await silence;
       // What a server says that knows nothing of the card: it has been started again.
       if (isLost) params = { uri: params.uri.replace(/[\w-]{36}/, crypto.randomUUID()) };
@@ -26,6 +30,11 @@ export async function startChat(app: Vixi, origin: string) {
       const { seen, picture, ...answer } = JSON.parse(r.result.contents[0].text);
       if (answer.views.find(({ id }: Json) => id === answer.view)?.title === blind)
         r.result.contents[0].text = JSON.stringify(answer);
+    }
+    if (change && params.uri?.includes("/look?")) {
+      const answer = JSON.parse(r.result.contents[0].text);
+      const changed = await change(answer, new URL(params.uri).searchParams);
+      r.result.contents[0].text = JSON.stringify(changed);
     }
     return r.result;
   };
@@ -50,6 +59,10 @@ export async function startChat(app: Vixi, origin: string) {
     lost: (on: boolean) => void (isLost = on),
     /** From now on there is no telling what the tab with this title looks like. */
     blind: (title: string | undefined) => void (blind = title),
+    /** How many questions the cards have asked. */
+    asked: () => asked,
+    /** From now on every answer to a card goes through this. */
+    change: (by: Change | undefined) => void (change = by),
     /** From now on no question of a card is answered. */
     silent: (on: boolean) => {
       speak();
