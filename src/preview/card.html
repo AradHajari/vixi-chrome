@@ -351,6 +351,7 @@
         aspect-ratio: 16 / 9;
         padding: 0 10px;
         font-style: normal;
+        color: var(--dim);
         text-align: center;
         border: 1px solid var(--line);
         border-radius: 8px;
@@ -384,6 +385,9 @@
         border-radius: 50%;
         background: var(--on);
         vertical-align: 2px;
+      }
+      #grid i:not(:has(img)) + span::before {
+        background: var(--dim);
       }
       #grid span {
         display: block;
@@ -858,6 +862,7 @@
         slow = isKnown ? setTimeout(lose, SLOW_MS) : setTimeout(expect, FIRST_MS);
       }
       function heard() {
+        clearTimeout(slow);
         answeredAt = Date.now();
         endIn(OVER_MS);
       }
@@ -997,17 +1002,22 @@
           const state = answer.state === "done" ? "done" : "live";
           const view = views.some((v) => v.id === now.view) ? now.view : current;
           learn({ state, views, current, closed, view, final, version: "" });
-          // Each has its own clock: one of which there is no picture any more must not look as live as the others.
-          if (answer.seen || isHidden(id)) tile.at = Date.now();
-          tile.toggleAttribute("data-lost", Date.now() - tile.at > LOST_MS);
-          if (now.views.length < 2) closeGrid(now.view);
+          if (now.views.length < 2) {
+            now.state = isHidden(now.view) ?? state;
+            closeGrid(now.view);
+          }
           draw();
           if (!isGrid || isOver) return true;
           const mine = paints;
           const image = taken && (await decode(taken).catch(() => undefined));
           if (!isGrid) return true;
-          if (mine !== paints || answer.view !== id || isHidden(id)) continue;
-          if (!image) continue;
+          if (mine !== paints || answer.view !== id) continue;
+          // Each has its own clock: one of which there is no picture any more must not look as live as the others.
+          const isSame = answer.seen && !taken;
+          if (image || isSame || isHidden(id)) tile.at = Date.now();
+          tile.toggleAttribute("data-lost", Date.now() - tile.at > LOST_MS);
+          tiles();
+          if (!image || isHidden(id)) continue;
           tile.dataset.seen = answer.seen;
           tile.firstElementChild.replaceChildren(image);
         }

@@ -1,7 +1,7 @@
 // Which tabs each MCP connection works in, for its preview. Lives in the process that has the browser, where a call's tab
 // is known. A tab belongs to the connection that used it last, and only that one may look at it.
 import { randomUUID } from "node:crypto";
-import type { Look, View, Wish } from "../preview/session.ts";
+import type { Listing, Look, View, Wish } from "../preview/session.ts";
 import { type Bridge, isRecord, type Tab } from "./bridge";
 
 /** When a call went to a tab, and its place among all of them. */
@@ -21,7 +21,7 @@ interface Visit {
   last?: Entry;
   /** The last ones of the calls under way there. If all fail and none has gone through, it was never there. */
   readonly now: Map<Call, Entry>;
-  /** The browser had it, and Vixi in it, when it was last asked. */
+  /** It was in the list when the browser was last there. */
   isThere: boolean;
   /** What it was called, and its state, when they could last be seen. */
   title: string;
@@ -34,9 +34,15 @@ const MOST = 256;
 const AWAY_MS = 20_000;
 const STATES = new Set(["held", "private", "gone", "busy"]);
 
-/** One call: it is counted as it starts, and each time it goes to a tab. */
+/** One call, from its start, and where each step of it went. One that is no batch is a single step. */
 export interface Call extends Entry {
-  readonly entries: (Entry & { readonly key: string })[];
+  readonly steps: Map<number, Entry & { readonly key: string }>;
+}
+
+/** A step that has gone through. */
+export interface Step {
+  readonly tab: number;
+  readonly step: number;
 }
 
 const keyOf = (device: string, tab: number) => `${device}/${tab}`;
@@ -53,35 +59,30 @@ export class Views {
 
   /** A call that starts now. */
   call(): Call {
-    return { ...this.next(), entries: [] };
+    return { ...this.next(), steps: new Map() };
   }
 
   /**
-   * A call starts in a tab, or goes on to it. If nobody has it, it can be seen from now on, should the browser let the call
-   * work there.
+   * A step of a call starts in a tab. If nobody has it, it can be seen from now on, should the browser let the call work
+   * there.
    */
-  start(session: string, device: string, tab: number, call: Call): void {
+  start(session: string, device: string, tab: number, call: Call, step?: number): void {
     const entry = this.next();
-    call.entries.push({ ...entry, key: keyOf(device, tab) });
+    if (step !== undefined) call.steps.set(step, { ...entry, key: keyOf(device, tab) });
     const visit = this.at(device, tab) ?? this.open(session, device, tab);
     if (visit?.session === session) visit.now.set(call, entry);
   }
 
   /**
-   * What the call has done in `tabs` has gone through, in the last one last. Only that makes a tab its connection's own:
-   * another's too, unless that one has been there later.
+   * These steps of the call have gone through. Only that makes a tab its connection's own: another's too, unless that one
+   * has been there later.
    */
-  did(session: string, device: string, tabs: readonly number[], call: Call): void {
-    const lastFirst = [...new Set([...tabs].reverse())];
-    // It may have gone back to one and failed there: then that is not where it was last.
-    let next: Entry = { number: Infinity, at: Infinity };
-    const used = lastFirst.map((tab) => {
-      const key = keyOf(device, tab);
-      // A tab that the call has opened, and one that an older extension has not named, count from its start.
-      next = call.entries.filter((e) => e.key === key && e.number < next.number).at(-1) ?? call;
-      return { tab, entry: { number: next.number, at: next.at } };
-    });
-    for (const { tab, entry } of used.reverse()) {
+  did(session: string, device: string, steps: readonly Step[], call: Call): void {
+    // A tab that the call has opened counts from its start, and a step that nobody has told of from the one before.
+    let entry: Entry = call;
+    for (const { tab, step } of steps) {
+      const told = call.steps.get(step);
+      if (told?.key === keyOf(device, tab)) entry = told;
       let visit = this.at(device, tab);
       if (visit?.session !== session) {
         if (visit?.last && entry.number < visit.last.number) continue;
@@ -91,7 +92,7 @@ export class Views {
       visit.now.delete(call);
       if (entry.number >= (visit.last?.number ?? 0)) {
         visit.last = entry;
-        // Of two that count from the same start, the last one is last.
+        // Of two that count from the same moment, the last one is last.
         this.keep(visit);
       }
     }
@@ -117,7 +118,7 @@ export class Views {
     if (!run) return undefined;
     const visit: Visit = {
       ...{ id: randomUUID(), session, device, tab, run },
-      ...{ now: new Map(), isThere: true, title: "", state: "live" },
+      ...{ now: new Map(), isThere: false, title: "", state: "live" },
     };
     this.keep(visit);
     return visit;
@@ -130,33 +131,36 @@ export class Views {
     if (this.visits.size > MOST) this.visits.delete(this.visits.keys().next().value!);
   }
 
-  private tabOf({ device, tab }: Visit): Tab | undefined {
-    const { tabs = [] } = this.bridge.devices().find((d) => d.deviceId === device) ?? {};
-    return tabs.find((t) => t.tabId === tab);
+  /** The tab, if the browser is in the run it is from, and has it. */
+  private tabOf({ device, tab, run }: Visit): Tab | undefined {
+    return this.bridge.run(device) === run ? this.bridge.tab(device, tab) : undefined;
   }
 
-  list(session: string): View[] {
+  list(session: string): Listing {
+    const views: View[] = [];
+    const closed: string[] = [];
     const mine = [...this.visits.values()]
       .filter((visit) => visit.session === session)
       .sort((a, b) => latestOf(a).number - latestOf(b).number);
-    return mine.flatMap((visit): View[] => {
-      const run = this.bridge.run(visit.device);
-      if (!run) {
+    for (const visit of mine) {
+      if (!this.bridge.run(visit.device)) {
         const since = this.awaySince.get(visit.device) ?? Date.now();
         this.awaySince.set(visit.device, since);
-        return visit.isThere && Date.now() - since < AWAY_MS ? [viewOf(visit)] : [];
+        if (visit.isThere && Date.now() - since < AWAY_MS) views.push(viewOf(visit));
+        continue;
       }
       this.awaySince.delete(visit.device);
-      const tab = run === visit.run ? this.tabOf(visit) : undefined;
-      visit.isThere = !!tab?.work;
-      if (!tab?.work) return [];
+      const tab = this.tabOf(visit);
+      if (!tab) closed.push(visit.id);
       // The browser may be about to refuse the first call: then the tab was never this connection's.
-      if (!visit.last && tab.work !== "on") return [];
+      visit.isThere = tab?.work === "on" || (!!tab?.work && !!visit.last);
+      if (!tab?.work || !visit.isThere) continue;
       visit.state = tab.work === "on" ? "live" : tab.work;
       // While the user has the tab, where they go in it is theirs.
       if (tab.work === "on") visit.title = tab.title.trim().slice(0, 200) || hostOf(tab.url);
-      return [{ ...viewOf(visit), ...(tab.bounds ? { bounds: tab.bounds } : {}) }];
-    });
+      views.push({ ...viewOf(visit), ...(tab.bounds ? { bounds: tab.bounds } : {}) });
+    }
+    return { views, closed };
   }
 
   private find(session: string, id: string): Visit | undefined {
@@ -173,7 +177,7 @@ export class Views {
     const visit = this.find(session, id);
     if (!visit) return { state: "busy" };
     // The browser says so sooner than it answers.
-    if (this.bridge.isReady(visit.device) && !this.tabOf(visit)) return { state: "gone" };
+    if (!this.tabOf(visit)) return { state: "gone" };
     const args = { tab: visit.tab, ms, px, ...seen };
     const out = await this.bridge.invoke(visit.device, "browser.look", args, ms + 1000, signal);
     if (this.find(session, id) !== visit) {

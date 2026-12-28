@@ -57,9 +57,11 @@ interface Live {
   tools: string[];
   extensionVersion: string;
   pending: Map<number, (o: ToolOutcome) => void>;
-  /** By the call's id: who wants to know when a step of it goes on to another tab. */
-  entering: Map<string, (tab: number) => void>;
+  /** By the call's id: who wants to know in which tab a step of it starts. */
+  entering: Map<string, OnEnter>;
 }
+
+type OnEnter = (tab: number, step?: number) => void;
 
 export interface DeviceView {
   deviceId: string;
@@ -354,6 +356,11 @@ export class Bridge {
     return this.live.get(deviceId)?.run;
   }
 
+  /** A tab of a browser that is connected, as it was last heard of. */
+  tab(deviceId: string, tabId: number): Tab | undefined {
+    return this.live.get(deviceId)?.tabs?.find((t) => t.tabId === tabId);
+  }
+
   /** Whether the browser is connected and can show what its tabs look like. Firefox cannot. */
   canLook(deviceId: string): boolean {
     return this.live.get(deviceId)?.tools.includes("browser.look") === true;
@@ -592,7 +599,9 @@ export class Bridge {
         return;
       }
       if (m.method === "tool.enter") {
-        if (Number.isInteger(p.tab)) l.entering.get(String(p.call_id))?.(p.tab as number);
+        // The extension of 1.5.0 tells only of another tab, and not of the step.
+        const step = Number.isInteger(p.step) ? (p.step as number) : undefined;
+        if (Number.isInteger(p.tab)) l.entering.get(String(p.call_id))?.(p.tab as number, step);
         return;
       }
       if (!hasId) return;
@@ -644,7 +653,7 @@ export class Bridge {
 
   /**
    * Runs one extension tool. Resolves with the extension's outcome (ok or not); rejects only on timeout / offline. `onEnter`:
-   * a step of it goes on to another tab.
+   * a step of it starts, after the first.
    */
   invoke(
     deviceId: string,
@@ -652,7 +661,7 @@ export class Bridge {
     args: unknown,
     timeoutMs: number,
     signal?: AbortSignal,
-    onEnter?: (tab: number) => void,
+    onEnter?: OnEnter,
   ): Promise<ToolOutcome> {
     const l = this.live.get(deviceId);
     if (!l || l.ws.readyState !== WebSocket.OPEN)

@@ -21,7 +21,7 @@ import {
 } from "./route";
 import { type CallResult, type Content, type ToolDef, checkArgs } from "./mcp";
 import type { DeviceStore, PairingCodes } from "./store";
-import type { Views } from "./views";
+import type { Step, Views } from "./views";
 import { readUploads, uploadRoots } from "./upload";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -260,24 +260,27 @@ const numbersIn = (tabs: unknown): number[] =>
   listOf(tabs).flatMap(({ tab }) => (isTabId(tab) ? [Number(tab)] : []));
 
 /** The tabs that a call has worked in, in that order, and those that were not there. */
-function visits(tool: string, p: Args, o: ToolOutcome): { worked: number[]; gone: number[] } {
+function visits(tool: string, p: Args, o: ToolOutcome): { worked: Step[]; gone: number[] } {
   const r = isRecord(o.result) ? o.result : {};
   const at = (...tabs: unknown[]) => tabs.filter(isTabId).map(Number);
+  const once = (tab: unknown) => at(tab).map((tab) => ({ tab, step: 0 }));
   if (!o.ok) return { worked: [], gone: errorOf(o).code === "no_tab" ? at(p.tab) : [] };
   if (tool === "browser.tabs") return { worked: [], gone: [] };
   if (tool === "browser.close") return { worked: [], gone: at(p.tab) };
-  if (tool === "browser.open") return { worked: at(r.tab), gone: [] };
-  if (tool !== "browser.batch") return { worked: at(p.tab), gone: [] };
+  if (tool === "browser.open") return { worked: once(r.tab), gone: [] };
+  if (tool !== "browser.batch") return { worked: once(p.tab), gone: [] };
   // Its steps may name tabs of their own, and each may fail.
   const tabs = listOf(p.steps).map(({ args }) => (isRecord(args) ? args.tab : undefined) ?? p.tab);
-  const steps = listOf(r.results).map(({ ok, error }, i) => ({ tab: tabs[i], ok, error }));
+  const steps = listOf(r.results).map(({ ok, error }, step) => ({
+    ...{ tab: tabs[step], step, ok, error },
+  }));
   // The snapshot is one more, in the batch's own tab.
   if (isRecord(r.snapshot)) {
     const { error } = r.snapshot;
-    steps.push({ tab: p.tab, ok: !error, error });
+    steps.push({ tab: p.tab, step: tabs.length, ok: !error, error });
   }
   return {
-    worked: at(...steps.filter(({ ok }) => ok).map(({ tab }) => tab)),
+    worked: steps.flatMap(({ tab, step, ok }) => (ok ? at(tab).map((tab) => ({ tab, step })) : [])),
     gone: at(
       ...steps
         .filter((step) => errorOf({ ok: false, result: step }).code === "no_tab")
@@ -357,7 +360,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         ...listOf(results).map(({ result }) => isRecord(result) && result.new_tabs),
       ])
         for (const tab of numbersIn(opened)) its.open(tab, turn);
-      for (const tab of worked) {
+      for (const { tab } of worked) {
         if (tool === "browser.open") its.open(tab, turn);
         its.use(tab, turn);
       }
@@ -368,7 +371,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     /** Until the browser has said which tabs it has, nobody knows which run of it the numbers are from. */
     const recordLater = async (p: Args, o: ToolOutcome, turn: number) => {
       if (sessionId)
-        for (const tab of visits(tool, p, o).worked)
+        for (const { tab } of visits(tool, p, o).worked)
           router.tabs(sessionId, deviceId).lose(tab, turn);
       const isReady = await bridge.waitForTabs(deviceId, undefined, LATE_MS);
       if (isReady && isSameConnection()) record(p, o, turn);
@@ -380,10 +383,10 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       if (!isSameConnection()) throw new ToolCallError("disconnected", "The browser reconnected.");
       // Then nothing is sent, so nothing has been tried.
       if (signal?.aborted) throw new ToolCallError("cancelled", `${tool} was cancelled.`);
-      const enter = (tab: number | undefined) => {
-        if (tab !== undefined) seen?.views.start(seen.sessionId, deviceId, tab, seen.call);
-      };
-      enter(opts.startsIn ?? tab);
+      const enter = (tab: number, step?: number) =>
+        seen?.views.start(seen.sessionId, deviceId, tab, seen.call, step);
+      const first = opts.startsIn ?? tab;
+      if (first !== undefined) enter(first, 0);
       if (!opts.mean) target.mean();
       try {
         const o = await bridge.invoke(deviceId, tool, p, ms, signal, enter);

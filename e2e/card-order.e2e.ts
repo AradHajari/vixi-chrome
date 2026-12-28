@@ -1,7 +1,7 @@
 // The live preview's card when answers, pictures and the user's clicks cross.
 import type { FrameLocator } from "playwright";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
-import { startChat } from "./chat";
+import { showAll, startChat } from "./chat";
 import { startSite, startVixi, until } from "./harness";
 
 let site: Awaited<ReturnType<typeof startSite>>;
@@ -122,7 +122,7 @@ it("keeps no picture of a tab the user had when it was closed", async () => {
 
 it("keeps the small pictures for as long as answers come, however slowly", async () => {
   await opened("form", "widgets", "moving");
-  await card.locator("#count").click();
+  await showAll(card);
   await until(async () => (await card.locator("#grid img").count()) === 3);
   chat.change(async (answer) => (await wait(3000), answer));
   for (const end = Date.now() + 10_000; Date.now() < end; await wait(250)) {
@@ -144,11 +144,37 @@ it("goes on at once when all are closed while a small picture is being decoded",
   await opened("form", "widgets");
   await wait(1500);
   await decoding("wait");
-  await card.locator("#count").click();
+  await showAll(card);
   await until(async () => (await decodes()) === 1);
   await card.locator("#close").click();
   const asked = chat.asked();
   await decoding("go");
   await until(async () => chat.asked() > asked, 300);
   await until(async () => (await status()) === "Live");
+});
+
+it("says of a small picture that is never one that it is on its way again, and shows the next that is", async () => {
+  await opened("form", "widgets");
+  await showAll(card);
+  await until(async () => (await card.locator("#grid img").count()) === 2);
+  let count = 0;
+  chat.change((answer) => ({ ...answer, seen: `${++count}`, picture: { data: "AAAA" } }));
+  const lost = async () => (await card.locator("#grid").innerText()).split("Reconnecting").length;
+  await until(async () => (await lost()) === 3, 8000);
+  chat.change(undefined);
+  await until(async () => (await card.locator("#grid img").count()) === 2 && (await lost()) === 1);
+});
+
+it("says at once that the user has the last tab, when the others go while all are shown", async () => {
+  await opened("form", "widgets");
+  await showAll(card);
+  let isFirst = true;
+  chat.change(async (answer) => {
+    if (!isFirst) await wait(3000);
+    isFirst = false;
+    const last = { ...answer.views.at(-1), hidden: "held" };
+    return { ...answer, state: "held", views: [last], view: last.id, current: last.id };
+  });
+  await until(async () => (await card.locator("#held").innerText()).includes("in control"), 2500);
+  chat.change(undefined);
 });

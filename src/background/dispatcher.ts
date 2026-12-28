@@ -20,7 +20,7 @@ export interface ToolContext {
    */
   batch?: { more: boolean; since?: number; actedAt?: number; settled?: boolean };
   /** A step goes on to another tab than the one before. */
-  enter?: (tab: number) => void;
+  enter?: (tab: number, step: number) => void;
 }
 
 export type ToolArgs = Record<string, unknown>;
@@ -46,7 +46,7 @@ export interface DispatcherOptions {
   tools: Record<string, ToolFn>;
   isPaused?: () => boolean | Promise<boolean>;
   onActivity?: (a: Activity) => void;
-  onEnter?: (callId: string, tab: number) => void;
+  onEnter?: (callId: string, tab: number, step: number) => void;
   defaultTimeoutS?: number;
   maxTimeoutS?: number;
 }
@@ -197,7 +197,7 @@ export class Dispatcher {
         );
         ac.signal.addEventListener("abort", () => reject(ac.signal.reason), { once: true });
       });
-      const enter = (tab: number) => this.o.onEnter?.(callId, tab);
+      const enter = (tab: number, step: number) => this.o.onEnter?.(callId, tab, step);
       const result = await Promise.race([
         fn(args, { callId, tool, signal: ac.signal, enter }),
         aborted,

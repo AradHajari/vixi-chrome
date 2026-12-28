@@ -552,6 +552,6 @@ it("shows a tab that was opened before the browser had said which it has", async
   a.say("a1", { tab: 7, title: "Shop", work: "on" });
   await vi.advanceTimersByTimeAsync(100);
   await opened;
-  expect(views.list("s")).toMatchObject([{ title: "Shop", state: "live" }]);
+  expect(views.list("s").views).toMatchObject([{ title: "Shop", state: "live" }]);
   expect(await run("snapshot")).toBe("a snapshot 7");
 });

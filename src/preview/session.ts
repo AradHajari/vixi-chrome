@@ -54,9 +54,15 @@ export interface Wish {
   readonly px: number;
 }
 
+/** What there is, and which of those there were have been closed. One that is in neither, somebody else has now. */
+export interface Listing {
+  readonly views: readonly View[];
+  readonly closed: readonly string[];
+}
+
 export interface Source {
   /** When it fails or takes too long, what it said last stands. */
-  views(): Promise<View[]>;
+  views(): Promise<Listing>;
   look(id: string, wish: Wish, signal: AbortSignal): Promise<Look>;
   /** Brings the real tab or window to the front. */
   show?(id: string): Promise<void>;
@@ -164,7 +170,7 @@ class Feed {
   /** What it is a picture of, as `Seen`. */
   name: string | undefined;
   state: Look["state"] = "busy";
-  /** Why nobody may see it, for as long as no look has found otherwise. */
+  /** Why nobody may see it, for as long as no look has found otherwise, however long nobody asks. */
   hidden: Shown["hidden"];
   private seen: Seen | undefined;
   private until = 0;
@@ -173,7 +179,7 @@ class Feed {
   private isRunning = false;
   private startedAt = 0;
   private answeredAt = 0;
-  /** When the look began that the present state is from, and when it ended (Date.now). */
+  /** When the last look began that could tell what it looks like, and when it ended (Date.now). */
   askedAt = 0;
   private heardAt = 0;
   private forget: ReturnType<typeof setTimeout> | undefined;
@@ -198,20 +204,19 @@ class Feed {
     return this.state !== "busy" && this.heardAt >= Math.min(since, this.startedAt);
   }
 
-  /** Forgets every picture, the one being taken included. */
-  blank(): void {
+  /** Nobody has looked for a while: forgets every picture, the one being taken included. */
+  private rest(): void {
     this.abort.abort();
     this.abort = new AbortController();
     this.seen = this.picture = this.name = undefined;
     this.state = "busy";
-  }
-
-  /** And everything else. */
-  drop(): void {
-    this.blank();
-    this.hidden = undefined;
     this.until = 0;
     this.askers.clear();
+  }
+
+  drop(): void {
+    this.rest();
+    this.hidden = undefined;
   }
 
   /** Asks for pictures for the next `ms`, and for one at least. */
@@ -221,7 +226,7 @@ class Feed {
     this.askers.set(asker, { until, px });
     this.until = Math.max(this.until, until);
     clearTimeout(this.forget);
-    this.forget = setTimeout(() => this.drop(), this.until - Date.now() + LINGER_MS);
+    this.forget = setTimeout(() => this.rest(), this.until - Date.now() + LINGER_MS);
     if (this.isRunning) return;
     this.isRunning = true;
     this.startedAt = Date.now();
@@ -244,11 +249,11 @@ class Feed {
       // Whether it still looks like the picture from before has to be known at once.
       let look = await this.once(isFirst && this.seen ? 0 : LOOK_MS, signal);
       if (signal.aborted) continue;
-      this.askedAt = askedAt;
       // It has changed, and there is no picture of it that could be sent.
       if (look.state === "live" && !look.picture && look.hash !== this.seen?.hash)
         look = { state: "busy" };
       if (look.state !== "busy") {
+        this.askedAt = askedAt;
         this.answeredAt = performance.now();
         this.heardAt = Date.now();
       }
@@ -318,7 +323,7 @@ export class PreviewSession {
   private readonly feeds = new Map<string, Feed>();
   private readonly viewers = new Map<string, Viewer>();
   private readonly sources: readonly Source[];
-  private readonly known: View[][];
+  private readonly known: (readonly View[])[];
   /** When each source was asked for the last list it has given. */
   private readonly heardAt: number[];
   private readonly reading: Array<Promise<void> | undefined> = [];
@@ -435,7 +440,11 @@ export class PreviewSession {
   async glance(): Promise<Glance> {
     await this.refresh();
     const { card, isWatched, isOver, current: view } = this;
-    if (isOver || !view || this.stateOf(view) !== "live") return { card, isOver, isWatched };
+    if (isOver || !view || this.stateOf(view) !== "live") {
+      // If only a look has said so, only a look can say otherwise.
+      if (!isOver && view?.state === "live") this.feed(view).want("", 0);
+      return { card, isOver, isWatched };
+    }
     const place = this.stack.indexOf(view) + 1;
     return { card, isOver, isWatched, view: { ...view, place, count: this.stack.length } };
   }
@@ -585,27 +594,12 @@ export class PreviewSession {
   private async read(i: number): Promise<void> {
     const at = Date.now();
     const late = new Promise<undefined>((resolve) => void setTimeout(resolve, SOURCE_MS));
-    const views = await Promise.race([this.sources[i]!.views().catch(() => undefined), late]);
-    if (!views) return;
-    const missing = this.stack.filter(
-      ({ id }) => this.known[i]!.some((v) => v.id === id) && !views.some((v) => v.id === id),
-    );
-    // Whatever has become of them, nobody gets a picture of them any more.
-    for (const { id } of missing) this.feeds.get(id)?.blank();
-    if (missing.length)
-      await Promise.race([Promise.all(missing.map((v) => this.check(i, v.id))), sleep(REFRESH_MS)]);
+    const list = await Promise.race([this.sources[i]!.views().catch(() => undefined), late]);
+    if (!list) return;
     this.heardAt[i] = at;
-    this.known[i] = views;
+    this.known[i] = list.views;
+    for (const id of list.closed) this.close(id);
     this.arrange();
-  }
-
-  /** One that is not in the list any more has been closed, or somebody else has it. */
-  private async check(i: number, id: string): Promise<void> {
-    const wish = { ms: 0, px: PX };
-    const look = await this.sources[i]!.look(id, wish, new AbortController().signal).catch(
-      () => {},
-    );
-    if (look?.state === "gone") this.close(id);
   }
 
   /** What the user had, or was private, stays out of sight. */

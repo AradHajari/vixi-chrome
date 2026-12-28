@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { Bridge, RPC_PATH, START_MS } from "./bridge";
 import { createLanes } from "./lanes";
 import { createPreviewApp, isPerCall } from "../preview/app";
-import type { Look, Source, View, Wish } from "../preview/session";
+import type { Listing, Look, Source, View, Wish } from "../preview/session";
 import { type CallResult, type ToolDef, createMcpHandler } from "./mcp";
 import { DeviceStore, PairingCodes, homeDir } from "./store";
 import { chromeTools, toolTimeoutMs } from "./tools";
@@ -225,13 +225,15 @@ export function createServer(
   });
 
   interface AboutViews {
+    /** The list has those that were closed too. 1.5.0 does not know of that. */
+    closed?: boolean;
     id?: string;
     show?: boolean;
     wish?: Wish;
   }
   const askViews = async (session: string, about: AboutViews, signal?: AbortSignal) => {
-    const { id, show, wish } = about;
-    if (id === undefined) return views.list(session);
+    const { closed, id, show, wish } = about;
+    if (id === undefined) return closed ? views.list(session) : views.list(session).views;
     if (show) return views.show(session, id).then(() => ({}));
     return wish ? views.look(session, id, wish, signal) : { state: "busy" };
   };
@@ -251,7 +253,10 @@ export function createServer(
     return r.result;
   };
   const source: Source = {
-    views: () => fromOwner<View[]>({}),
+    views: async () => {
+      const list = await fromOwner<Listing | View[]>({ closed: true });
+      return Array.isArray(list) ? { views: list, closed: [] } : list;
+    },
     look: (id, wish, signal) => fromOwner<Look>({ id, wish }, signal),
     show: async (id) => void (await fromOwner({ id, show: true })),
   };

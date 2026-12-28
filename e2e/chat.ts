@@ -1,10 +1,22 @@
 // A chat that shows MCP Apps the way T3 Code does: it reads a tool's document after each finished call, mounts what it gets
 // in a sandboxed frame (fixtures/chat.html), passes the frame's questions on, and keeps every frame between 80 and 2000 px high.
-import type { Page } from "playwright";
-import type { startVixi } from "./harness";
+import type { FrameLocator, Page } from "playwright";
+import { type startVixi, until } from "./harness";
 
 type Vixi = Awaited<ReturnType<typeof startVixi>>;
 type Json = Record<string, any>;
+
+/**
+ * Opens the overview. The card gets nothing of a click that comes just as its frame moves, because one above it has become a
+ * line: Chrome still has the frame in its old place.
+ */
+export async function showAll(card: FrameLocator): Promise<void> {
+  await until(async () => {
+    if (await card.locator("#grid").isVisible()) return true;
+    await card.locator("#count").click();
+    return card.locator("#grid").isVisible();
+  });
+}
 
 export async function startChat(app: Vixi, origin: string) {
   let ids = 1000;

@@ -1,7 +1,7 @@
 // The live preview's card in a chat that shows it as T3 Code does (chat.ts), with a real browser on both sides.
 import type { FrameLocator } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { startChat } from "./chat";
+import { showAll, startChat } from "./chat";
 import { startSite, startVixi, until } from "./harness";
 
 let site: Awaited<ReturnType<typeof startSite>>;
@@ -73,7 +73,7 @@ it("shows them all, and the one that is picked until the user follows again", as
   await card.locator("#grid button").first().press("Enter");
   await until(async () => (await focused()) === "count");
   await card.locator("#follow").click();
-  await card.locator("#count").click();
+  await showAll(card);
   await until(async () => (await card.locator("#grid img").count()) === 3);
   await card.locator("#grid button", { hasText: "Moving" }).click();
   await until(
@@ -111,7 +111,7 @@ it("goes from tab to tab with the steps of one call", async () => {
 
 it("says of a small picture too when there is none any more", async () => {
   const card = chat.card(0);
-  await card.locator("#count").click();
+  await showAll(card);
   await until(async () => (await card.locator("#grid img").count()) === 3);
   chat.blind("Moving");
   const tile = card.locator("#grid button", { hasText: "Moving" });
@@ -139,7 +139,7 @@ it("has no picture of a tab the user has taken, wherever there was one", async (
   // Nothing in the chat moves.
   expect((await card.locator("#stage").boundingBox())!.height).toBeCloseTo(before.height, 0);
   const bar = (await card.locator("header").boundingBox())!;
-  await card.locator("#count").click();
+  await showAll(card);
   await until(async () => (await card.locator("#grid img").count()) === 2);
   expect((await card.locator("header").boundingBox())!.y).toBe(bar.y);
   const tile = card.locator("#grid button", { hasText: "Fixture widgets" });
@@ -162,7 +162,7 @@ it("keeps no picture while it is out of sight", async () => {
       scrollTo(0, top);
     }, y);
   for (const isGrid of [false, true]) {
-    if (isGrid) await card.locator("#count").click();
+    if (isGrid) await showAll(card);
     await until(async () => (await pictures(card)) === (isGrid ? 3 : 1));
     await scroll(2500);
     await until(async () => (await pictures(card)) === 0);
@@ -217,7 +217,7 @@ it("ends as a line with every name, also when that is said while all are shown",
   for (const page of ["form", "widgets"]) opened.push(tabOf(await open(page, "c2")));
   const card = chat.card(3);
   await until(async () => (await pictures(card)) === 1);
-  await card.locator("#count").click();
+  await showAll(card);
   opened.push(tabOf(await open("moving", "c2")));
   await until(async () => (await card.locator("#grid img").count()) === 3);
   await press("Fixture widgets", "takeover");

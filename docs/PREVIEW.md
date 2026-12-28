@@ -60,6 +60,10 @@ in a background tab. The frames of a page or a turn that is over are thrown away
 A tab that cannot be reached for a moment, because Chrome has put the extension to sleep or the network is gone, stays in
 the stack for 20 seconds. One source or browser that is slow or gone holds up no picture of another.
 
+Every 250 ms the session asks each source for one list: the tabs or windows that are there, and those that have been closed.
+What was in it before and is in neither now, somebody else has. So all of it changes in one step: there is no moment in
+which it is still to be found out whether an old picture may be seen.
+
 A tab belongs to the connection that was there last with a call, or a step of a batch, that went through. While a connection's first call in a tab is still
 running, the tab shows once the browser says the work in it has begun. A batch that goes through several tabs shows each as
 it gets there, and ends in the one of its last step that went through. A call that is refused or fails, or such a step of a batch, takes no tab. When the browser was closed and opened again, none of its tabs belongs to anybody.
