@@ -21,6 +21,10 @@ const pictures = (card: FrameLocator) => card.locator("img").count();
 const open = (page: string, turn: string) =>
   chat.call("chrome_open", { url: `${site.origin}/${page}` }, turn);
 const tabOf = ({ content }: Awaited<ReturnType<typeof open>>) => JSON.parse(content[0].text).tab;
+const idOf = async (title: string): Promise<string> => {
+  const { content } = await chat.call("chrome_tabs", {}, "a");
+  return JSON.parse(content[0].text).tabs.find((one: { title: string }) => one.title === title).tab;
+};
 /** What the user does in the bar at the bottom of the tab. */
 const press = (title: string, action: "takeover" | "handback") =>
   app.worker.evaluate(
@@ -81,6 +85,37 @@ it("shows them all, and the one that is picked until the user follows again", as
   await card.locator("#follow").click();
   await until(async () => (await text(card, "#title")) === "Fixture widgets");
   expect(await card.locator("#follow").isVisible()).toBe(false);
+});
+
+it("goes from tab to tab with the steps of one call", async () => {
+  const card = chat.card(0);
+  const titles = ["Moving", "Fixture form", "Fixture widgets"];
+  const steps = [];
+  for (const title of titles) {
+    const args = { tab: await idOf(title), text: "never there", timeout_ms: 2500 };
+    steps.push({ tool: "wait", args });
+  }
+  const working = chat.call("chrome_batch", { steps, continueOnError: true }, "a");
+  for (const title of titles) await until(async () => (await text(card, "#title")) === title, 5000);
+  await working;
+});
+
+it("says of a small picture too when there is none any more", async () => {
+  const card = chat.card(0);
+  await card.locator("#count").click();
+  await until(async () => (await card.locator("#grid img").count()) === 3);
+  chat.blind("Moving");
+  const tile = card.locator("#grid button", { hasText: "Moving" });
+  await until(async () => (await tile.innerText()).includes("Reconnecting"), 15_000);
+  expect(await card.locator("#grid img").count()).toBe(2);
+  // Nor does the card call it live.
+  await tile.click();
+  await until(async () => (await text(card, "#held")).includes("Connecting"));
+  expect(await pictures(card)).toBe(0);
+  chat.blind(undefined);
+  await until(async () => (await text(card, "#status")) === "Live");
+  await card.locator("#follow").click();
+  await until(async () => (await text(card, "#title")) === "Fixture widgets");
 });
 
 it("has no picture of a tab the user has taken, wherever there was one", async () => {
@@ -188,7 +223,7 @@ it("says at least what it is about when its first answer does not come", async (
   await open("widgets", "d");
   const card = chat.card(4);
   await until(async () => (await text(card, "#title")) === "Fixture widgets");
-  expect(await card.locator("#status").isVisible()).toBe(false);
+  expect(await text(card, "#status")).toBe("Connecting");
   const frame = chat.page.locator("iframe").nth(4);
   await until(async () => (await frame.boundingBox())!.height < 100);
   chat.silent(false);
@@ -227,10 +262,11 @@ it("shows no picture that is older than half a minute, also while a question is 
     }, isHidden);
   await hide(true);
   chat.silent(true);
-  await chat.page.clock.fastForward(3_600_000);
   expect(await pictures(card)).toBe(1);
+  await chat.page.clock.fastForward(3_600_000);
+  expect(await pictures(card)).toBe(0);
   await hide(false);
-  await until(async () => (await pictures(card)) === 0, 2000);
+  await until(async () => (await text(card, "#held")).includes("Connecting"), 2000);
   expect(await card.locator("#line").isVisible()).toBe(false);
   chat.silent(false);
   await until(async () => (await pictures(card)) === 1);

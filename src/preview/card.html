@@ -13,13 +13,20 @@
       :root {
         color-scheme: light dark;
         --fg: var(--color-text-primary, light-dark(#1d1d1f, #f2f2f3));
-        --dim: var(--color-text-secondary, light-dark(#6b6b70, #a1a1a8));
+        /* The chat's own grey is often too faint for words this small. */
+        --dim: color-mix(
+          in srgb,
+          var(--color-text-secondary, light-dark(#6b6b70, #a1a1a8)) 80%,
+          var(--fg)
+        );
         --bg: var(
           --color-background-secondary,
           var(--color-background-primary, light-dark(#fff, #1c1c1e))
         );
         --mark: var(--color-ring-primary, #6b8afd);
-        --line: color-mix(in srgb, var(--fg) 14%, var(--bg));
+        --on: light-dark(#1d8f5f, #2fbf80);
+        --off: light-dark(#b4690e, #e5a53d);
+        --line: color-mix(in srgb, var(--fg) 18%, var(--bg));
         --well: color-mix(in srgb, var(--fg) 5%, var(--bg));
       }
       * {
@@ -172,10 +179,11 @@
         background: var(--dim);
       }
       [data-state="live"] #status::before {
-        background: #2fbf80;
+        background: var(--on);
       }
+      [data-state="late"] #status::before,
       [data-state="lost"] #status::before {
-        background: #e5a53d;
+        background: var(--off);
       }
       .space {
         flex: 1;
@@ -207,6 +215,26 @@
         #next {
           display: none;
         }
+        /* The name needs the room: the dot says it too. */
+        #status:has(~ #follow:not([hidden])) {
+          font-size: 0;
+        }
+      }
+      @media (pointer: coarse) {
+        button {
+          min-width: 36px;
+          height: 36px;
+        }
+        #follow {
+          height: 32px;
+        }
+      }
+      #said {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
       }
 
       /* As high as the picture, and never higher than what it shows is on its own screen. */
@@ -218,6 +246,7 @@
         width: 100%;
         aspect-ratio: var(--ratio, 1.6);
         max-height: min(var(--most, 560px), var(--tall, 560px));
+        border-top: 1px solid var(--line);
         background: var(--well);
       }
       #stage img {
@@ -248,6 +277,16 @@
         gap: 4px;
         padding: 0 16px;
         text-align: center;
+      }
+      /* Most pictures are there before anybody could read this. */
+      [data-state="late"] :is(#held, #status),
+      [data-state="lost"] #held {
+        animation: appear 0.2s 0.4s backwards;
+      }
+      @keyframes appear {
+        from {
+          opacity: 0;
+        }
       }
       #held b {
         font-weight: 550;
@@ -293,6 +332,19 @@
         border-radius: 8px;
         background: var(--well);
       }
+      #grid i:empty {
+        animation: wait 1.2s 0.3s infinite alternate ease-in-out;
+      }
+      @keyframes wait {
+        to {
+          background: var(--line);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #grid i:empty {
+          animation: none;
+        }
+      }
       #grid img {
         position: absolute;
         width: 100%;
@@ -307,7 +359,7 @@
         height: 6px;
         margin-inline-end: 6px;
         border-radius: 50%;
-        background: #2fbf80;
+        background: var(--on);
         vertical-align: 2px;
       }
       #grid span {
@@ -412,20 +464,21 @@
       <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></symbol>
       <symbol id="i-done" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></symbol>
     </svg>
+    <p id="said" role="status"></p>
     <main id="card">
       <div id="deck" hidden>
         <article>
           <header>
             <svg aria-hidden="true"><use id="icon" /></svg>
             <span id="title" role="heading" aria-level="2"></span>
-            <span id="status" role="status"></span>
+            <span id="status"></span>
             <span class="space"></span>
             <button id="follow" type="button" hidden></button>
-            <nav id="pages">
+            <nav id="pages" aria-label="Tabs and windows">
               <button id="prev" type="button">
                 <svg aria-hidden="true"><use href="#i-prev" /></svg>
               </button>
-              <button id="count" type="button"></button>
+              <button id="count" type="button" aria-controls="grid"></button>
               <button id="close" type="button" hidden>
                 <svg aria-hidden="true"><use href="#i-close" /></svg>
               </button>
@@ -438,7 +491,7 @@
             </button>
           </header>
           <div id="stage">
-            <div id="held" role="status" hidden><b></b><span></span></div>
+            <div id="held" hidden><b></b><span></span></div>
           </div>
           <div id="grid" hidden></div>
         </article>
@@ -454,12 +507,15 @@
       const WORDS = {
         live: "Live",
         idle: "Idle",
+        late: "Connecting",
+        lateMore: "The picture is on its way",
         lost: "Reconnecting",
+        lostMore: "The picture comes back by itself",
         count: "{n} of {m}",
         all: "{m} in this chat",
         more: " and {n} more",
         held: "You’re in control",
-        heldMore: "The preview returns when you hand back",
+        heldMore: "The preview returns when Vixi goes on",
         private: "Private",
         privateMore: "The preview returns when the agent moves on",
         follow: "Follow",
@@ -470,6 +526,7 @@
         small: "Exit full screen",
         close: "Close",
         showAll: "Show all",
+        inUse: "in use now",
       };
       const say = (key, values = {}) =>
         (WORDS[key] ?? "").replace(/\{(\w)\}/g, (_, name) => values[name]);
@@ -481,7 +538,7 @@
       const LATE_MS = 15_000;
       const SLOW_MS = 8000;
       /** The first answer waits this long for a picture. Then there are at least the names. */
-      const FIRST_MS = 2000;
+      const FIRST_MS = 700;
       /** No answer for this long: say so. And for this long: whatever it was, it is over. */
       const LOST_MS = 3000;
       const OVER_MS = 30_000;
@@ -523,10 +580,7 @@
         if (next.theme) root.style.colorScheme = next.theme;
         for (const [name, value] of Object.entries(next.styles?.variables ?? {}))
           if (typeof value === "string") root.style.setProperty(name, value);
-        if (next.locale) {
-          root.lang = next.locale;
-          root.dir = /^(ar|fa|he|ur)\b/.test(next.locale) ? "rtl" : "ltr";
-        }
+        if (next.locale) root.dir = /^(ar|fa|he|ur)\b/.test(next.locale) ? "rtl" : "ltr";
         const most = next.containerDimensions?.maxHeight;
         if (most) root.style.setProperty("--most", Math.max(120, Math.min(560, most - 75)) + "px");
         if (next.displayMode) isFull = next.displayMode === "fullscreen";
@@ -589,7 +643,10 @@
       const names = new Map(boot?.views?.map((view) => [view.id, view]));
       /** The view the user picked, if any. */
       let picked = "";
-      /** The picture on the stage, {view, image}, and the name of the last one that came. */
+      /**
+       * The picture on the stage, {view, image}, and the name of the last one that came. `isOld`: it is from before, and only
+       * there until the next one is.
+       */
       let picture;
       let seen;
       /** Counts up when a picture that is still being decoded is not wanted any more. */
@@ -606,8 +663,19 @@
         for (const tile of $("grid").children) delete tile.dataset.seen;
       }
 
+      function show(view, image, isOld) {
+        const ratio = image.naturalWidth / image.naturalHeight;
+        const wide = parseFloat(image.style.getPropertyValue("--wide"));
+        picture = { view, image, isOld };
+        $("stage").style.setProperty("--ratio", ratio);
+        $("stage").style.setProperty("--tall", wide ? wide / ratio + "px" : "");
+      }
+
       function draw() {
-        const { state, views } = now;
+        const { views } = now;
+        // Nobody may take for live what they do not see.
+        const isLate = now.state === "live" && !isGrid && !(now.seen && picture);
+        const state = isLate ? "late" : now.state;
         const focused = document.activeElement;
         const isDone = state === "done";
         const view = views.find((v) => v.id === now.view);
@@ -622,7 +690,7 @@
           if (isFull) void setFull(false);
         }
         // The picture of another view stays, dimmed, until the one of this view is there, or will not be soon.
-        const isOther = picture && picture.view !== now.view;
+        const isOther = picture && (picture.isOld || picture.view !== now.view);
         if (isHidden(picture?.view) || (isOther && state === "lost")) clear();
         const isAway = state === "held" || state === "private";
         $("deck").dataset.state = state;
@@ -634,30 +702,33 @@
           icon($("title").parentElement, view.kind);
         }
         $("title").previousElementSibling.style.display = isGrid ? "none" : "";
-        $("status").textContent = isAway ? "" : say(state);
-        $("status").hidden = isGrid || !$("status").textContent;
         $("pages").hidden = views.length < 2;
         $("prev").hidden = $("next").hidden = $("count").hidden = isGrid;
         $("count").textContent = say("count", { n: views.indexOf(view) + 1, m: views.length });
         $("count").ariaLabel = $("count").textContent + ", " + say("showAll");
         $("close").hidden = !isGrid;
         $("follow").hidden = isGrid || !picked || picked === now.current;
-        $("held").hidden = !isAway;
-        if (isAway) {
-          $("held").children[0].textContent = say(state);
-          $("held").children[1].textContent = say(state + "More");
-        }
+        $("count").ariaExpanded = isGrid;
         const image = isAway || isGrid ? undefined : picture?.image;
+        // Before the first picture there is no telling how high the card will be.
+        const isBare = !isGrid && !image && (isAway || !!$("stage").style.length);
+        $("held").hidden = !isBare;
+        $("held").children[0].textContent = say(state);
+        $("held").children[1].textContent = say(state + "More");
+        $("status").textContent = say(state);
+        $("status").hidden = isGrid || isBare;
+        const said = isDone || isGrid || isLate ? "" : say(state);
+        if ($("said").textContent !== said) $("said").textContent = said;
         $("full").hidden = !canFill || (isFull ? hasOwnExit : !image);
         for (const old of $("stage").querySelectorAll("img")) if (old !== image) old.remove();
         if (image) {
           image.classList.toggle("old", isOther);
+          image.alt = view?.title ?? "";
           if (!image.isConnected) $("stage").append(image);
         }
-        // Before the first picture there is no telling how high the card will be.
-        $("stage").hidden = isGrid || (!image && !isAway && !$("stage").style.length);
+        $("stage").hidden = !image && !isBare;
         $("grid").hidden = !isGrid;
-        const hadFocus = focused?.closest("#pages, #close, #grid");
+        const hadFocus = focused?.closest("#follow, #pages, #grid");
         tiles();
         // The button with the focus has made way for another.
         if (hadFocus && !focused.checkVisibility()) $(isGrid ? "close" : "count").focus();
@@ -693,12 +764,8 @@
         const mine = ++paints;
         const image = await decode(taken).catch(() => undefined);
         if (mine !== paints || isOver) return;
-        if (image) {
-          const ratio = image.naturalWidth / image.naturalHeight;
-          picture = { view: answer.view, image };
-          $("stage").style.setProperty("--ratio", ratio);
-          $("stage").style.setProperty("--tall", taken.width ? taken.width / ratio + "px" : "");
-        } else seen = undefined;
+        if (image) show(answer.view, image);
+        else seen = undefined;
         draw();
       }
 
@@ -756,7 +823,9 @@
           if (!isSeen()) {
             clearTimeout(over);
             leave(document.hidden ? "hidden" : "scrolled");
+            const late = setTimeout(clear, LATE_MS);
             await woken();
+            clearTimeout(late);
             // The picture stays while the user is away for a moment only, and no longer than if they had not been.
             const away = Date.now() - answeredAt;
             if (away > LATE_MS) {
@@ -808,7 +877,7 @@
 
       function pick(id) {
         picked = id === now.current ? "" : id;
-        isGrid = false;
+        if (isGrid) closeGrid(id);
         paints++;
         seen = undefined;
         // Its name is there at once, and its picture follows.
@@ -824,12 +893,22 @@
       }
 
       // ---------------------------------------------------------------------------------------------- the grid
-      function setGrid(on) {
-        isGrid = on;
+      function openGrid() {
+        const { view, image } = picture ?? {};
         clear();
+        isGrid = true;
         now = { ...now, version: "" };
         draw();
+        // What was on the stage is there at once, until its small picture is.
+        if (image && !isHidden(view)) $("tile-" + view)?.firstElementChild.append(image);
         wake();
+      }
+      /** The small picture goes on the stage until the large one is there. */
+      function closeGrid(id) {
+        const image = $("tile-" + id)?.querySelector("img");
+        clear();
+        isGrid = false;
+        if (image) show(id, image, true);
       }
       /** Every view once, one after the other. Whether there was an answer. */
       async function round() {
@@ -849,8 +928,13 @@
           if (!isGrid || isOver) return true;
           const mine = paints;
           const image = taken && (await decode(taken).catch(() => undefined));
-          if (!image || !isGrid || mine !== paints || answer.view !== id || isHidden(id)) continue;
+          if (!isGrid || mine !== paints || answer.view !== id || isHidden(id)) continue;
           const tile = $("tile-" + id);
+          // Each has its own clock: one of which there is no picture any more must not look as live as the others.
+          if (answer.seen) tile.at = Date.now();
+          else if (Date.now() - tile.at > LOST_MS) tile.dataset.lost = "";
+          if (!image) continue;
+          delete tile.dataset.lost;
           tile.dataset.seen = answer.seen;
           tile.firstElementChild.replaceChildren(image);
         }
@@ -867,16 +951,17 @@
             tile = document.createElement("button");
             tile.type = "button";
             tile.id = "tile-" + id;
+            tile.at = Date.now();
             tile.append(document.createElement("i"), document.createElement("span"));
             tile.onclick = () => pick(id);
             $("grid").append(tile);
           }
           const [well, name] = tile.children;
-          if (hidden) {
-            delete tile.dataset.seen;
-            well.textContent = say(hidden);
-          } else if (well.textContent) well.textContent = "";
+          const words = hidden ? say(hidden) : "lost" in tile.dataset ? say("lost") : "";
+          if (words) delete tile.dataset.seen;
+          if (well.textContent !== words) well.textContent = words;
           name.textContent = tile.title = title;
+          tile.ariaLabel = id === now.current ? title + ", " + say("inUse") : title;
           tile.ariaPressed = id === now.view;
           tile.toggleAttribute("data-now", id === now.current);
         }
@@ -896,15 +981,16 @@
       $("follow").title = say("followMore");
       $("prev").onclick = () => turn(-1);
       $("next").onclick = () => turn(1);
-      $("count").onclick = () => setGrid(true);
-      $("close").onclick = () => setGrid(false);
+      $("count").onclick = openGrid;
+      $("close").onclick = () => pick(picked || now.current);
       $("follow").onclick = () => pick(now.current);
       $("full").onclick = () => setFull(!isFull);
-      addEventListener("keydown", ({ key }) => {
-        // Of the line that is left there is nothing to turn.
-        if (isOver || now.state === "done") return;
-        if (isGrid) key === "Escape" && setGrid(false);
-        else if (now.views.length > 1 && /^Arrow(Left|Right)$/.test(key))
+      addEventListener("keydown", ({ key, metaKey, ctrlKey, altKey, shiftKey }) => {
+        // Of the line that is left there is nothing to turn. With another key, it is the browser's or the chat's.
+        if (isOver || now.state === "done" || metaKey || ctrlKey || altKey || shiftKey) return;
+        if (key === "Escape") return isGrid ? $("close").click() : isFull && void setFull(false);
+        if (isGrid) return;
+        if (now.views.length > 1 && /^Arrow(Left|Right)$/.test(key))
           turn((key === "ArrowRight") === (document.documentElement.dir !== "rtl") ? 1 : -1);
       });
       // A window that is hidden keeps its picture, or it would blink whenever the user comes back to it.

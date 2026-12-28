@@ -10,6 +10,7 @@ export async function startChat(app: Vixi, origin: string) {
   let ids = 1000;
   let problem: string | false = false;
   let isLost = false;
+  let blind: string | undefined;
   let silence: Promise<void> | undefined;
   let speak = () => {};
   const request = async (method: string, params: Json): Promise<Json> => {
@@ -21,6 +22,11 @@ export async function startChat(app: Vixi, origin: string) {
     }
     const r = (await app.srv.handle({ jsonrpc: "2.0", id: ++ids, method, params })) as Json;
     if (r.error) throw new Error(r.error.message);
+    if (blind && params.uri?.includes("/look?")) {
+      const { seen, picture, ...answer } = JSON.parse(r.result.contents[0].text);
+      if (answer.views.find(({ id }: Json) => id === answer.view)?.title === blind)
+        r.result.contents[0].text = JSON.stringify(answer);
+    }
     return r.result;
   };
   const page: Page = await app.ctx.newPage();
@@ -42,6 +48,8 @@ export async function startChat(app: Vixi, origin: string) {
     down: (value: string | false) => void (problem = value),
     /** From now on the questions are for a server that does not know the card. */
     lost: (on: boolean) => void (isLost = on),
+    /** From now on there is no telling what the tab with this title looks like. */
+    blind: (title: string | undefined) => void (blind = title),
     /** From now on no question of a card is answered. */
     silent: (on: boolean) => {
       speak();
