@@ -66,8 +66,9 @@ function makeFakeEnv(opts: {
           throw new Error("Detached while handling command.");
         }
         cdpSent.push({ method, params });
-        if (method === "Runtime.evaluate")
-          return opts.readOnly?.(params, isSpare) ?? { result: { value: "42" } };
+        if (opts.readOnly && /^Runtime\.(evaluate|callFunctionOn)$/.test(method))
+          return opts.readOnly(params, isSpare);
+        if (method === "Runtime.evaluate") return { result: { value: "42" } };
       }
       return {};
     },
@@ -318,25 +319,28 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
   });
 
   it("runs a script that only reads once, and one that does more only in a tab that stays open", async () => {
-    const run = async (answer: object | Error) => {
+    /** An object is asked for its value: `inside`. */
+    const run = async (answer: object | Error, inside?: object | Error) => {
       const ran: [isGuarded: boolean, isSpare: boolean][] = [];
       const env = makeFakeEnv({
-        readOnly: ({ throwOnSideEffect: isGuarded }, isSpare) => {
-          ran.push([!!isGuarded, isSpare]);
+        readOnly: ({ throwOnSideEffect: isGuarded, objectId }, isSpare) => {
+          if (!objectId) ran.push([!!isGuarded, isSpare]);
           if (!isGuarded) return { result: { value: "all of it" } };
-          if (answer instanceof Error) throw answer;
-          return answer;
+          const next = objectId ? inside! : answer;
+          if (next instanceof Error) throw next;
+          return next;
         },
       });
       const args = { tab: "101", expression: "document.title" };
       const { value } = (await env.tools["browser.evaluate"]!(args, env.ctx)) as { value: unknown };
       return { value, ran };
     };
-    for (const value of ["Order", 0, null, [], { n: 1 }, undefined])
-      expect(await run({ result: { type: typeof value, value } })).toEqual({
-        value: value ?? null,
-        ran: [[true, true]],
-      });
+    const object = { result: { type: "object", objectId: "1" } };
+    const once = { ran: [[true, true]] };
+    for (const value of ["Order", 0, null, undefined])
+      expect(await run({ result: { value } })).toEqual({ value: value ?? null, ...once });
+    for (const value of [[], {}, { n: 1 }])
+      expect(await run(object, { result: { value } })).toEqual({ value, ...once });
     const twice = {
       value: "all of it",
       ran: [
@@ -345,12 +349,12 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
       ],
     };
     const exception = { description: "EvalError: Possible side-effect in debug-evaluate" };
-    for (const answer of [
-      { result: { type: "object" }, exceptionDetails: { exception } },
-      { result: { type: "object", value: {} } }, // a promise
-      new Error("Object couldn't be returned by value"),
-    ])
+    const fails = { ...object, exceptionDetails: { exception } };
+    for (const answer of [fails, new Error("The tab was reloaded")])
       expect(await run(answer)).toEqual(twice);
+    // Such as a promise, and what cannot be sent.
+    for (const inside of [fails, new Error("Object couldn't be returned by value")])
+      expect(await run(object, inside)).toEqual(twice);
   });
 
   it("propagates failed modifier keyUp after a modified click succeeds", async () => {

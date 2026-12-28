@@ -61,6 +61,8 @@ export interface TabRecord {
   session?: string;
   /** When that last went well. */
   usedAt?: number;
+  /** The group that Vixi has put it in. */
+  groupId?: number;
   /** Not in the group: it has left it (UNGROUP_MS), or the user was dragging a tab. The next call puts it there. */
   loose?: boolean;
 }
@@ -86,7 +88,6 @@ interface EnterOptions {
   session?: string;
   /** Vixi opens this tab just now, or one of its tabs has. */
   opened?: chrome.tabs.Tab;
-  /** Nothing has happened in that one yet. */
   spare?: boolean;
 }
 
@@ -176,6 +177,13 @@ const isGone = (tabId: number) =>
     () => false,
     (e: unknown) => !isTabsLocked(e),
   );
+
+/** null: there is no such tab. */
+const find = (tabId: number): Promise<chrome.tabs.Tab | null> =>
+  afterDrag(() => chrome.tabs.get(tabId)).catch((e: unknown) => {
+    if (isTabsLocked(e)) throw e;
+    return null;
+  });
 
 export class Workspace {
   private recs = new Map<number, TabRecord>();
@@ -290,41 +298,29 @@ export class Workspace {
     }
   }
 
-  /** The tab a call names, else the current one, else the newest tab Vixi opened. Never the tab the user is looking at. */
+  /**
+   * The tab a call names, else the current one. If that has gone there is no other in its place: what is meant for one tab,
+   * such as a text for a form, must not end up in another. Never the tab the user is looking at.
+   */
   async resolveTab(arg: unknown): Promise<chrome.tabs.Tab> {
     if (!this.isLoaded) await this.load();
-    this.touch(arg);
+    const meant = arg == null || arg === "" ? this.currentTabId : arg;
+    this.touch(meant);
     await this.closing;
-    if (arg == null || arg === "") {
-      const owned = [...this.recs.values()]
-        .filter((r) => r.owned)
-        .map((r) => r.tabId)
-        .reverse();
-      const candidates = this.currentTabId != null ? [this.currentTabId, ...owned] : owned;
-      for (const id of candidates) {
-        this.touch(id);
-        const t = await chrome.tabs.get(id).catch(() => null);
-        if (t?.id != null) return t;
-      }
+    if (meant == null)
       throw new ToolError(
         "no_tab",
-        "no tab given and you have no open tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one of the user's tabs",
+        "no tab given, and there is no current one: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one that is open",
       );
-    }
-    const id = parseTabId(arg);
+    const id = parseTabId(meant);
     if (id == null) throw new ToolError("no_tab", `bad tab id ${JSON.stringify(arg)}`);
-    try {
-      return await chrome.tabs.get(id);
-    } catch {
-      const closed = this.closed.find(([tabId]) => tabId === id);
-      if (!closed)
-        throw new ToolError("no_tab", `no tab ${id} (it may have been closed; list tabs again)`);
-      const [, url, isWhole] = closed;
-      throw new ToolError(
-        "tab_expired",
-        `Vixi closed tab ${id}, as it had only been read and was not used for a while. To go on in another tab, pass its id as \`tab\`. To see this page again, open it with chrome_open: ${url}${isWhole ? "" : " (parts of the address are left out here)"}`,
-      );
-    }
+    const tab = await find(id);
+    if (tab) return tab;
+    const [, url, isWhole] = this.closed.find(([tabId]) => tabId === id) ?? [];
+    const why = url
+      ? `Vixi closed it, as it had only been read and was not used for a while. Its page can be opened again with chrome_open: ${url}${isWhole ? "" : " (parts of the address are left out here)"}`
+      : "it may have been closed; list tabs again";
+    throw new ToolError("no_tab", `no tab ${id} (${why})`);
   }
 
   // ------------------------------------------------------------------ opening tabs in the workspace
@@ -348,10 +344,17 @@ export class Workspace {
       throw new ToolError("invalid", `could not open ${url}: ${e.message}`);
     });
     const { session } = opts;
-    const spare = !created.active && session !== undefined;
+    const spare = !created.active;
     await this.enter(created.id!, { opened: created, focus: foreground, spare, session });
     await this.setCurrent(created.id!);
     return created;
+  }
+
+  /** Closes a tab whose call has ended before the agent could know of it, unless the user has been there. */
+  async discard(tabId: number): Promise<void> {
+    await afterDrag(async () => {
+      if (this.isSpare(tabId)) await chrome.tabs.remove(tabId);
+    }).catch(() => undefined);
   }
 
   private async createTab(
@@ -693,8 +696,11 @@ export class Workspace {
     // One that has gone without a word is nobody's last tab.
     for (const id of [...this.recs.keys()]) if (await isGone(id)) await this.onTabRemoved(id);
 
-    for (const rec of [...this.recs.values()])
-      await (rec.spare ? this.close(rec, isOn) : this.ungroup(rec, isOn)).catch(() => undefined);
+    for (const rec of [...this.recs.values()]) {
+      // An older server does not say whose a tab is.
+      const mayClose = rec.spare && rec.session !== undefined;
+      await (mayClose ? this.close(rec, isOn) : this.ungroup(rec, isOn)).catch(() => undefined);
+    }
     await this.ungroupStrays(isOn).catch(() => undefined);
   }
 
@@ -714,9 +720,9 @@ export class Workspace {
   private async close(rec: TabRecord, isOn: () => boolean): Promise<void> {
     const { tabId } = rec;
     if (!isOn() || !this.isOver(rec)) return;
+    const isInGroup = !chrome.tabGroups || (await this.isInGroup(rec));
     const tab = await chrome.tabs.get(tabId);
-    const isMoved = !!chrome.tabGroups && !(await this.isInGroup(tab));
-    if (tab.active || tab.pinned || tab.audible || isMoved) return this.keep(tabId);
+    if (tab.active || tab.pinned || tab.audible || !isInGroup) return this.keep(tabId);
     if (!isOn() || !this.isOver(rec)) return;
     const url = tabUrl(tab);
     const shown = redactUrl(url);
@@ -734,7 +740,7 @@ export class Workspace {
   private async ungroup(rec: TabRecord, isOn: () => boolean): Promise<void> {
     const mayLeave = () => isOn() && rec.owned && !rec.loose && this.isUnused(rec, UNGROUP_MS);
     if (!mayLeave()) return;
-    const isInGroup = await this.isInGroup(await chrome.tabs.get(rec.tabId));
+    const isInGroup = await this.isInGroup(rec);
     if (!mayLeave()) return;
     rec.loose = true;
     try {
@@ -745,12 +751,10 @@ export class Workspace {
     await this.persist();
   }
 
-  /** Whether it is in Vixi's group, also in one that is only just being made and has no name yet. */
-  private async isInGroup({ groupId }: { groupId: number }): Promise<boolean> {
-    if (!chrome.tabGroups || groupId < 0) return false;
-    await Promise.all(this.groupingByWindow.values());
-    const group = await chrome.tabGroups.get(groupId).catch(() => null);
-    return group?.title === GROUP_TITLE;
+  /** Whether it still is where Vixi has put it, and the user has not given that group another name. */
+  private async isInGroup({ tabId, groupId }: TabRecord): Promise<boolean> {
+    if (groupId === undefined || (await chrome.tabs.get(tabId)).groupId !== groupId) return false;
+    return (await chrome.tabGroups.get(groupId)).title === GROUP_TITLE;
   }
 
   /** The group outlives the records when the browser or the extension restarts, and its tabs would stay in it for good. */
@@ -821,8 +825,10 @@ export class Workspace {
     // It may all be over by the next sweep: a sound, or the user has pinned or moved it and puts it back.
     if (pinned || audible || groupId !== undefined) {
       if (!this.isLoaded) await this.load();
-      const isMoved = async () => groupId !== undefined && !(await this.isInGroup({ groupId }));
-      if (this.isSpare(tabId) && (pinned || audible || (await isMoved()))) this.keep(tabId);
+      // Before Vixi has put it in a group, Chrome may do so by itself, and says so.
+      const own = this.recs.get(tabId)?.groupId;
+      const isMoved = groupId !== undefined && own !== undefined && groupId !== own;
+      if (pinned || audible || isMoved) this.keep(tabId);
     }
     if (changeInfo.status !== "loading" && changeInfo.status !== "complete") return;
     if (this.isLoaded && !this.recs.get(tabId)?.attached) return;
@@ -1010,10 +1016,7 @@ export class Workspace {
     opened?: chrome.tabs.Tab,
     isSpare?: boolean,
   ): Promise<TabRecord> {
-    if (!opened)
-      await chrome.tabs.get(tabId).catch(() => {
-        throw new ToolError("no_tab", `no tab ${tabId}`);
-      });
+    if (!opened && !(await find(tabId))) throw new ToolError("no_tab", `no tab ${tabId}`);
     const rec: TabRecord = {
       tabId,
       owned: !!opened,
@@ -1046,12 +1049,10 @@ export class Workspace {
 
   private async groupNow(tabId: number): Promise<void> {
     try {
-      const made = await afterDrag(async () => {
+      const { id: groupId, isNew } = await afterDrag(async () => {
         const tab = await chrome.tabs.get(tabId);
         const { windowId } = tab;
         const groups = await chrome.tabGroups.query({ windowId, title: GROUP_TITLE });
-        if (!groups.length)
-          return chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } });
         // In Zen, groups from other Spaces can appear in tabGroups.query with zero visible tabs in the current Space.
         // Require positive evidence of visible membership before reusing a group.
         let group: chrome.tabGroups.TabGroup | undefined;
@@ -1064,14 +1065,19 @@ export class Workspace {
             break;
           }
         }
-        if (!group) return chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } });
+        if (!group) {
+          const id = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } });
+          return { id, isNew: true };
+        }
         if (tab.groupId !== group.id)
           await chrome.tabs.group({ tabIds: [tabId], groupId: group.id });
-        return null;
+        return { id: group.id, isNew: false };
       });
-      if (made != null) {
+      const rec = this.recs.get(tabId);
+      if (rec) rec.groupId = groupId;
+      if (isNew) {
         await afterDrag(() =>
-          chrome.tabGroups.update(made, {
+          chrome.tabGroups.update(groupId, {
             title: GROUP_TITLE,
             color: GROUP_COLOR,
             collapsed: false,

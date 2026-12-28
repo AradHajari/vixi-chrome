@@ -127,8 +127,8 @@ export function resolve(
 class SessionTabs {
   /** The tab it worked in last. */
   current: number | undefined;
-  /** What a call without a tab was about has been closed for want of use: the agent has to say which one it means next. */
-  private hasExpired = false;
+  /** What a call without a tab is about has gone, and not by its doing: it has to say which one it means now. */
+  private isAdrift = false;
   private opened: number[] = [];
   /** Every number that the agent may go by, with how recent it is. One that it has only read counts less than any it used. */
   private readonly known = new Map<number, number>();
@@ -144,10 +144,10 @@ class SessionTabs {
     this.lost = new Map(before && [...before.lost, ...before.known]);
   }
 
-  /** What a call without a tab may be about: the last one, then the others that it has opened, from the newest. */
+  /** Its own tabs, first the one that a call without a tab is about: the last, or if it has closed that, the one before. */
   get own(): number[] {
-    const { current, opened, hasExpired } = this;
-    if (hasExpired) return [];
+    const { current, opened, isAdrift } = this;
+    if (isAdrift) return [];
     const others = opened.filter((tab) => tab !== current).reverse();
     return current === undefined ? others : [current, ...others];
   }
@@ -155,7 +155,7 @@ class SessionTabs {
   /** How recent what is meant is here, now or in a run before. Without a tab that is the session's last one. */
   rank(tab: string | number | undefined): number | undefined {
     if (tab !== undefined) return this.known.get(Number(tab)) ?? this.lost.get(Number(tab));
-    return this.own.length || this.hasExpired || this.lost.size ? this.turn : undefined;
+    return this.own.length || this.isAdrift || this.lost.size ? this.turn : undefined;
   }
 
   /** Whether what is meant was in a run before. The agent has to read which tabs there are now. */
@@ -174,7 +174,7 @@ class SessionTabs {
 
   use(tab: number, turn: number): void {
     // It may be known only now that it was opened, and another one later.
-    if (turn >= this.turn) [this.current, this.turn, this.hasExpired] = [tab, turn, false];
+    if (turn >= this.turn) [this.current, this.turn, this.isAdrift] = [tab, turn, false];
     this.know(tab, turn);
   }
 
@@ -189,17 +189,18 @@ class SessionTabs {
     for (const tab of tabs) if ((this.known.get(tab) ?? -1) < 0) this.know(tab, -1 / turn);
   }
 
-  /** It has closed, or was never there. */
+  /** The session has closed it. */
   forget(tab: number): void {
     this.opened = this.opened.filter((id) => id !== tab);
     this.known.delete(tab);
     if (this.current === tab) this.current = undefined;
   }
 
-  /** Vixi has closed it by itself. */
-  expire(tab: number): void {
-    this.hasExpired ||= this.own[0] === tab;
-    this.forget(tab);
+  /** It was not there. Its number still means that one: another browser may have a tab with the same. */
+  miss(tab: number): void {
+    this.isAdrift ||= this.own[0] === tab;
+    this.opened = this.opened.filter((id) => id !== tab);
+    if (this.current === tab) this.current = undefined;
   }
 
   /** The browser said this number, and nobody can tell in which run. Meanwhile it is no other browser's either. */

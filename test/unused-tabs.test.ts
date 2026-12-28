@@ -64,7 +64,7 @@ beforeEach(() => {
       sendMessage: async () => undefined,
     },
     tabGroups: {
-      get: async (id: number) => groups.find((g) => g.id === id),
+      get: async (id: number) => groups.find((g) => g.id === id)!,
       query: async ({ windowId: _, ...q }: { windowId?: number }) => groups.filter(matching(q)),
       update: async (id: number, more: object) =>
         Object.assign(
@@ -124,9 +124,9 @@ it("closes a tab that was only read and is not used for five minutes, and the la
 
   start();
   await expect(ws.resolveTab(String(a3))).rejects.toMatchObject({
-    code: "tab_expired",
+    code: "no_tab",
     message: expect.stringMatching(
-      /^Vixi closed tab 5.*with chrome_open: https:\/\/shop\.example\/5$/,
+      /^no tab 5 \(Vixi closed it.*with chrome_open: https:\/\/shop\.example\/5\)$/,
     ),
   });
 });
@@ -147,6 +147,10 @@ it.each<[string, (id: number) => unknown]>([
   ["it was in no group for a moment", (id) => ws.onTabUpdated(id, { groupId: -1 })],
   ["it was in another group for a moment", (id) => ws.onTabUpdated(id, { groupId: 70 })],
   ["it was in one that is gone again", (id) => ws.onTabUpdated(id, { groupId: 71 })],
+  [
+    "it is in another group of that name",
+    (id) => [groups.push({ id: 80, title: "Vixi" }), (tabs.get(id)!.groupId = 80)],
+  ],
   ["it plays sound", (id) => (tabs.get(id)!.audible = true)],
   ["it played sound for a moment", (id) => ws.onTabUpdated(id, { audible: true })],
 ])("does not close a tab, now or later: %s", async (_why, happens) => {
@@ -228,8 +232,8 @@ it.each<[string, (id: number, last: number) => unknown]>([
   ["a call comes for it", (id) => void ws.resolveTab(String(id)).catch(() => undefined)],
   [
     "a call without a tab comes for it",
-    (id) => {
-      void ws.setCurrent(id);
+    async (id) => {
+      await ws.setCurrent(id);
       void ws.resolveTab(undefined).catch(() => undefined);
     },
   ],
@@ -258,19 +262,19 @@ it("tells a call that comes too late that the tab was closed, and where it was",
   wait.remove = new Promise((r) => (remove = r));
   const sweeping = sweep();
   await pass(0);
-  const call = expect(ws.resolveTab(id)).rejects.toThrow(/^Vixi closed tab 2.*chrome_open: https/);
+  const call = expect(ws.resolveTab(id)).rejects.toThrow(/Vixi closed it.*chrome_open: https/);
   await pass(0);
   remove();
   await sweeping;
   await call;
   start();
-  await expect(ws.resolveTab(id)).rejects.toThrow(/^Vixi closed tab 2/);
+  await expect(ws.resolveTab(id)).rejects.toThrow(/Vixi closed it/);
 });
 
 it.each([
   ["shop.example/basket?token=abcdefghijklmnop0123456789", /\?token=\[redacted\] \(parts of/],
   ["me:pass@shop.example/basket", /https:\/\/shop\.example\/basket \(parts of/],
-  ["shop.example/basket?page=2", /\?page=2$/],
+  ["shop.example/basket?page=2", /\?page=2\)$/],
 ])("says so if parts of the address %s are left out, as they may be secret", async (url, says) => {
   const id = await open("a");
   tabs.get(id)!.url = `https://${url}`;
@@ -304,6 +308,39 @@ it("forgets no tab because Chrome does not answer while the user drags one", asy
   expect(ws.get(id)?.owned).toBe(true);
 });
 
+it("says that a tab may be there while Chrome does not answer, and works in it once it does", async () => {
+  const id = await open("a");
+  const { get } = chrome.tabs;
+  chrome.tabs.get = (async () => {
+    throw new Error("Tabs cannot be queried right now (user may be dragging a tab).");
+  }) as never;
+  start();
+  const calls = [ws.resolveTab(id), ws.resolveTab(undefined), ws.enter(1)].map((call) =>
+    expect(call).rejects.toMatchObject({ code: "tabs_locked" }),
+  );
+  await pass(60_000);
+  await Promise.all(calls);
+  const call = ws.resolveTab(id);
+  await pass(200);
+  chrome.tabs.get = get;
+  await pass(200);
+  expect((await call).id).toBe(id);
+});
+
+it("closes a tab for a call that was cancelled, unless the user knows it or an agent has worked there", async () => {
+  const [unseen, seen, front, used] = [
+    await open("a"),
+    await open(),
+    await open("a", { foreground: true }),
+    await open("a"),
+  ];
+  user.clicks(seen);
+  user.clicks(1);
+  ws.keep(used);
+  for (const id of [unseen, seen, front, used]) await ws.discard(id);
+  expect(closed).toEqual([unseen]);
+});
+
 it("touches no tab while Vixi is paused or disconnected", async () => {
   await open("a");
   ws.keep(await open("a"));
@@ -314,6 +351,51 @@ it("touches no tab while Vixi is paused or disconnected", async () => {
   isOn = true;
   await sweep();
   expect([closed, inGroup()]).toEqual([[2], []]);
+});
+
+it.each([true, false])(
+  "has another try at a tab when Chrome does not say in which group it is (it was only read: %s)",
+  async (isSpare) => {
+    const id = await open("a");
+    if (!isSpare) ws.keep(id);
+    await pass(UNGROUP_MS);
+    const { get } = chrome.tabGroups;
+    chrome.tabGroups.get = (async () => Promise.reject(new Error("not now"))) as never;
+    await sweep();
+    expect([closed, inGroup()]).toEqual([[], [id]]);
+    chrome.tabGroups.get = get;
+    await sweep();
+    expect([closed, inGroup()]).toEqual([isSpare ? [id] : [], []]);
+  },
+);
+
+it("leaves the tabs of a group alone that the user has given another name", async () => {
+  await open("a");
+  ws.keep(await open("a"));
+  groups.find(({ id }) => id === 100)!.title = "Trip";
+  await pass(UNGROUP_MS);
+  await sweep();
+  expect([closed, inGroup()]).toEqual([[], [2, 3]]);
+});
+
+it("takes a tab out of the group that an older server has had opened", async () => {
+  await open();
+  await pass(UNGROUP_MS);
+  await sweep();
+  expect([closed, inGroup()]).toEqual([[], []]);
+});
+
+it("leaves a tab where it is that the user moves while Vixi asks for its group", async () => {
+  const id = await open("a");
+  await pass(UNGROUP_MS);
+  const { get } = chrome.tabGroups;
+  chrome.tabGroups.get = (async (groupId: number) => {
+    const group = await get(groupId);
+    void ws.onTabUpdated(id, { groupId: 80 });
+    return group;
+  }) as never;
+  await sweep();
+  expect(closed).toEqual([]);
 });
 
 it.each([true, false])("nor when that happens just now (it was only read: %s)", async (isSpare) => {

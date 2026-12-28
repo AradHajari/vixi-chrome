@@ -267,24 +267,21 @@ const numbersIn = (tabs: unknown): number[] =>
 interface Visits {
   /** The tabs that a call has worked in, in that order. */
   worked: Step[];
+  /** Those that it has closed. */
+  closed: number[];
   /** Those that were not there. */
-  gone: number[];
-  /** Those that Vixi has closed by itself. */
-  expired: number[];
+  missing: number[];
 }
 
 function visits(tool: string, p: Args, o: ToolOutcome): Visits {
   const r = isRecord(o.result) ? o.result : {};
   const at = (...tabs: unknown[]) => tabs.filter(isTabId).map(Number);
   const once = (tab: unknown) => at(tab).map((tab) => ({ tab, step: 0 }));
-  const missing = (all: { tab: unknown; code: unknown }[]) => {
-    const those = (code: string) => at(...all.flatMap((one) => (one.code === code ? one.tab : [])));
-    return { gone: those("no_tab"), expired: those("tab_expired") };
-  };
-  const none = { worked: [], gone: [], expired: [] };
-  if (!o.ok) return { ...none, ...missing([{ tab: p.tab, code: errorOf(o).code }]) };
+  const none = { worked: [], closed: [], missing: [] };
+  const isMissing = !o.ok && errorOf(o).code === "no_tab";
+  if (tool === "browser.close" && (o.ok || isMissing)) return { ...none, closed: at(p.tab) };
+  if (!o.ok) return { ...none, missing: isMissing ? at(p.tab) : [] };
   if (tool === "browser.tabs") return none;
-  if (tool === "browser.close") return { ...none, gone: at(p.tab) };
   if (tool === "browser.open") return { ...none, worked: once(r.tab) };
   if (tool !== "browser.batch") return { ...none, worked: once(p.tab) };
   // Its steps may name tabs of their own, and each may fail.
@@ -299,8 +296,11 @@ function visits(tool: string, p: Args, o: ToolOutcome): Visits {
   }
   return {
     worked: steps.flatMap(({ tab, step, ok }) => (ok ? at(tab).map((tab) => ({ tab, step })) : [])),
-    ...missing(
-      steps.map((step) => ({ tab: step.tab, code: errorOf({ ok: false, result: step }).code })),
+    closed: [],
+    missing: at(
+      ...steps
+        .filter((step) => errorOf({ ok: false, result: step }).code === "no_tab")
+        .map(({ tab }) => tab),
     ),
   };
 }
@@ -308,10 +308,6 @@ function visits(tool: string, p: Args, o: ToolOutcome): Visits {
 export function chromeTools(env: ToolEnv): ToolDef[] {
   const { bridge, store, codes, distPath, views } = env;
   const router = new Router(bridge, store);
-
-  /** There was no such tab. One that was closed only while the call worked in it says so: it must not go to another. */
-  const isGone = (o: ToolOutcome) =>
-    errorOf(o).code === "no_tab" && /^no tab \d+/i.test(String(errorOf(o).message));
 
   const bridgeDown = (): CallResult | null =>
     bridge.state.kind === "listening"
@@ -367,7 +363,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     const record = (p: Args, o: ToolOutcome, turn: number) => {
       if (!sessionId) return;
       const its = router.tabs(sessionId, deviceId);
-      const { worked, gone, expired } = visits(tool, p, o);
+      const { worked, closed, missing } = visits(tool, p, o);
       const { tabs, new_tabs, results } = isRecord(o.result) ? o.result : ({} as Args);
       if (o.ok && tool === "browser.tabs") its.read(numbersIn(tabs), turn);
       for (const opened of [
@@ -381,8 +377,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       }
       seen?.views.did(deviceId, worked, seen.call);
       // Last: a batch can have worked in a tab that is gone by its end.
-      for (const tab of gone) its.forget(tab);
-      for (const tab of expired) its.expire(tab);
+      for (const tab of closed) its.forget(tab);
+      for (const tab of missing) its.miss(tab);
     };
     /** Until the browser has said which tabs it has, nobody knows which run of it the numbers are from. */
     const recordLater = async (p: Args, o: ToolOutcome, turn: number) => {
@@ -429,20 +425,17 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     if (tool === "browser.open" && isKnown && its?.current !== undefined)
       payload.anchor_tab ??= its.current;
 
-    // Without a tab it is the session's last one, or if that has gone already, the one before.
-    const own = its && opts.tabArg !== false && !explicitTab ? its.own : [];
-    // Not whichever tab the extension used last: it may be another agent's.
-    if (its && opts.tabArg !== false && opts.tabArg !== "optional" && !explicitTab && !own.length)
+    // Without a tab it is about the session's last one. If that has gone, it fails: what is meant for one tab, such as a text
+    // for a form, must not end up in another.
+    const last = opts.tabArg !== false && !explicitTab ? its?.own[0] : undefined;
+    // Nor in whichever tab the extension used last: it may be another agent's.
+    if (its && opts.tabArg === undefined && !explicitTab && last === undefined)
       return text(
         "no_tab: no tab given, and this session has no current tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one that is open",
         true,
       );
     try {
-      let o: ToolOutcome;
-      do {
-        const tab = own.shift();
-        o = await run(tab === undefined ? payload : { ...payload, tab });
-      } while (own.length && isGone(o));
+      let o = await run(last === undefined ? payload : { ...payload, tab: last });
       if (tool === "browser.open" && o.ok && its) {
         const { tabs = [] } = bridge.devices().find((d) => d.deviceId === deviceId) ?? {};
         // The list may not have the new one yet.

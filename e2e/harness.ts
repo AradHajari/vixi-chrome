@@ -26,7 +26,7 @@ export const until = async (f: () => Promise<boolean>, ms = 20_000) => {
   }
 };
 
-/** How long a page asked for with `?slow` keeps loading after its content has arrived. */
+/** How long a page whose address ends with `slow` keeps loading after its content has arrived. */
 export const SLOW_MS = 3000;
 
 /** A local site serving the fixture pages (localhost, so it is never the paired server's own origin). */
@@ -39,7 +39,7 @@ export async function startSite() {
     try {
       const body = readFileSync(join(fixtures, `${name}.html`));
       res.writeHead(200, { "content-type": "text/html" }).write(body);
-      if (req.url?.endsWith("?slow")) setTimeout(() => res.end(), SLOW_MS);
+      if (/[?&]slow$/.test(req.url ?? "")) setTimeout(() => res.end(), SLOW_MS);
       else res.end();
     } catch {
       res.writeHead(404).end("not found");

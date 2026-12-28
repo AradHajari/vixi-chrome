@@ -157,7 +157,6 @@ A failed `tool.invoke` returns `ok: false` and `result: { error: { code, message
 | Code                       | Meaning                                                                                                                                                  |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `unknown_tool`             | The extension does not have this `browser.*` tool                                                                                                        |
-| `no_tab`                   | The tab does not exist, or none was given and the session has no current tab                                                                             |
-| `tab_expired`              | Vixi closed the [unused tab](ARCHITECTURE.md#the-workspace-sharing-a-browser-with-its-user) by itself. Says its address. The next call has to name a tab |
+| `no_tab` | The tab does not exist, or none was given and the session has no current tab. For one that Vixi has closed as [unused](ARCHITECTURE.md#the-workspace-sharing-a-browser-with-its-user) it says so, with the address |
 | `timeout` / `cancelled`    | The deadline passed, or the client sent `notifications/cancelled`                                                                                        |
 | `disconnected` / `offline` | The browser's socket closed during the call, or the browser is not connected                                                                             |

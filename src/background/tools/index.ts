@@ -97,24 +97,36 @@ interface Evaluated {
   exceptionDetails?: { text?: string; exception?: { description?: string } };
 }
 
+/** Hands on what a script has answered, unless there is something to wait for. */
+const AT_ONCE =
+  "function () { 'use strict'; if (typeof this.then === 'function') throw 0; return this; }";
+
 /**
  * What a script answers, if it only reads. Chrome itself finds out: it runs it no further than to its first side effect, and
- * waiting for something counts as one. In a block, since a `const` would count too, and stay in the page. Nothing for one
- * that fails, or answers with what cannot be sent as it is: a promise comes as {}.
+ * waiting for something or declaring a `const` counts as one. Nothing for one that does more, fails or answers with a
+ * promise.
  */
 async function readWith(
   cdp: CdpManager,
   tabId: number,
   expression: string,
 ): Promise<Evaluated | undefined> {
-  const params = { returnByValue: true, throwOnSideEffect: true };
-  const r = await cdp
-    .send<Evaluated>(tabId, "Runtime.evaluate", {
-      expression: `{${pageGuardPrefix()}${expression}\n}`,
-      ...params,
-    })
-    .catch(() => undefined);
-  return r?.exceptionDetails || JSON.stringify(r?.result.value) === "{}" ? undefined : r;
+  const run = async (method: string, params: object) => {
+    const r = await cdp.send<Evaluated>(tabId, method, { ...params, throwOnSideEffect: true });
+    return r.exceptionDetails ? undefined : r;
+  };
+  try {
+    const r = await run("Runtime.evaluate", { expression: pageGuardPrefix() + expression });
+    const objectId = r?.result.objectId;
+    if (!objectId) return r;
+    return await run("Runtime.callFunctionOn", {
+      ...{ objectId, functionDeclaration: AT_ONCE, returnByValue: true },
+    }).finally(
+      () => void cdp.send(tabId, "Runtime.releaseObject", { objectId }).catch(() => undefined),
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
@@ -158,7 +170,6 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const url = normalizeUrl(args.url);
       const foreground = args.foreground === true;
       const anchorTabId = num(args.anchor_tab);
-      const discard = (id: number) => closeTab(d, id).catch(() => undefined);
       const words = cursorWords("open", hostLabel(url));
       let createdId = -1;
       const t = await navigateAndWait(
@@ -175,12 +186,12 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         },
         { signal: ctx.signal, usable: (id) => isUsable(d, id) },
       ).catch(async (e: unknown) => {
-        if (createdId >= 0) await discard(createdId); // cancelled: the agent never learns the tab's id
+        if (createdId >= 0) await workspace.discard(createdId);
         throw e;
       });
       await leaveBlocked(d, t, createdId, true);
       if (await showsErrorPage(t)) {
-        await discard(createdId);
+        await closeTab(d, createdId).catch(() => undefined);
         throw new ToolError(
           "unreachable",
           "The site didn't load (the address may be mistyped, or the site is down or offline).",

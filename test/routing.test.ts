@@ -366,53 +366,67 @@ it("goes on in the tab whose snapshot a batch has shown", async () => {
   }
 });
 
-it("does not go back to a tab that a batch has closed or found closed", async () => {
-  const { connect, open, run, answers } = world();
-  connect("a").say("a1", { tab: 7 }, { tab: 8 });
-  await open("a", 8);
-  await open("a", 7);
-  const click = { tool: "click", args: { selector: "#x" } };
-  answers(async () => ({
-    results: [{ ok: true }, { ok: false, error: { code: "no_tab", message: "no tab 7" } }],
-  }));
-  await run("batch", { tab: 7, steps: [click, click] });
-  answers(async () => ({}));
-  expect(await run("snapshot")).toBe("a snapshot 8");
-});
-
-it("goes to no other tab in place of one that Vixi has closed, until the agent has said which", async () => {
+it("goes to no other tab in place of one that has gone, until the agent has said which", async () => {
   const { connect, open, run, answers } = world();
   connect("a").say("a1", { tab: 7 }, { tab: 8 }, { tab: 9 });
-  const expired = { code: "tab_expired", message: "Vixi closed tab 8" };
+  const error = { code: "no_tab", message: "no tab 8" };
   const click = { tool: "click", args: { selector: "#x" } };
+  const isAdrift = async () => {
+    answers(async () => ({}));
+    expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+    expect(await run("wait", { ms: 1 })).toBe("a wait");
+    expect(await run("snapshot", { tab: 7 })).toBe("a snapshot 7");
+    expect(await run("snapshot")).toBe("a snapshot 7");
+  };
   for (const [tool, args, answer] of [
-    ["act", { kind: "type", text: "1234" }, { error: expired }],
-    ["snapshot", { tab: 8 }, { error: expired }],
-    ["batch", { steps: [click] }, { results: [{ ok: false, error: expired }] }],
+    ["act", { kind: "type", text: "1234" }, { error }],
+    ["snapshot", { tab: 8 }, { error }],
+    ["batch", { steps: [click, click] }, { results: [{ ok: true }, { ok: false, error }] }],
   ] as const) {
     await open("a", 7);
     await open("a", 8);
     answers(async () => answer);
-    expect(await run(tool, args)).not.toMatch(/ 7/);
-    answers(async () => ({}));
-    expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
-    expect(await run("snapshot", { tab: 7 })).toBe("a snapshot 7");
-    expect(await run("snapshot")).toBe("a snapshot 7");
+    expect(await run(tool, args)).toMatch(/^a \w+ 8\b[^7]*$/);
+    await isAdrift();
   }
   // Also when the agent has closed its last one itself, and the one before that has gone.
   await open("a", 8);
   await open("a", 9);
   await run("close", { tab: 9 });
-  answers(async () => ({ error: expired }));
+  answers(async () => ({ error }));
   expect(await run("snapshot")).toBe("a snapshot 8");
-  answers(async () => ({}));
-  expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
-  expect(await run("snapshot", { tab: 7 })).toBe("a snapshot 7");
+  await isAdrift();
   // One that it was not in is none of its business.
-  answers(async () => ({ error: expired }));
+  answers(async () => ({ error }));
   await run("snapshot", { tab: 8 });
   answers(async () => ({}));
   expect(await run("snapshot")).toBe("a snapshot 7");
+});
+
+it("goes on in the tab before when the agent has closed its last one, also if that was gone already", async () => {
+  const { connect, open, run, answers } = world();
+  connect("a").say("a1", { tab: 7 }, { tab: 8 });
+  for (const answer of [{}, { error: { code: "no_tab", message: "no tab 8" } }]) {
+    await open("a", 7);
+    await open("a", 8);
+    answers(async () => answer);
+    await run("close", { tab: 8 });
+    answers(async () => ({}));
+    expect(await run("snapshot")).toBe("a snapshot 7");
+  }
+});
+
+it("does not take another browser's tab for one that has gone", async () => {
+  const { connect, open, run, answers } = world();
+  connect("a").say("a1", { tab: 7, title: "Bank" });
+  connect("b").say("b1", { tab: 8 });
+  await open("a", 9);
+  await open("b", 7);
+  answers(async () => ({ error: { code: "no_tab", message: "no tab 7" } }));
+  for (let i = 0; i < 2; i++) {
+    expect(await run("snapshot", { tab: 7 })).toBe("b snapshot 7");
+    expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+  }
 });
 
 it("keeps the number of a tab for the browser that has opened it, before that has said its tabs", async () => {

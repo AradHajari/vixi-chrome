@@ -579,6 +579,31 @@ it("two calls sent together run in the order they were sent", async () => {
   expect(json(title!).value).toBe("Later");
 });
 
+it("closes a tab that was still loading when its call was cancelled, but not one that the user is in", async () => {
+  const { bridge } = vixi.srv;
+  const { deviceId } = bridge.devices()[0]!;
+  const find = (name: string) => vixi.ctx.pages().find((p) => p.url().includes(name));
+  const cancelled = async (name: string, meanwhile: (opened: Page) => Promise<unknown>) => {
+    const stop = new AbortController();
+    const args = { url: `${site.origin}/form?${name}&slow` };
+    const opening = bridge.invoke(deviceId, "browser.open", args, 10_000, stop.signal);
+    const ended = expect(opening).rejects.toMatchObject({ code: "cancelled" });
+    await until(async () => !!(await find(name)?.locator("#name").isVisible()));
+    await meanwhile(find(name)!);
+    stop.abort();
+    await ended;
+  };
+  await cancelled("draft", async (opened) => {
+    await opened.bringToFront();
+    await opened.locator("#name").fill("Arad");
+    await page.bringToFront();
+  });
+  await cancelled("unseen", async () => undefined);
+  await until(async () => !find("unseen"));
+  expect(await find("draft")!.locator("#name").inputValue()).toBe("Arad");
+  await find("draft")!.close();
+});
+
 it("closes the tabs that were only read, and none that something was done in", async () => {
   const open = async (path: string) =>
     json(await vixi.ok("chrome_open", { url: `${site.origin}/${path}` })).tab as string;
@@ -589,16 +614,22 @@ it("closes the tabs that were only read, and none that something was done in", a
   await vixi.ok("chrome_act", { action: "hover", name: "Greet" });
   // Once somebody has clicked there, or a script has run as if, Chrome would ask before it closes this one.
   const asks = await open("form?asks");
-  expect(await run("const card = document.querySelector('#card'); card.value.length")).toBe(16);
-  expect(await run("card.value.slice(0, 4)")).toBe("4242");
+  expect(await run("document.querySelector('#card').value.length")).toBe(16);
+  expect(await run("({ last4: document.querySelector('#card').value.slice(-4) })")).toEqual({
+    last4: "4242",
+  });
   const changed = await open("form?changed");
   expect(await run("document.querySelector('#name').value = 'Arad'")).toBe("Arad");
   const waited = await open("form?waited");
   expect(await run("(async () => document.title)()")).toBe("Fixture form");
+  // What a script declares is there for the next one.
+  const declared = await open("form?declared");
+  expect(await run("const theName = document.querySelector('#name'); theName.id")).toBe("name");
+  expect(await run("theName.id")).toBe("name");
   const typed = await open("form?typed");
   await vixi.ok("chrome_act", { action: "type", name: "Name", text: "Arad" });
   const last = await open("form?last");
-  const mine = [read, asks, changed, waited, typed, last];
+  const mine = [read, asks, changed, waited, declared, typed, last];
   const left = async () => {
     const { tabs } = json(await vixi.ok("chrome_tabs"));
     const ids = (tabs as { tab: string }[]).map(({ tab }) => tab);
@@ -623,19 +654,19 @@ it("closes the tabs that were only read, and none that something was done in", a
     });
   };
   await later(6, asks);
-  expect(await left()).toEqual([changed, waited, typed, last]);
+  expect(await left()).toEqual([changed, waited, declared, typed, last]);
   const gone = await vixi.call("chrome_snapshot", { tab: read });
-  expect(textOf(gone)).toMatch(/^tab_expired: .*chrome_open: \S+\/form\?read$/);
+  expect(textOf(gone)).toMatch(/^no_tab: .*Vixi closed it.*chrome_open: \S+\/form\?read\)$/);
 
   await later(31, last);
-  expect(await left()).toEqual([changed, waited, typed]);
+  expect(await left()).toEqual([changed, waited, declared, typed]);
   // What is meant for the one that has gone must not end up in the one before.
   const type = { action: "type", name: "Name", text: "1234" };
-  expect(textOf(await vixi.call("chrome_act", type))).toMatch(/^tab_expired: /);
+  expect(textOf(await vixi.call("chrome_act", type))).toMatch(/^no_tab: .*Vixi closed it/);
   expect(textOf(await vixi.call("chrome_act", type))).toMatch(/^no_tab: no tab given/);
   const name = { expression: "document.querySelector('#name').value", tab: typed };
   expect(json(await vixi.ok("chrome_evaluate", name)).value).toBe("Arad");
-  for (const id of [changed, waited, typed]) await vixi.ok("chrome_close", { tab: id });
+  for (const id of [changed, waited, declared, typed]) await vixi.ok("chrome_close", { tab: id });
   await vixi.ok("chrome_snapshot", { tab });
   await page.close();
 });
