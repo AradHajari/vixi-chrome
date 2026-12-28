@@ -316,7 +316,7 @@ export function devtoolsTools(d: ToolDeps): Record<string, ToolFn> {
       const modifiers = modMask(args.modifiers);
 
       const drag = async (a: Point, b: Point) => {
-        const follow = await follower(d, id, "dragAny");
+        const follow = await follower(s, "dragAny");
         let dragData: Record<string, unknown> | null = null;
         const off = cdp.listen((tid, method, params) => {
           if (tid === id && method === "Input.dragIntercepted")

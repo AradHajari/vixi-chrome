@@ -23,6 +23,7 @@
         document.getElementById("picked").textContent = "picked " + e.target.files[0].name;
       });
       fetch("/missing.json").catch(() => {});
+      if (location.search === "?asks") onbeforeunload = () => "You have not saved.";
     </script>
   </body>
 </html>

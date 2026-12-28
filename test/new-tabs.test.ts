@@ -175,7 +175,7 @@ describe("tabs opened while Vixi clicks", () => {
 
   it("passive onTabCreated restores user active tab only while Vixi is actively busy on the opener, never when idle or in takeover", async () => {
     const { ws, updateTab } = setup();
-    await ws.enter(20, { owned: true });
+    await ws.enter(20, { opened: await chrome.tabs.get(20) });
     ws.onTabActivated(10, 1);
 
     // Not busy (user clicked a link in tab 20 themselves): leave it completely alone.

@@ -366,18 +366,101 @@ it("goes on in the tab whose snapshot a batch has shown", async () => {
   }
 });
 
-it("does not go back to a tab that a batch has closed or found closed", async () => {
+it("goes to no other tab in place of one that has gone, until the agent has said which", async () => {
   const { connect, open, run, answers } = world();
-  connect("a").say("a1", { tab: 7 }, { tab: 8 });
-  await open("a", 8);
-  await open("a", 7);
+  connect("a").say("a1", { tab: 7 }, { tab: 8 }, { tab: 9 });
+  const error = { code: "no_tab", message: "no tab 8" };
   const click = { tool: "click", args: { selector: "#x" } };
-  answers(async () => ({
-    results: [{ ok: true }, { ok: false, error: { code: "no_tab", message: "no tab 7" } }],
-  }));
-  await run("batch", { tab: 7, steps: [click, click] });
+  const isAdrift = async () => {
+    answers(async () => ({}));
+    expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+    expect(await run("wait", { text: "Paid" })).toMatch(/^no_tab: no tab given/);
+    expect(await run("wait", { ms: 1 })).toBe("a wait");
+    expect(await run("snapshot", { tab: 7 })).toBe("a snapshot 7");
+    expect(await run("snapshot")).toBe("a snapshot 7");
+  };
+  for (const [tool, args, answer] of [
+    ["act", { kind: "type", text: "1234" }, { error }],
+    ["snapshot", { tab: 8 }, { error }],
+    ["batch", { steps: [click, click] }, { results: [{ ok: true }, { ok: false, error }] }],
+  ] as const) {
+    await open("a", 7);
+    await open("a", 8);
+    answers(async () => answer);
+    expect(await run(tool, args)).toMatch(/^a \w+ 8\b[^7]*$/);
+    await isAdrift();
+  }
+  // Also when the agent has closed it itself, or that was too late.
+  for (const answer of [{}, { error }]) {
+    await open("a", 8);
+    answers(async () => answer);
+    expect(await run("close")).toBe("a close 8");
+    await isAdrift();
+  }
+  // One that it was not in is none of its business.
+  answers(async () => ({ error }));
+  await run("snapshot", { tab: 8 });
   answers(async () => ({}));
-  expect(await run("snapshot")).toBe("a snapshot 8");
+  expect(await run("snapshot")).toBe("a snapshot 7");
+});
+
+it("stays in the tab that it works in when that opens another, also with an action that fails", async () => {
+  const { connect, open, run, answers } = world();
+  connect("a").say("a1", { tab: 7 }, { tab: 8 }, { tab: 9 });
+  await open("a", 7);
+  for (const [tab, error] of [[8], [9, { code: "covered" }]] as const) {
+    answers(async () => ({ new_tabs: [{ tab }], ...(error ? { error } : {}) }));
+    await run("act", { kind: "click", selector: "#x" });
+    answers(async () => ({}));
+    expect(await run("snapshot")).toBe("a snapshot 7");
+  }
+});
+
+it("does not close another browser's tab when it closes one twice", async () => {
+  for (const answer of [{}, { error: { code: "no_tab", message: "no tab 7" } }])
+    for (const first of [7, "Order"]) {
+      const { connect, open, run, answers } = world();
+      connect("a").say("a1", { tab: 7, title: "Bank" });
+      connect("b").say("b1", { tab: 7, title: "Order" });
+      if (first === 7) await open("b", 7);
+      answers(async () => answer);
+      for (const tab of [first, 7, 7]) expect(await run("close", { tab })).toBe("b close 7");
+    }
+});
+
+it("does not take a number for a tab that it could not work in by its title", async () => {
+  const error = { code: "no_element", message: "no element matches #download" };
+  const args = { tab: "Order form", selector: "#download" };
+  for (const [tool, how, answer] of [
+    ["act", { kind: "click", ...args }, { error }],
+    ["batch", { steps: [{ tool: "click", args }] }, { results: [{ ok: false, error }] }],
+  ] as const) {
+    const { connect, open, run, answers } = world();
+    connect("a").say("a1");
+    connect("b").say("b1", { tab: 7, title: "Order form" });
+    await open("a", 7);
+    answers(async () => answer);
+    expect(await run(tool, how)).toMatch(/^b \w+ 7/);
+    expect(await run("close", { tab: 7 })).toBe("a close 7");
+    // Nor for one of a run of the browser before.
+    connect("a").say("a2", { tab: 7, title: "Order form" });
+    connect("b").say("b2");
+    expect(await run(tool, how)).toMatch(/^a \w+ 7/);
+    expect(await run("close", { tab: 7 })).toMatch(/^no_tab: a has been started again/);
+  }
+});
+
+it("does not take another browser's tab for one that has gone", async () => {
+  const { connect, open, run, answers } = world();
+  connect("a").say("a1", { tab: 7, title: "Bank" });
+  connect("b").say("b1", { tab: 8 });
+  await open("a", 9);
+  await open("b", 7);
+  answers(async () => ({ error: { code: "no_tab", message: "no tab 7" } }));
+  for (let i = 0; i < 2; i++) {
+    expect(await run("snapshot", { tab: 7 })).toBe("b snapshot 7");
+    expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+  }
 });
 
 it("keeps the number of a tab for the browser that has opened it, before that has said its tabs", async () => {
@@ -499,16 +582,18 @@ it("takes no older tab of the session's when the browser it worked in last was s
   expect(await run("snapshot")).toMatch(/^no_tab: b has been started again/);
   expect(await run("snapshot")).toMatch(/^no_tab: b has been started again/);
   await run("tabs", { deviceId: "b" });
+  expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+  expect(await run("snapshot", { tab: 10 })).toBe("a snapshot 10");
   expect(await run("snapshot")).toBe("a snapshot 10");
   connect("a").say("a2", { tab: 10 });
   expect(await run("snapshot")).toMatch(/^no_tab: a has been started again/);
   await run("tabs", { deviceId: "a" });
   expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
-  // A tab that the session has closed is not lost.
+  // Nor one that has the number of a tab that the session has closed.
   await open("a", 11);
   await run("close", { tab: 11 });
-  connect("a").say("a3");
-  expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+  connect("a").say("a3", { tab: 11, title: "Bank" });
+  expect(await run("snapshot", { tab: 11 })).toMatch(/^no_tab: a has been started again/);
 });
 
 it("takes no other browser for the default one while that connects again", async () => {

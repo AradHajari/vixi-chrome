@@ -94,7 +94,7 @@ export const TABS_LOCKED_MS = 10_000;
 
 export const isTabsLocked = (e: unknown) =>
   (e instanceof ToolError && e.code === "tabs_locked") ||
-  /tabs cannot be edited right now/i.test((e as Error)?.message ?? "");
+  /tabs cannot be (edited|queried) right now/i.test((e as Error)?.message ?? "");
 
 /**
  * While the user drags a tab, in any window, Chrome refuses to create, close, select, group or capture tabs, before it has

@@ -15,10 +15,15 @@ beforeAll(async () => {
 });
 /** A new card with these tabs. */
 const opened = async (...pages: string[]) => {
-  for (const page of pages)
-    await chat.call("chrome_open", { url: `${site.origin}/${page}` }, String(turns));
+  for (const page of pages) {
+    const url = `${site.origin}/${page}`;
+    const { isError, content } = await chat.call("chrome_open", { url }, String(turns));
+    if (isError) throw new Error(content[0].text);
+  }
   card = chat.card((await chat.count()) - 1);
   await chat.page.bringToFront();
+  // Out of sight it asks for nothing.
+  await chat.page.evaluate(() => scrollTo(0, document.body.scrollHeight));
   await until(async () => (await status()) === "Live");
 };
 beforeEach(() => void turns++);
@@ -51,10 +56,13 @@ const decoding = (what: "wait" | "fail" | "go") =>
     };
   }, what);
 const decodes = () => card.locator("html").evaluate(() => (window as any).decodes ?? 0);
+/** Answers with what the card says instead of a picture at that very moment. */
 const hide = (isHidden: boolean) =>
   card.locator("html").evaluate((_, hidden) => {
     Object.defineProperty(document, "hidden", { get: () => hidden, configurable: true });
     document.dispatchEvent(new Event("visibilitychange"));
+    const held = document.getElementById("held")!;
+    return { text: held.innerText, opacity: getComputedStyle(held).opacity };
   }, isHidden);
 
 it("shows nothing that came before the chat was hidden once it is back", async () => {
@@ -66,7 +74,12 @@ it("shows nothing that came before the chat was hidden once it is back", async (
   await wait(500);
   chat.silent(true);
   await hide(true);
-  await hide(false);
+  await wait(700);
+  // Nor that it is connecting, before anybody could read it.
+  const text = "Connecting\nThe preview is on its way";
+  expect(await hide(false)).toEqual({ text, opacity: "0" });
+  const opacity = () => card.locator("#held").evaluate((held) => getComputedStyle(held).opacity);
+  await until(async () => (await opacity()) === "1", 2000);
   await decoding("go");
   await wait(500);
   expect(await pictures()).toBe(0);

@@ -38,7 +38,10 @@ function makeFakeEnv(opts: {
   captureTab?: (tabId: number, o?: unknown) => Promise<string>;
   captureVisibleTab?: () => Promise<string>;
   tabUrls?: string[];
+  /** Of an agent's own tab in which nothing but reading has happened: what Chrome answers to a script there. */
+  readOnly?: (params: Record<string, unknown>, isSpare: boolean) => object;
 }) {
+  let isSpare = opts.readOnly !== undefined;
   let detachCb: ((src: { tabId?: number }, reason: string) => void) | undefined;
   let sendCount = 0;
   let tabGetCount = 0;
@@ -63,6 +66,8 @@ function makeFakeEnv(opts: {
           throw new Error("Detached while handling command.");
         }
         cdpSent.push({ method, params });
+        if (opts.readOnly && /^Runtime\.(evaluate|callFunctionOn)$/.test(method))
+          return opts.readOnly(params, isSpare);
         if (method === "Runtime.evaluate") return { result: { value: "42" } };
       }
       return {};
@@ -176,6 +181,9 @@ function makeFakeEnv(opts: {
     assertAllowed: async () => undefined,
     enter: async () => undefined,
     leave: () => undefined,
+    keep: () => void (isSpare = false),
+    touch: () => undefined,
+    isSpare: () => isSpare,
     lock: async () => undefined,
     status: async () => undefined,
     cursor: async () => 0,
@@ -310,6 +318,45 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
     }
   });
 
+  it("runs a script that only reads once, and one that does more only in a tab that stays open", async () => {
+    /** An object is asked for its value: `inside`. */
+    const run = async (answer: object | Error, inside?: object | Error) => {
+      const ran: [isGuarded: boolean, isSpare: boolean][] = [];
+      const env = makeFakeEnv({
+        readOnly: ({ throwOnSideEffect: isGuarded, objectId }, isSpare) => {
+          if (!objectId) ran.push([!!isGuarded, isSpare]);
+          if (!isGuarded) return { result: { value: "all of it" } };
+          const next = objectId ? inside! : answer;
+          if (next instanceof Error) throw next;
+          return next;
+        },
+      });
+      const args = { tab: "101", expression: "document.title" };
+      const { value } = (await env.tools["browser.evaluate"]!(args, env.ctx)) as { value: unknown };
+      return { value, ran };
+    };
+    const object = { result: { type: "object", objectId: "1" } };
+    const once = { ran: [[true, true]] };
+    for (const value of ["Order", 0, null, undefined])
+      expect(await run({ result: { value } })).toEqual({ value: value ?? null, ...once });
+    for (const value of [[], {}, { n: 1 }])
+      expect(await run(object, { result: { value } })).toEqual({ value, ...once });
+    const twice = {
+      value: "all of it",
+      ran: [
+        [true, true],
+        [false, false],
+      ],
+    };
+    const exception = { description: "EvalError: Possible side-effect in debug-evaluate" };
+    const fails = { ...object, exceptionDetails: { exception } };
+    for (const answer of [fails, new Error("The tab was reloaded")])
+      expect(await run(answer)).toEqual(twice);
+    // Such as a promise, and what cannot be sent.
+    for (const inside of [fails, new Error("Object couldn't be returned by value")])
+      expect(await run(object, inside)).toEqual(twice);
+  });
+
   it("propagates failed modifier keyUp after a modified click succeeds", async () => {
     const env = makeFakeEnv({
       detachOnSend: (m, p) => m === "Input.dispatchKeyEvent" && p.type === "keyUp",
@@ -432,6 +479,9 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
           assertAllowed: async () => undefined,
           enter: async () => undefined,
           leave: () => undefined,
+          keep: () => undefined,
+          touch: () => undefined,
+          isSpare: () => false,
           lock: async () => undefined,
           status: async () => undefined,
           cursor: async () => 0,
@@ -674,6 +724,7 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
     expect(await run("chrome_snapshot", { tab: "101" })).toBe("second browser.snapshot 101");
     expect(await run("chrome_snapshot", {})).toBe("second browser.snapshot 101");
     expect(await run("chrome_close", { tab: "101" })).toBe("second browser.close 101");
+    expect(await run("chrome_snapshot", { tab: "102" })).toBe("main browser.snapshot 102");
     expect(await run("chrome_snapshot", {})).toBe("main browser.snapshot 102");
   });
 
@@ -810,7 +861,7 @@ describe("cross-browser origins, Zen detection, overlay root wait, Spaces, and p
     };
     const ws = new Workspace(kv as never, cdp as never);
 
-    await ws.enter(9, { owned: true });
+    await ws.enter(9, { opened: await chrome.tabs.get(9) });
     expect(groupCalls).toEqual([{ groupId: undefined, createProperties: { windowId: 1 } }]);
   });
 

@@ -579,6 +579,115 @@ it("two calls sent together run in the order they were sent", async () => {
   expect(json(title!).value).toBe("Later");
 });
 
+it("closes a tab that was still loading when its call was cancelled, but not one that the user is in", async () => {
+  const { bridge } = vixi.srv;
+  const { deviceId } = bridge.devices()[0]!;
+  const find = (name: string) => vixi.ctx.pages().find((p) => p.url().includes(name));
+  /** What its card says that the agent is doing. */
+  const doing = async (name: string) => {
+    const id = await vixi.worker.evaluate(
+      async (name) => (await chrome.tabs.query({})).find((t) => t.url?.includes(name))!.id!,
+      name,
+    );
+    const look = await bridge.invoke(deviceId, "browser.look", { tab: id, ms: 200 }, 5000);
+    const { state, doing } = look.result as { state: string; doing?: string };
+    return state === "live" ? (doing ?? "") : state;
+  };
+  const cancelled = async (name: string, meanwhile: (opened: Page) => Promise<unknown>) => {
+    const stop = new AbortController();
+    const args = { url: `${site.origin}/form?${name}&slow` };
+    const opening = bridge.invoke(deviceId, "browser.open", args, 10_000, stop.signal);
+    const ended = expect(opening).rejects.toMatchObject({ code: "cancelled" });
+    await until(async () => !!(await find(name)?.locator("#name").isVisible()));
+    await meanwhile(find(name)!);
+    stop.abort();
+    await ended;
+  };
+  await cancelled("draft", async (opened) => {
+    await opened.bringToFront();
+    await opened.locator("#name").fill("Arad");
+    await until(async () => (await doing("draft")) === "Opening localhost");
+    await page.bringToFront();
+  });
+  await until(async () => (await doing("draft")) === "");
+  await cancelled("unseen", async () => undefined);
+  // It has loaded, and Vixi waits for what the page still asks for.
+  await cancelled("loaded", async (opened) => {
+    await opened.evaluate(() => addEventListener("load", () => void fetch("/form?more&slow")));
+    await opened.waitForLoadState("load");
+  });
+  await until(async () => !find("unseen") && !find("loaded"));
+  expect(await find("draft")!.locator("#name").inputValue()).toBe("Arad");
+  await find("draft")!.close();
+});
+
+it("closes the tabs that were only read, and none that something was done in", async () => {
+  const open = async (path: string) =>
+    json(await vixi.ok("chrome_open", { url: `${site.origin}/${path}` })).tab as string;
+  const run = async (expression: string) =>
+    json(await vixi.ok("chrome_evaluate", { expression })).value;
+  const read = await open("form?read");
+  await vixi.ok("chrome_snapshot");
+  await vixi.ok("chrome_act", { action: "hover", name: "Greet" });
+  // Once somebody has clicked there, or a script has run as if, Chrome would ask before it closes this one.
+  const asks = await open("form?asks");
+  expect(await run("document.querySelector('#card').value.length")).toBe(16);
+  expect(await run("({ last4: document.querySelector('#card').value.slice(-4) })")).toEqual({
+    last4: "4242",
+  });
+  const changed = await open("form?changed");
+  expect(await run("document.querySelector('#name').value = 'Arad'")).toBe("Arad");
+  const waited = await open("form?waited");
+  expect(await run("(async () => document.title)()")).toBe("Fixture form");
+  // What a script declares is there for the next one.
+  const declared = await open("form?declared");
+  expect(await run("const theName = document.querySelector('#name'); theName.id")).toBe("name");
+  expect(await run("theName.id")).toBe("name");
+  const typed = await open("form?typed");
+  await vixi.ok("chrome_act", { action: "type", name: "Name", text: "Arad" });
+  const last = await open("form?last");
+  const mine = [read, asks, changed, waited, declared, typed, last];
+  const left = async () => {
+    const { tabs } = json(await vixi.ok("chrome_tabs"));
+    const ids = (tabs as { tab: string }[]).map(({ tab }) => tab);
+    return mine.filter((id) => ids.includes(id));
+  };
+
+  const page = await vixi.ctx.newPage();
+  await page.goto(vixi.worker.url().replace(/[^/]*$/, "popup.html"));
+  const cdp = await vixi.ctx.newCDPSession(page);
+  await cdp.send("ServiceWorker.enable");
+  /** Chrome stops the service worker meanwhile, as it does with one that has nothing to do. */
+  const later = async (minutes: number, closes: string) => {
+    await cdp.send("ServiceWorker.stopAllWorkers");
+    await page.evaluate(async (ms) => {
+      const { vixiWorkspace: saved } = await chrome.storage.session.get("vixiWorkspace");
+      for (const tab of (saved as { tabs: { lastCall: number }[] }).tabs) tab.lastCall -= ms;
+      await chrome.storage.session.set({ vixiWorkspace: saved });
+    }, minutes * 60_000);
+    await until(async () => {
+      await page.evaluate(() => chrome.alarms.create("vixi-watchdog", { when: Date.now() + 10 }));
+      return !(await left().catch(() => mine)).includes(closes);
+    });
+  };
+  await later(6, asks);
+  expect(await left()).toEqual([changed, waited, declared, typed, last]);
+  const gone = await vixi.call("chrome_snapshot", { tab: read });
+  expect(textOf(gone)).toMatch(/^no_tab: .*Vixi closed it.*chrome_open: \S+\/form\?read$/);
+
+  await later(31, last);
+  expect(await left()).toEqual([changed, waited, declared, typed]);
+  // What is meant for the one that has gone must not end up in the one before.
+  const type = { action: "type", name: "Name", text: "1234" };
+  expect(textOf(await vixi.call("chrome_act", type))).toMatch(/^no_tab: .*Vixi closed it/);
+  expect(textOf(await vixi.call("chrome_act", type))).toMatch(/^no_tab: no tab given/);
+  const name = { expression: "document.querySelector('#name').value", tab: typed };
+  expect(json(await vixi.ok("chrome_evaluate", name)).value).toBe("Arad");
+  for (const id of [changed, waited, declared, typed]) await vixi.ok("chrome_close", { tab: id });
+  await vixi.ok("chrome_snapshot", { tab });
+  await page.close();
+});
+
 it("restarts by itself on new files once no tab is in use, and is connected again", async () => {
   // As in every install from a folder: without Developer mode Chrome would switch the extension off as it restarts.
   const settings = await vixi.ctx.newPage();

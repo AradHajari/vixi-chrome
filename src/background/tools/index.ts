@@ -30,10 +30,12 @@ import {
   tabTool,
   withCdpAction,
 } from "./common";
+import type { CdpManager } from "./cdp";
 import { agentCall, agentCallAll, frameOf } from "./page";
 import { ready, refOf } from "./target";
 import { frameUnder, snapshotWithFrames, textWithFrames } from "./frames";
-import { type Target, aim } from "./cursor";
+import { LABEL_MS, cursorWords } from "../../page/overlay-i18n";
+import { type Target, aim, hostLabel } from "./cursor";
 import { devtoolsTools } from "./devtools";
 import { extraTools, outline } from "./extra";
 import { normalizeUrl } from "./url";
@@ -84,6 +86,49 @@ const maxChars = (args: ToolArgs, usual: number) => {
   return asked > 0 ? Math.min(asked, MAX_CHARS) : usual;
 };
 
+interface Evaluated {
+  result: {
+    type: string;
+    value?: unknown;
+    description?: string;
+    unserializableValue?: string;
+    objectId?: string;
+  };
+  exceptionDetails?: { text?: string; exception?: { description?: string } };
+}
+
+/** Hands on what a script has answered, unless there is something to wait for. */
+const AT_ONCE =
+  "function () { 'use strict'; if (typeof this.then === 'function') throw 0; return this; }";
+
+/**
+ * What a script answers, if it only reads. Chrome itself finds out: it runs it no further than to its first side effect, and
+ * waiting for something or declaring a `const` counts as one. Nothing for one that does more, fails or answers with a
+ * promise.
+ */
+async function readWith(
+  cdp: CdpManager,
+  tabId: number,
+  expression: string,
+): Promise<Evaluated | undefined> {
+  const run = async (method: string, params: object) => {
+    const r = await cdp.send<Evaluated>(tabId, method, { ...params, throwOnSideEffect: true });
+    return r.exceptionDetails ? undefined : r;
+  };
+  try {
+    const r = await run("Runtime.evaluate", { expression: pageGuardPrefix() + expression });
+    const objectId = r?.result.objectId;
+    if (!objectId) return r;
+    return await run("Runtime.callFunctionOn", {
+      ...{ objectId, functionDeclaration: AT_ONCE, returnByValue: true },
+    }).finally(
+      () => void cdp.send(tabId, "Runtime.releaseObject", { objectId }).catch(() => undefined),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
   const { cdp, workspace } = d;
 
@@ -125,38 +170,43 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const url = normalizeUrl(args.url);
       const foreground = args.foreground === true;
       const anchorTabId = num(args.anchor_tab);
-      const discard = (id: number) => closeTab(d, id).catch(() => undefined);
+      const words = cursorWords("open", hostLabel(url));
       let createdId = -1;
-      const t = await navigateAndWait(
-        async () => {
-          const created = await workspace.openTab(url, {
-            foreground,
-            anchorTabId,
-            signal: ctx.signal,
-          });
-          createdId = created.id!;
-          return createdId;
-        },
-        { signal: ctx.signal, usable: (id) => isUsable(d, id) },
-      ).catch(async (e: unknown) => {
-        if (createdId >= 0) await discard(createdId); // cancelled: the agent never learns the tab's id
-        throw e;
-      });
-      await leaveBlocked(d, t, createdId, true);
-      if (await showsErrorPage(t)) {
-        await discard(createdId);
-        throw new ToolError(
-          "unreachable",
-          "The site didn't load (the address may be mistyped, or the site is down or offline).",
-        );
+      const load = async () => {
+        const created = await workspace.openTab(url, {
+          foreground,
+          anchorTabId,
+          signal: ctx.signal,
+          session: ctx.session,
+        });
+        createdId = created.id!;
+        workspace.say(createdId, ctx.session, words, Infinity);
+        return createdId;
+      };
+      try {
+        const t = await navigateAndWait(load, {
+          signal: ctx.signal,
+          usable: (id) => isUsable(d, id),
+        }).finally(() => workspace.hasDone(createdId, ctx.session));
+        await leaveBlocked(d, t, createdId, true);
+        if (await showsErrorPage(t)) {
+          await closeTab(d, createdId).catch(() => undefined);
+          throw new ToolError(
+            "unreachable",
+            "The site didn't load (the address may be mistyped, or the site is down or offline).",
+          );
+        }
+        if (t) await settled({ d, t: { ...t, id: createdId }, signal: ctx.signal }, 0);
+        const now = await chrome.tabs.get(createdId).catch(() => t);
+        await leaveBlocked(d, now, createdId, true); // a script of the page may have gone on to another address
+        const res = { ...tabInfo(now, createdId), opened: true, group: GROUP_TITLE };
+        const out = await decorate(d, createdId, res, true, requestsSince(d, createdId, 0));
+        workspace.leave(createdId, ctx.session, true);
+        if (args.snapshot !== true) return out;
+        return { ...(out as object), snapshot: await outline(all, { tab: createdId }, ctx) };
+      } finally {
+        if (ctx.signal.aborted) await workspace.discard(createdId);
       }
-      if (t) await settled({ d, t: { ...t, id: createdId }, signal: ctx.signal }, 0);
-      const now = await chrome.tabs.get(createdId).catch(() => t);
-      await leaveBlocked(d, now, createdId, true); // a script of the page may have gone on to another address
-      const res = { ...tabInfo(now, createdId), opened: true, group: GROUP_TITLE };
-      const out = await decorate(d, createdId, res, true, requestsSince(d, createdId, 0));
-      if (args.snapshot !== true) return out;
-      return { ...(out as object), snapshot: await outline(all, { tab: createdId }, ctx) };
     },
 
     "browser.close": tabTool(
@@ -434,16 +484,6 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           s,
           "evaluate",
           async (commit) => {
-            interface Evaluated {
-              result: {
-                type: string;
-                value?: unknown;
-                description?: string;
-                unserializableValue?: string;
-                objectId?: string;
-              };
-              exceptionDetails?: { text?: string; exception?: { description?: string } };
-            }
             const run = async (plan: { expression: string; repl: boolean }) => {
               s.signal.throwIfAborted();
               commit();
@@ -471,9 +511,14 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
                     void cdp.send(id, "Runtime.releaseObject", { objectId }).catch(() => undefined),
                 );
             };
-            let r = await run(scriptPlan(expression));
-            if (isIllegalReturn(r.exceptionDetails?.exception?.description))
-              r = await run(scriptPlan(expression, true));
+            let r = workspace.isSpare(id) ? await readWith(cdp, id, expression) : undefined;
+            if (!r) {
+              s.signal.throwIfAborted();
+              workspace.keep(id);
+              r = await run(scriptPlan(expression));
+              if (isIllegalReturn(r.exceptionDetails?.exception?.description))
+                r = await run(scriptPlan(expression, true));
+            }
             if (r.exceptionDetails) {
               if ((r.exceptionDetails.exception?.description ?? "").includes(PAGE_GUARD_ERROR))
                 throw blockedError();

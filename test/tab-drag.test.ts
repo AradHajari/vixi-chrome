@@ -45,6 +45,8 @@ function fakeChrome() {
           return id;
         },
       ),
+      query: async ({ groupId }: { groupId: number }) =>
+        [...tabs.values()].filter((t) => t.groupId === groupId),
       ungroup: change((id: number) => void (tab(id).groupId = -1)),
       sendMessage: async () => undefined,
     },
@@ -149,7 +151,7 @@ describe("while the user drags a tab", () => {
   it("groups a tab on the next call when the drag outlasted the wait", async () => {
     const ws = makeWorkspace();
     dragging = true;
-    const entered = ws.enter(1, { owned: true });
+    const entered = ws.enter(1, { opened: await chrome.tabs.get(1) });
     await vi.advanceTimersByTimeAsync(11_000);
     await entered;
     dragging = false;
@@ -161,14 +163,14 @@ describe("while the user drags a tab", () => {
 
   it("takes an unused tab out of the group at the next sweep instead", async () => {
     const ws = makeWorkspace();
-    await ws.enter(1, { owned: true });
+    await ws.enter(1, { opened: await chrome.tabs.get(1) });
     ws.leave(1);
     await vi.advanceTimersByTimeAsync(UNGROUP_MS);
     dragging = true;
-    await ws.sweep();
+    await ws.sweep(() => true);
     expect(vixiTabs()).toEqual([1]);
     dragging = false;
-    await ws.sweep();
+    await ws.sweep(() => true);
     expect(vixiTabs()).toEqual([]);
   });
 
@@ -177,7 +179,7 @@ describe("while the user drags a tab", () => {
     ["leaves them on the tab they chose meanwhile", true, 4],
   ])("a page opens a tab: %s", async (_name, movedOn, shown) => {
     const ws = makeWorkspace();
-    await ws.enter(1, { owned: true });
+    await ws.enter(1, { opened: await chrome.tabs.get(1) });
     ws.link(1, new AbortController().signal);
     ws.onTabActivated(1, 1);
     const at = { windowId: 1, index: 1, groupId: -1, url: "https://b.example/" };

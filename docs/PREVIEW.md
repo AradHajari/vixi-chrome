@@ -19,7 +19,10 @@ small [floating window](#the-floating-window) (with Vixi Computer Use, on macOS 
    see, because it is scrolled away or its chat is hidden, keeps none, one that gets no answers drops its last after 30
    seconds, and the session forgets a picture three seconds after the last question. So who comes back, or has the next
    card, starts with a new one.
-6. **Looking does not change the work.** Looking at a tab never attaches the debugger, never keeps a tab in use, and is not
+6. **The top line says what the agent is doing**, in the words of Vixi's cursor and bar on the page or window ("Clicking
+   Tea"), which are too small to read in a card. It goes back to "Live" about two seconds after the action. The floating
+   window has room for one line, so there the words take the place of the title.
+7. **Looking does not change the work.** Looking at a tab never attaches the debugger, never keeps a tab in use, and is not
    in the activity log. The cursor glides to its next target as it does in a tab the user has in front.
 
 ## Parts

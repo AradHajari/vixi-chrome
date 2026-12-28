@@ -27,6 +27,8 @@ import { readUploads, uploadRoots } from "./upload";
 const DEFAULT_TIMEOUT_MS = 60_000;
 /** A browser that has connected and says nothing for this long is not going to. */
 const LATE_MS = 60_000;
+/** With more tabs open than this, an agent is reminded to close some. */
+const MANY_TABS = 5;
 type Args = Record<string, unknown>;
 
 const text = (s: string, isError = false): CallResult => ({
@@ -262,16 +264,23 @@ const listOf = (list: unknown): Args[] => (Array.isArray(list) ? list.filter(isR
 const numbersIn = (tabs: unknown): number[] =>
   listOf(tabs).flatMap(({ tab }) => (isTabId(tab) ? [Number(tab)] : []));
 
-/** The tabs that a call has worked in, in that order, and those that were not there. */
-function visits(tool: string, p: Args, o: ToolOutcome): { worked: Step[]; gone: number[] } {
+interface Visits {
+  /** The tabs that a call has worked in, in that order. */
+  worked: Step[];
+  /** Those that it has closed, or that were not there. */
+  gone: number[];
+}
+
+function visits(tool: string, p: Args, o: ToolOutcome): Visits {
   const r = isRecord(o.result) ? o.result : {};
   const at = (...tabs: unknown[]) => tabs.filter(isTabId).map(Number);
   const once = (tab: unknown) => at(tab).map((tab) => ({ tab, step: 0 }));
-  if (!o.ok) return { worked: [], gone: errorOf(o).code === "no_tab" ? at(p.tab) : [] };
-  if (tool === "browser.tabs") return { worked: [], gone: [] };
-  if (tool === "browser.close") return { worked: [], gone: at(p.tab) };
-  if (tool === "browser.open") return { worked: once(r.tab), gone: [] };
-  if (tool !== "browser.batch") return { worked: once(p.tab), gone: [] };
+  const none = { worked: [], gone: [] };
+  if (!o.ok) return { ...none, gone: errorOf(o).code === "no_tab" ? at(p.tab) : [] };
+  if (tool === "browser.tabs") return none;
+  if (tool === "browser.close") return { ...none, gone: at(p.tab) };
+  if (tool === "browser.open") return { ...none, worked: once(r.tab) };
+  if (tool !== "browser.batch") return { ...none, worked: once(p.tab) };
   // Its steps may name tabs of their own, and each may fail.
   const tabs = listOf(p.steps).map(({ args }) => (isRecord(args) ? args.tab : undefined) ?? p.tab);
   const steps = listOf(r.results).map(({ ok, error }, step) => ({
@@ -296,10 +305,6 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
   const { bridge, store, codes, distPath, views } = env;
   const router = new Router(bridge, store);
 
-  /** There was no such tab. One that was closed only while the call worked in it says so: it must not go to another. */
-  const isGone = (o: ToolOutcome) =>
-    errorOf(o).code === "no_tab" && /^no tab \d+/i.test(String(errorOf(o).message));
-
   const bridgeDown = (): CallResult | null =>
     bridge.state.kind === "listening"
       ? null
@@ -321,7 +326,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     opts: {
       timeoutMs?: number;
       /** false: the tool is not about a tab; "optional": it can do without one. */
-      tabArg?: boolean | "optional";
+      tabArg?: false | "optional";
       sessionId?: string;
       /** Where it goes, if that is known already. */
       to?: Route;
@@ -368,7 +373,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       }
       seen?.views.did(deviceId, worked, seen.call);
       // Last: a batch can have worked in a tab that is gone by its end.
-      for (const tab of gone) its.forget(tab);
+      for (const tab of gone) its.close(tab, turn);
     };
     /** Until the browser has said which tabs it has, nobody knows which run of it the numbers are from. */
     const recordLater = async (p: Args, o: ToolOutcome, turn: number) => {
@@ -396,7 +401,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       let o: ToolOutcome | undefined;
       if (!opts.mean) target.mean();
       try {
-        o = await bridge.invoke(deviceId, tool, p, ms, signal, enter);
+        o = await bridge.invoke(deviceId, tool, p, ms, signal, enter, sessionId);
         opts.mean?.(o);
         const turn = router.next();
         if (bridge.isReady(deviceId)) record(p, o, turn);
@@ -415,20 +420,23 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     if (tool === "browser.open" && isKnown && its?.current !== undefined)
       payload.anchor_tab ??= its.current;
 
-    // Without a tab it is the session's last one, or if that has gone already, the one before.
-    const own = its && opts.tabArg !== false && !explicitTab ? its.own : [];
+    const last = opts.tabArg !== false && !explicitTab ? its?.current : undefined;
     // Not whichever tab the extension used last: it may be another agent's.
-    if (its && opts.tabArg !== false && opts.tabArg !== "optional" && !explicitTab && !own.length)
+    if (its && opts.tabArg === undefined && !explicitTab && last === undefined)
       return text(
-        "no_tab: no tab given and this session has no open tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one that is open",
+        "no_tab: no tab given, and this session has no current tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one that is open",
         true,
       );
     try {
-      let o: ToolOutcome;
-      do {
-        const tab = own.shift();
-        o = await run(tab === undefined ? payload : { ...payload, tab });
-      } while (own.length && isGone(o));
+      let o = await run(last === undefined ? payload : { ...payload, tab: last });
+      if (tool === "browser.open" && o.ok && its) {
+        const { tabs = [] } = bridge.devices().find((d) => d.deviceId === deviceId) ?? {};
+        // The list may not have the new one yet.
+        const all = new Set([...tabs.map(({ tabId }) => tabId), its.current]);
+        const open = [...its.opened].filter((id) => all.has(id)).length;
+        const hint = `You have ${open} tabs open. Close those you no longer need (chrome_close).`;
+        if (open > MANY_TABS) o = { ...o, result: { ...(o.result as object), hint } };
+      }
       const batch = o.result as { results?: unknown } | null;
       const images: Content[] = [];
       if (tool === "browser.batch" && o.ok && Array.isArray(batch?.results))
@@ -551,7 +559,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     {
       name: "chrome_close",
       title: "Close a tab",
-      description: "Closes a tab. Close the tabs you opened when you are done.",
+      description:
+        "Closes a tab. Close the tabs you opened when you are done. To go on in another one, pass its id as `tab`. One that you only read closes by itself once you have not used it for a while.",
       inputSchema: schema(withTab, ["tab"]),
       annotations: ACT,
       run: (args, signal, sessionId) => call("browser.close", args, signal, {}, { sessionId }),
@@ -949,7 +958,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           ]),
           {
             timeoutMs: toolTimeoutMs("chrome_wait", args),
-            tabArg: onlyTime ? "optional" : true,
+            ...(onlyTime ? { tabArg: "optional" } : {}),
             sessionId,
           },
         );

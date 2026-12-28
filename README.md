@@ -28,9 +28,9 @@ _**1× real time**, 1 min 37 s · 119 steps in 16 batches · Gemini Helium · 1.
 
 You need Node.js 22+ and Chrome 116+ (or another Chromium browser), Firefox 140+, or Zen based on Firefox 140+.
 
-**1. Get the files.** Download **`vixi-chrome-1.5.1.zip`** from the
+**1. Get the files.** Download **`vixi-chrome-1.5.2.zip`** from the
 [latest release](https://github.com/AradHajari/vixi-chrome/releases/latest) and unpack it somewhere it can stay. It has
-both extensions and the MCP server. (`vixi-browser-firefox-1.5.1.zip` is the Firefox/Zen add-on alone, without the
+both extensions and the MCP server. (`vixi-browser-firefox-1.5.2.zip` is the Firefox/Zen add-on alone, without the
 server.)
 
 Or build from source:
@@ -90,6 +90,9 @@ server entry in your client and `~/.vixi/chrome-extension`.
 | Stop the agent in one tab         | **Stop** in the bar at the bottom of the tab. Lasts 2 minutes, or until **Let Vixi continue** or **Dismiss** |
 | Use a tab the agent is working in | **Take over**. Lasts 15 minutes, or until **Hand back to Vixi**                                              |
 | Stop everything in this browser   | **Pause** in the extension's toolbar popup, or **Disconnect** to end the pairing as well                     |
+
+A tab that an agent opened and only read closes by itself, 5 minutes after the agent last used it, or 30 if it was the last
+one it used. It stays open if you have looked at it or the agent did anything else there, and so do all of your own.
 
 Agents touch one of your own tabs only if they name it. They still act as you on every site you are signed in to:
 [what can go wrong](SECURITY.md#what-can-still-go-wrong).

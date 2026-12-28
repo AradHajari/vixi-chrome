@@ -165,9 +165,9 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
     const { ws } = makeWorkspace();
     // Parallel owned tabs create exactly one group in window 4.
     await Promise.all([
-      ws.enter(5, { owned: true }),
-      ws.enter(5, { owned: true }),
-      ws.enter(6, { owned: true }),
+      ws.enter(5, { opened: await chrome.tabs.get(5) }),
+      ws.enter(5, { opened: await chrome.tabs.get(5) }),
+      ws.enter(6, { opened: await chrome.tabs.get(6) }),
     ]);
     expect(groups).toHaveLength(1);
     expect(groupedCalls[0]).toEqual({ tabIds: [5], groupId: undefined, windowId: 4 });
@@ -175,7 +175,7 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
 
     // Explicitly targeting a user tab never moves it into any tab group.
     groupedCalls.length = 0;
-    await ws.enter(99, { owned: false });
+    await ws.enter(99);
     expect(groupedCalls).toEqual([]);
     expect(ws.get(99)?.owned).toBeFalsy();
     expect(ws.stateOf(99)).toBe("active");
@@ -208,17 +208,17 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
     });
     const { ws } = makeWorkspace();
     for (const id of [5, 6, 7]) {
-      await ws.enter(id, { owned: true });
+      await ws.enter(id, { opened: await chrome.tabs.get(id) });
       ws.leave(id);
     }
     groupOf.set(7, 70); // the user has put this one away
     await vi.advanceTimersByTimeAsync(UNGROUP_MS - 60_000);
     await ws.enter(6);
     ws.leave(6);
-    await ws.sweep();
+    await ws.sweep(() => true);
     expect(groupOf.get(5)).toBe(100);
     await vi.advanceTimersByTimeAsync(60_000);
-    await ws.sweep();
+    await ws.sweep(() => true);
     expect([...groupOf]).toEqual([
       [6, 100],
       [7, 70],
@@ -239,10 +239,10 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
       },
     });
     const { ws } = makeWorkspace();
-    await ws.enter(5, { owned: true });
+    await ws.enter(5, { opened: await chrome.tabs.get(5) });
     const link = ws.link(5, new AbortController().signal);
     await vi.advanceTimersByTimeAsync(RELEASE_MS + 1000);
-    await ws.sweep();
+    await ws.sweep(() => true);
     expect(ws.stateOf(5)).toBe("active");
     link.done();
     ws.leave(5);
@@ -271,7 +271,7 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
       },
     });
     const { ws } = makeWorkspace();
-    await ws.enter(5, { owned: true });
+    await ws.enter(5, { opened: await chrome.tabs.get(5) });
     const normal = ws.link(5, new AbortController().signal);
     const closing = ws.link(5, new AbortController().signal, { abortOnClose: false });
     await ws.onTabRemoved(5);
@@ -292,7 +292,7 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
     });
     for (const owned of [true, false]) {
       const { ws, cdp, pinned } = makeWorkspace();
-      await ws.enter(5, { owned });
+      await ws.enter(5, owned ? { opened: await chrome.tabs.get(5) } : {});
       let detach: () => void = () => undefined;
       cdp.detach = () => new Promise<void>((r) => (detach = r));
       const releasing = ws.release(5);
@@ -304,6 +304,58 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
       expect(pinned.has(5)).toBe(true);
       expect(sent.at(-1)).toMatchObject({ op: "set", state: "active" });
     }
+  });
+
+  it("says what the agent does for a moment longer than it takes, in words that hold no secret", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("chrome", {
+      tabs: {
+        get: async (id: number) => ({ id, windowId: 1 }),
+        sendMessage: async () => undefined,
+      },
+    });
+    const { ws } = makeWorkspace();
+    await ws.enter(5);
+    expect(ws.doing(5, "a")).toBeUndefined();
+    await ws.cursor(5, "a", { action: "click", labelKey: "click", labelArg: "Tea", x: 1, y: 1 });
+    expect(ws.doing(5, "a")).toBe("Clicking Tea");
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(ws.doing(5, "a")).toBeUndefined();
+
+    await ws.status(5, "a", "reading");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(ws.doing(5, "a")).toBe("Reading the page");
+    await ws.status(5, "a");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ws.doing(5, "a")).toBe("Reading the page");
+    expect(ws.doing(5, "b")).toBeUndefined(); // another agent's preview does not say it
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ws.doing(5, "a")).toBeUndefined();
+  });
+
+  it.each<[string, (ws: Workspace) => Promise<unknown>]>([
+    ["the user stops it", (ws) => ws.stop(5)],
+    ["the user takes over", (ws) => ws.takeover(5)],
+    ["the user dismisses it", (ws) => ws.dismiss(5)],
+    ["the user has done what it asked for", (ws) => ws.handoff(5, false)],
+  ])("says no more what the agent did once %s", async (_when, change) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("chrome", {
+      tabs: {
+        get: async (id: number) => ({ id, windowId: 1 }),
+        sendMessage: async () => undefined,
+      },
+    });
+    const { ws } = makeWorkspace();
+    await ws.enter(5, { session: "a" });
+    await ws.status(5, "a", "reading");
+    expect(ws.doing(5, "a")).toBe("Reading the page");
+    await change(ws);
+    expect(ws.doing(5, "a")).toBeUndefined();
+    // Nor when its call ends only now, and the tab is the agent's again.
+    await ws.handback(5);
+    ws.hasDone(5, "a");
+    expect(ws.doing(5, "a")).toBeUndefined();
   });
 
   it("a page that does not answer holds a cursor update once, not once per retry", async () => {
@@ -320,7 +372,7 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
     await ws.enter(5);
     (chrome.tabs as unknown as { sendMessage: unknown }).sendMessage = () =>
       new Promise(() => undefined);
-    const shown = ws.cursor(5, { action: "click", x: 1, y: 1 });
+    const shown = ws.cursor(5, "a", { action: "click", x: 1, y: 1 });
     await vi.advanceTimersByTimeAsync(800);
     expect(await shown).toBe(0);
     expect(executeScript).not.toHaveBeenCalled();

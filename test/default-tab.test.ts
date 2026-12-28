@@ -33,19 +33,22 @@ describe("a tool called without a tab", () => {
 
   it("keeps every owned tab when two are entered concurrently", async () => {
     const { ws } = setup();
-    await Promise.all([ws.enter(20, { owned: true }), ws.enter(30, { owned: true })]);
+    await Promise.all([
+      ws.enter(20, { opened: await chrome.tabs.get(20) }),
+      ws.enter(30, { opened: await chrome.tabs.get(30) }),
+    ]);
     expect([...(await ws.ownedIds())].sort()).toEqual([20, 30]);
   });
 
-  it("uses the workspace's current tab, then its newest open owned tab, never the user's active tab", async () => {
+  it("uses the current tab, and no other once that has gone", async () => {
     const { ws, open } = setup();
-    await ws.enter(20, { owned: true });
-    await ws.enter(30, { owned: true });
+    await ws.enter(20, { opened: await chrome.tabs.get(20) });
+    await ws.enter(30, { opened: await chrome.tabs.get(30) });
     await ws.setCurrent(30);
     expect((await ws.resolveTab(undefined)).id).toBe(30);
     open.delete(30);
     await ws.onTabRemoved(30);
-    expect((await ws.resolveTab(undefined)).id).toBe(20);
+    await expect(ws.resolveTab(undefined)).rejects.toMatchObject({ code: "no_tab" });
   });
 
   it("refuses rather than act in the tab the user is looking at", async () => {

@@ -44,9 +44,10 @@ export async function startChat(app: Vixi, origin: string) {
         r.result.contents[0].text = JSON.stringify(answer);
     }
     if (change && params.uri?.includes("/look?")) {
-      const answer = JSON.parse(r.result.contents[0].text);
-      const changed = await change(answer, new URL(params.uri).searchParams);
-      r.result.contents[0].text = JSON.stringify(changed);
+      let answer = JSON.parse(r.result.contents[0].text);
+      // What the card of an earlier reply gets is the last it is told.
+      if (!answer.final) answer = await change(answer, new URL(params.uri).searchParams);
+      r.result.contents[0].text = JSON.stringify(answer);
     }
     return r.result;
   };

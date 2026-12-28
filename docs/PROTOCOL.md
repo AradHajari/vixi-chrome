@@ -52,9 +52,9 @@ The daemon sends no CORS headers and checks every request:
 | `node.register` | Ext → Daemon | `{ deviceId, label, browser, extensionVersion, tools }` → `{ ok: true }`. `tools` lists what is implemented; some need a debugger and can still return `not_allowed` |
 | `node.ping`     | Both         | `{}` → `{ ok: true }`. The extension pings every 20 s. Two intervals without inbound traffic close the socket with `4900`                                            |
 | `tabs.update`   | Ext → Daemon | Notification `{ run, tabs: [{ tabId, title, url, active, agent?, work?, bounds? }] }`, debounced 300 ms, URLs redacted. `run` is new each time the browser starts, when tab IDs begin again. `work` is `on`, `held` or `private` in tabs Vixi uses, `bounds` where the front tab of a window is on the screen                                                                    |
-| `tool.invoke`   | Daemon → Ext | `{ call_id, tool, args, timeout_s }` → `{ call_id, ok, result, truncated }`. A duplicate ID joins the running call or reuses a cached result (up to 32, for 120 s)   |
+| `tool.invoke`   | Daemon → Ext | `{ call_id, tool, args, timeout_s, session? }` → `{ call_id, ok, result, truncated }`. A duplicate ID joins the running call or reuses a cached result (up to 32, for 120 s). `session` tells the agents apart. Without it no [unused tab](ARCHITECTURE.md#the-workspace-sharing-a-browser-with-its-user) is closed   |
 | `tool.enter`    | Ext → Daemon | Notification `{ call_id, tab, step }`: a step of a batch starts, after the first, so that the live preview goes there too                                                             |
-| `tool.cancel`   | Daemon → Ext | Notification `{ call_id }`: aborts that call                                                                                                                         |
+| `tool.cancel`   | Daemon → Ext | Notification `{ call_id }`: aborts that call, which is then not answered                                                                                             |
 | `node.unpair`   | Ext → Daemon | `{}` → `{ ok: true }`: revokes the device token at once                                                                                                              |
 
 **Limits.** The extension queues messages at 40 per second. A tool reply over 8,000,000 UTF-8 bytes becomes a `too_large`
@@ -100,10 +100,10 @@ An action returns what it did, plus any of these that apply:
 ## Live preview
 
 - `browser.look` takes `{ tab, hash?, sharp?, ms, px? }` and answers when the tab no longer looks like the picture with that
-  `hash`, at the latest after `ms`: `{ state: "live", hash, sharp, mime?, data?, width? }`, `{ state }` with `held`,
+  `hash`, at the latest after `ms`: `{ state: "live", hash, sharp, mime?, data?, width?, doing? }`, `{ state }` with `held`,
   `private` or `busy`, or `{ state: "gone", isClosed: true }` of a tab that has been closed. Extensions before 1.5.1 also say
-  `gone`, without `isClosed`, of a tab that Vixi has only let go of. Without `data` nothing has changed. Only browsers with a
-  debugger offer it.
+  `gone`, without `isClosed`, of a tab that Vixi has only let go of. Without `data` the picture has not changed. `doing` is what Vixi's cursor or bar says of this
+  session's work there, such as "Clicking Tea". Only browsers with a debugger offer it.
 - `browser.show` brings `{ tab }` to the front.
 
 ## Batches
@@ -154,9 +154,9 @@ A failed `tool.invoke` returns `ok: false` and `result: { error: { code, message
 
 **From routing and the connection**
 
-| Code                       | Meaning                                                                      |
-| -------------------------- | ---------------------------------------------------------------------------- |
-| `unknown_tool`             | The extension does not have this `browser.*` tool                            |
-| `no_tab`                   | The tab does not exist, or none was given and the session has no open tab    |
-| `timeout` / `cancelled`    | The deadline passed, or the client sent `notifications/cancelled`            |
-| `disconnected` / `offline` | The browser's socket closed during the call, or the browser is not connected |
+| Code                       | Meaning                                                                                                                                                  |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unknown_tool`             | The extension does not have this `browser.*` tool                                                                                                        |
+| `no_tab` | The tab does not exist, or none was given and the session has no current tab. For one that Vixi has closed as [unused](ARCHITECTURE.md#the-workspace-sharing-a-browser-with-its-user) it says so, with the address |
+| `timeout` / `cancelled`    | The deadline passed, or the client sent `notifications/cancelled`                                                                                        |
+| `disconnected` / `offline` | The browser's socket closed during the call, or the browser is not connected                                                                             |

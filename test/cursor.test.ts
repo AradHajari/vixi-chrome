@@ -179,11 +179,11 @@ function onScreen(o: { ms?: number; active?: boolean; window?: string; batch?: b
   const sent: Cursor[] = [];
   const said: Array<string | undefined> = [];
   const workspace = {
-    cursor: async (_tab: number, m: Cursor) => {
+    cursor: async (_tab: number, _session: string | undefined, m: Cursor) => {
       sent.push(m);
       return o.ms ?? 0;
     },
-    status: async (_tab: number, key?: string) => void said.push(key),
+    status: async (_tab: number, _session?: string, key?: string) => void said.push(key),
   };
   const s = {
     d: { workspace },
@@ -255,7 +255,7 @@ describe("aim: the cursor goes to what an action is for, before the action", () 
   it("follows a moving pointer about 25 times a second, and only where it can be seen", async () => {
     const stroke = async (o: Parameters<typeof onScreen>[0]) => {
       const { sent, s } = onScreen(o);
-      const follow = await follower(s.d, 1, "dragAny");
+      const follow = await follower(s, "dragAny");
       for (let x = 0; x < 50; x++) follow({ x, y: 0 });
       follow({ x: 50, y: 0 }, true); // the end of the stroke always shows
       return sent.map((m) => m.x);
@@ -288,7 +288,7 @@ describe("what the bar says about a step that points nowhere", () => {
   it("says it for as long as the step runs", () => {
     vi.useFakeTimers();
     const { said, s } = onScreen();
-    const end = showStatus(s.d, 1, "browser.wait");
+    const end = showStatus(s.d, 1, "a", "browser.wait");
     expect(said).toEqual(["waiting"]);
     vi.advanceTimersByTime(5_000);
     expect(said).toEqual(["waiting", "waiting"]); // or the page takes it down
@@ -300,8 +300,8 @@ describe("what the bar says about a step that points nowhere", () => {
   it("says nothing about an action, which has the cursor, unless it takes long", () => {
     vi.useFakeTimers();
     const { said, s } = onScreen();
-    showStatus(s.d, 1, "browser.click")();
-    const end = showStatus(s.d, 1, "browser.click");
+    showStatus(s.d, 1, "a", "browser.click")();
+    const end = showStatus(s.d, 1, "a", "browser.click");
     vi.advanceTimersByTime(3_900);
     expect(said).toEqual([]);
     vi.advanceTimersByTime(200);

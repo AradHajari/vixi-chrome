@@ -154,14 +154,30 @@
         height: 42px;
         padding-inline: 13px 7px;
       }
-      #title {
+      /* The name and what the agent does share the room: each has what it needs, or half of it if both need more. */
+      #about {
+        display: grid;
+        flex: 1;
+        grid-template-columns: auto;
+        grid-auto-columns: minmax(0, max-content);
+        grid-auto-flow: column;
+        place-content: center start;
+        align-items: center;
+        gap: inherit;
         min-width: 0;
+      }
+      /* "Reconnecting" and its like are short, and are never cut. */
+      #about:not(:has(.doing)) {
+        grid-template-columns: auto minmax(0, max-content) max-content;
+      }
+      #title {
         overflow: hidden;
         font-weight: 550;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
       #title,
+      #status span,
       #grid span,
       #line b {
         unicode-bidi: plaintext;
@@ -172,7 +188,6 @@
       }
       #status {
         display: flex;
-        flex: none;
         align-items: center;
         gap: 6px;
         color: var(--dim);
@@ -180,21 +195,25 @@
       }
       #status::before {
         content: "";
+        flex: none;
         width: 6px;
         height: 6px;
         border-radius: 50%;
         background: var(--dim);
+      }
+      #status span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #status.doing {
+        color: var(--fg);
       }
       [data-state="live"] #status::before {
         background: var(--on);
       }
       [data-state="lost"] #status::before {
         background: var(--off);
-      }
-      /* The buttons are at the other end. */
-      #status,
-      #title:has(+ #status[hidden]) {
-        margin-inline-end: auto;
       }
       nav {
         display: flex;
@@ -224,9 +243,11 @@
           display: none;
         }
         /* The name needs the room: the dot says it too, except when something is wrong. */
-        :is([data-state="live"], [data-state="late"]) #status:has(~ #follow:not([hidden])) {
-          gap: 0;
-          font-size: 0;
+        :is([data-state="live"], [data-state="late"])
+          #about:has(~ #follow:not([hidden]))
+          span
+          span {
+          display: none;
         }
         [data-state="lost"] #follow {
           display: none;
@@ -499,9 +520,11 @@
       <div id="deck" hidden>
         <article>
           <header>
-            <svg aria-hidden="true"><use id="icon" /></svg>
-            <span id="title" role="heading" aria-level="2"></span>
-            <span id="status"></span>
+            <div id="about">
+              <svg aria-hidden="true"><use id="icon" /></svg>
+              <span id="title" role="heading" aria-level="2"></span>
+              <span id="status"><span></span></span>
+            </div>
             <button id="follow" type="button" hidden></button>
             <nav id="pages" aria-label="Tabs and windows">
               <button id="prev" type="button">
@@ -736,7 +759,8 @@
         if (now.state === "lost" && !isIts) clear();
         // Nobody may take for live what they do not see.
         const isLate = now.state === "live" && !isGrid && !(now.seen && isIts);
-        const state = isLate ? "late" : now.state;
+        // Out of sight it says nothing yet: what it waits for is asked for once it is seen again.
+        const state = !isLate ? now.state : isSeen() ? "late" : "";
         const focused = document.activeElement;
         const view = views.find((v) => v.id === now.view);
         $("deck").hidden = isDone || !view;
@@ -774,7 +798,10 @@
         $("held").hidden = !isBare;
         $("held").children[0].textContent = say(state);
         $("held").children[1].textContent = say(state + "More");
-        $("status").textContent = say(state);
+        // While the user looks at another one than the agent does, there is a button in its place.
+        const doing = state === "live" && $("follow").hidden ? now.doing : undefined;
+        $("status").children[0].textContent = $("status").title = doing ?? say(state);
+        $("status").classList.toggle("doing", !!doing);
         $("status").hidden = isGrid || isBare;
         const said = isDone || isGrid || isLate ? "" : say(state);
         if ($("said").textContent !== said) $("said").textContent = said;
@@ -1080,10 +1107,8 @@
       });
       /** Out of sight nothing is kept: when the user is back, it may be private. */
       function turned() {
-        if (!isSeen()) {
-          clear();
-          draw();
-        }
+        if (!isSeen()) clear();
+        if (now.state) draw();
         wake();
       }
       document.addEventListener("visibilitychange", turned);

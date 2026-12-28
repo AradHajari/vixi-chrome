@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CdpManager, DETACH_COOLDOWN_MS } from "../src/background/tools/cdp";
+import {
+  CdpManager,
+  DETACH_COOLDOWN_MS,
+  PICTURE_MS,
+  SCALED_PICTURE_MS,
+} from "../src/background/tools/cdp";
 
 function fakeApi() {
   const listeners: Array<(source: { tabId?: number }, reason: string) => void> = [];
@@ -38,6 +43,94 @@ describe("CdpManager and the debugging bar", () => {
     const cdp = new CdpManager(f.api, 30_000, () => 1);
     f.detach(3, "target_closed");
     expect(cdp.usable(3)).toBe(true);
+  });
+
+  it("takes one picture of a tab at a time, whoever asks, and holds up nothing else", async () => {
+    const sent: string[] = [];
+    const answers: ((ok: boolean) => void)[] = [];
+    const cdp = new CdpManager({
+      ...fakeApi().api,
+      sendCommand: ({ tabId }: { tabId: number }, method: string, p: { by?: string } = {}) => {
+        if (p.by) sent.push(`${tabId} ${p.by}`);
+        if (method !== "Page.captureScreenshot") return Promise.resolve({});
+        return new Promise((resolve, reject) =>
+          answers.push((ok) => (ok ? resolve({}) : reject(new Error("no picture")))),
+        );
+      },
+    } as unknown as typeof chrome.debugger);
+    const settled = () => new Promise((r) => setTimeout(r));
+    await cdp.send(3, "Runtime.enable");
+    const agent = cdp.send(3, "Page.captureScreenshot", { by: "agent" });
+    const preview = cdp.peek(3, "Page.captureScreenshot", { by: "preview" });
+    const last = cdp.send(3, "Page.captureScreenshot", { by: "agent again" });
+    void cdp.send(4, "Page.captureScreenshot", { by: "other tab" });
+    await cdp.send(3, "Runtime.evaluate", { by: "click" });
+    await settled();
+    expect(sent).toEqual(["3 agent", "3 click", "4 other tab"]);
+    // One that fails lets the next one go on too.
+    answers[0]!(false);
+    await expect(agent).rejects.toThrow("no picture");
+    await settled();
+    expect(sent.slice(3)).toEqual(["3 preview"]);
+    answers[2]!(true);
+    await preview;
+    await settled();
+    expect(sent.slice(4)).toEqual(["3 agent again"]);
+    answers[3]!(true);
+    await last;
+  });
+
+  it("goes on without a picture that Chrome never answers, and waits longer for one at another scale", async () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const cdp = new CdpManager({
+        ...fakeApi().api,
+        sendCommand: (_: unknown, method: string, p: { by?: string } = {}) => {
+          if (p.by) sent.push(p.by);
+          return method === "Page.captureScreenshot" ? new Promise(() => {}) : Promise.resolve({});
+        },
+      } as unknown as typeof chrome.debugger);
+      cdp.pin(3);
+      const picture = (by: string, p = {}) =>
+        void cdp.send(3, "Page.captureScreenshot", { by, ...p }).catch(() => undefined);
+      picture("whole page", { clip: {} });
+      picture("second");
+      picture("third");
+      await vi.advanceTimersByTimeAsync(SCALED_PICTURE_MS - 1);
+      expect(sent).toEqual(["whole page"]);
+      // The time of each begins when it is sent, not when it was asked for.
+      await vi.advanceTimersByTimeAsync(PICTURE_MS);
+      expect(sent).toEqual(["whole page", "second"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sent).toEqual(["whole page", "second", "third"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes no picture in a new debugger session that was asked for in the one before", async () => {
+    const sent: string[] = [];
+    let answer = () => undefined as void;
+    const cdp = new CdpManager({
+      ...fakeApi().api,
+      sendCommand: (_: unknown, method: string, p: { by?: string } = {}) => {
+        if (p.by) sent.push(p.by);
+        if (method !== "Page.captureScreenshot" || p.by === "new") return Promise.resolve({});
+        return new Promise<object>((done) => (answer = () => done({})));
+      },
+    } as unknown as typeof chrome.debugger);
+    const first = cdp.send(3, "Page.captureScreenshot", { by: "first" });
+    await new Promise((r) => setTimeout(r));
+    const preview = cdp.peek(3, "Page.captureScreenshot", { by: "preview" });
+    const second = expect(preview).rejects.toThrow("debugger session ended");
+    await new Promise((r) => setTimeout(r));
+    await cdp.detach(3); // Stop, and then the next call
+    cdp.pin(3);
+    await cdp.send(3, "Page.captureScreenshot", { by: "new" });
+    answer();
+    await Promise.all([first.catch(() => undefined), second]);
+    expect(sent).toEqual(["first", "new"]);
   });
 
   it("once let go of a tab is not brought back by a call that was cut short, and leaves nothing pressed", async () => {

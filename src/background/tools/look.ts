@@ -5,12 +5,13 @@
 //
 // Looking must not change anything: it never attaches the debugger or extends its stay, never keeps the tab in use, and
 // takes no part in the order of the agent's calls. It sees what the user would, Vixi's border, cursor and bar included.
+import { redactUrl } from "../../shared/redact";
 import { ToolError, type ToolArgs, type ToolContext, type ToolFn } from "../dispatcher";
 import { type ToolDeps, num, str } from "./common";
 import { watched } from "./cursor";
 import { handoffs } from "./extra";
 import { blobToB64 } from "./screenshot";
-import { assertScriptable, sleep } from "./tabs";
+import { allKnownTabs, assertScriptable, isTabsLocked, sleep } from "./tabs";
 
 /** Between two pictures: the connection has room for the agent's answers too. */
 const FRAME_MS = 40;
@@ -64,6 +65,31 @@ export function standing(
     if ((e as ToolError).code !== "page_load_failed") return "private";
   }
   return "on";
+}
+
+/** The open tabs, for the server: whether Vixi is using each, or the user has taken it. */
+export async function tabList({ workspace }: Pick<ToolDeps, "workspace">) {
+  const windows = (await chrome.windows?.getAll().catch(() => undefined)) ?? [];
+  const mine = await workspace.ownedIds();
+  // Last: one that is closed meanwhile would look as if Vixi had let go of it, and the user had it.
+  const tabs = await allKnownTabs(mine);
+  /** Where on the screen a tab is that is the one on top in its window. */
+  const boundsOf = (tab: chrome.tabs.Tab) => {
+    const w = tab.active ? windows.find(({ id }) => id === tab.windowId) : undefined;
+    return w && w.state !== "minimized" ? { bounds: [w.left, w.top, w.width, w.height] } : {};
+  };
+  return tabs.map((tab) => {
+    const work = standing({ workspace }, tab);
+    return {
+      tabId: tab.id!,
+      title: tab.title ?? "",
+      url: redactUrl(tab.url ?? tab.pendingUrl ?? ""),
+      active: !!tab.active,
+      ...(mine.has(tab.id!) ? { agent: true } : {}),
+      ...(work ? { work } : {}),
+      ...boundsOf(tab),
+    };
+  });
 }
 
 /** The frames of one tab, as long as it shows one page and does not change hands: those from before must not be seen. */
@@ -257,7 +283,7 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
   };
 
   return {
-    /** {tab, hash?, sharp?, ms, px?} → {state: "live", hash, sharp, mime?, data?, width?} | {state: "held" | "private" | "busy"} | {state: "gone", isClosed: true} */
+    /** {tab, hash?, sharp?, ms, px?} → {state: "live", hash, sharp, mime?, data?, width?, doing?} | {state: "held" | "private" | "busy"} | {state: "gone", isClosed: true} */
     "browser.look": async (args: ToolArgs, ctx: ToolContext) => {
       await workspace.load();
       const id = num(args.tab);
@@ -265,14 +291,16 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
       const seen = { hash: str(args.hash), sharp: args.sharp === true };
       const until = Date.now() + Math.min(num(args.ms) ?? 0, 5000);
       const px = Math.min(num(args.px) ?? MOST_PX, MOST_PX);
+      const doing = () => workspace.doing(id, ctx.session);
       for (;;) {
         ctx.signal.throwIfAborted();
-        const tab = await chrome.tabs.get(id).catch(() => null);
+        // While the user drags a tab, Chrome may not say.
+        const tab = await chrome.tabs.get(id).catch((e) => (isTabsLocked(e) ? undefined : null));
         const now = tab ? standing(d, tab) : undefined;
         if (now !== "on") {
           if (casts.has(id)) await stop(id);
           // One that Vixi has let go of is the user's again: the list is about to be without it.
-          return tab ? { state: now ?? "busy" } : { state: "gone", isClosed: true };
+          return tab === null ? { state: "gone", isClosed: true } : { state: now ?? "busy" };
         }
         // Under a dialog nothing moves.
         const isPaused = hasDialog(id);
@@ -294,11 +322,14 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
             standing(d, after) === "on" &&
             workspace.turns === turns &&
             !workspace.isBare(id);
-          if (picture && isValid) return { state: "live", ...picture, width: after.width };
+          if (picture && isValid)
+            return { state: "live", ...picture, width: after.width, doing: doing() };
           isSame = picture === undefined && isValid;
         }
         if (Date.now() >= until)
-          return isSame && seen.hash ? { state: "live", ...seen } : { state: "busy" };
+          return isSame && seen.hash
+            ? { state: "live", ...seen, doing: doing() }
+            : { state: "busy" };
         if (!canLook) await sleep(CHECK_MS, ctx.signal);
         else if (!isSame) await sleep(AGAIN_MS, ctx.signal);
       }

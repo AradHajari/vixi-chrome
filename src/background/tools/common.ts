@@ -398,6 +398,17 @@ export const ACTS: ReadonlySet<string> = new Set(
     .map((name) => `browser.${name}`),
 );
 
+/**
+ * The tools after which a spare tab is still spare (workspace.ts): its address brings back all they leave there. What
+ * `evaluate` leaves depends on the script, so it says that itself.
+ */
+const SPARING: ReadonlySet<string> = new Set([
+  ...READS,
+  ...["navigate", "scroll", "hover", "wait", "console", "errors", "network", "evaluate"].map(
+    (name) => `browser.${name}`,
+  ),
+]);
+
 export const dialogError = (dlg: { type: string; message: string }) =>
   new ToolError(
     "dialog_open",
@@ -428,13 +439,17 @@ export function tabTool(
     });
     let endStatus: (() => void) | undefined;
     let scope: Scope | undefined;
+    let isOk = false;
     const since = d.cdp.hasLog(t.id) ? d.cdp.log(t.id).lastSeq : 0;
     try {
       if (o.noAttach) await d.workspace.assertAllowed(t.id);
-      else await d.workspace.enter(t.id);
+      else {
+        await d.workspace.enter(t.id, { session: ctx.session });
+        if (!SPARING.has(name)) d.workspace.keep(t.id);
+      }
       if (link.signal.aborted) throw link.signal.reason; // Stop, while the tab was being taken
 
-      if (!o.quiet && !o.noAttach) endStatus = showStatus(d, t.id, name);
+      if (!o.quiet && !o.noAttach) endStatus = showStatus(d, t.id, ctx.session, name);
       const s: Scope = { t, signal: link.signal, ctx, d, since, committed: { value: false } };
       scope = s;
       const run = async () => {
@@ -448,6 +463,7 @@ export function tabTool(
         const now = await chrome.tabs.get(t.id).catch(() => null);
         if (now) assertAllowedTab(now);
       }
+      isOk = true;
       if (o.noActivity) return res;
       // A batch says at its end which requests failed: a step does not wait for the answers.
       const effects = ACTS.has(name) && !ctx.batch ? requestsSince(d, t.id, since) : {};
@@ -469,7 +485,7 @@ export function tabTool(
     } finally {
       endStatus?.();
       link.done();
-      d.workspace.leave(t.id);
+      d.workspace.leave(t.id, ctx.session, isOk);
     }
   };
 }

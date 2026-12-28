@@ -1152,6 +1152,18 @@ export const CURSOR_STRINGS: Record<string, Record<CursorKey, string>> = {
   },
 };
 
+/** The words go this long after the action they are about. */
+export const LABEL_MS = 1600;
+
+/** What the agent is doing, in the language of the user's browser. */
+export function cursorWords(key: CursorKey, arg?: string): string {
+  const words = CURSOR_STRINGS[locale()]?.[key] ?? CURSOR_STRINGS.en![key];
+  return words
+    .replace("{0}", () => (arg ?? "").slice(0, 80))
+    .trim()
+    .slice(0, 120);
+}
+
 // The browser.handoff banner ("your turn"): English for now, other locales fall back to it.
 export type HandoffKey = "yourTurn" | "yourTurnMsg" | "continue";
 export const HANDOFF_STRINGS: Record<string, Partial<Record<HandoffKey, string>>> = {
@@ -1175,3 +1187,11 @@ export function pickLocale(tag: string | undefined): string {
   const base = lower.split("-")[0]!;
   return STRINGS[base] ? base : "en";
 }
+
+/** The one of the user's browser. */
+export const locale = () =>
+  pickLocale(
+    typeof chrome !== "undefined" && chrome.i18n?.getUILanguage
+      ? chrome.i18n.getUILanguage()
+      : navigator.language,
+  );

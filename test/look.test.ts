@@ -3,9 +3,16 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ToolContext } from "../src/background/dispatcher";
 import type { ToolDeps } from "../src/background/tools/common";
-import { lookTools } from "../src/background/tools/look";
+import { lookTools, tabList } from "../src/background/tools/look";
 
-type Look = { state: string; hash: string; sharp: boolean; mime?: string; data?: string };
+type Look = {
+  state: string;
+  hash: string;
+  sharp: boolean;
+  mime?: string;
+  data?: string;
+  doing?: string;
+};
 
 /** A tab that Vixi has, in a browser that sends its frames as Chrome does: one at the start, then one for each change. */
 function browser() {
@@ -27,6 +34,7 @@ function browser() {
     load: async () => undefined,
     stateOf: () => state,
     isBare: () => isBare,
+    doing: (): string | undefined => undefined,
     turns: 0,
   };
   const cdp = {
@@ -60,6 +68,7 @@ function browser() {
     said,
     tab,
     get,
+    workspace,
     set: (next: {
       isBare?: boolean;
       isStill?: boolean;
@@ -124,6 +133,24 @@ it("sends each change once, as large as it can be seen, and every pixel when not
   const { length } = said;
   expect(await look({ hash, sharp: true })).toEqual({ state: "live", hash, sharp: true });
   expect(said).toHaveLength(length);
+});
+
+it("says with every answer what the agent is doing, also when the tab looks the same", async () => {
+  const { workspace, look } = browser();
+  workspace.doing = () => "Clicking Tea";
+  const { hash, doing } = await look();
+  expect(doing).toBe("Clicking Tea");
+  expect(await look({ hash, sharp: true })).toMatchObject({ doing: "Clicking Tea" });
+  workspace.doing = () => undefined;
+  expect((await look({ hash, sharp: true })).doing).toBeUndefined();
+});
+
+it("does not take a tab for closed while the user drags one, and Chrome does not say", async () => {
+  const { get, look } = browser();
+  get.mockRejectedValueOnce(new Error("Tabs cannot be queried right now (user may be dragging)."));
+  expect(await look()).toEqual({ state: "busy" });
+  get.mockRejectedValueOnce(new Error("No tab with id: 7."));
+  expect(await look()).toEqual({ state: "gone", isClosed: true });
 });
 
 it("sends no more than 25 pictures a second, and always the newest", async () => {
@@ -323,4 +350,22 @@ it("shows nothing of what the same page had at another address", async () => {
   go("another screen");
   go("the first one again");
   expect((await look({ hash })).data).toBe("every pixel of the first one again");
+});
+
+it("lists the tabs as they are at one moment, also when one is closed meanwhile", async () => {
+  const open = new Set([7, 8]);
+  const tabs = () => [...open].map((id) => ({ id, title: `${id}`, url: "https://shop.example/" }));
+  const get = async (id: number) => tabs().find((tab) => tab.id === id) ?? Promise.reject(id);
+  vi.stubGlobal("chrome", {
+    tabs: { query: async () => tabs(), get },
+    windows: { getAll: async () => (open.delete(8), []) },
+  });
+  const workspace = {
+    ownedIds: async () => new Set(open),
+    stateOf: (id: number) => (open.has(id) ? "active" : null),
+  };
+  const about = { url: "https://shop.example/", active: false, agent: true, work: "on" };
+  expect(await tabList({ workspace } as unknown as ToolDeps)).toEqual([
+    { tabId: 7, title: "7", ...about },
+  ]);
 });

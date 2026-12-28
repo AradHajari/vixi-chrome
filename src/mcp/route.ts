@@ -125,9 +125,12 @@ export function resolve(
 
 /** What one session knows of the tabs in one run of a browser, from its start to its end. */
 class SessionTabs {
-  /** The tab it worked in last. */
+  /**
+   * What a call without a tab is about: the one it opened or worked in last. Once that has gone there is none, and the agent
+   * has to say which one it means. Whichever other one was taken, some text would sooner or later end up in the wrong form.
+   */
   current: number | undefined;
-  private opened: number[] = [];
+  readonly opened = new Set<number>();
   /** Every number that the agent may go by, with how recent it is. One that it has only read counts less than any it used. */
   private readonly known = new Map<number, number>();
   /** Those of the runs before, which are other tabs' now. */
@@ -142,30 +145,21 @@ class SessionTabs {
     this.lost = new Map(before && [...before.lost, ...before.known]);
   }
 
-  /** What a call without a tab may be about: the last one, then the others that it has opened, from the newest. */
-  get own(): number[] {
-    const { current, opened } = this;
-    const others = opened.filter((tab) => tab !== current).reverse();
-    return current === undefined ? others : [current, ...others];
-  }
-
   /** How recent what is meant is here, now or in a run before. Without a tab that is the session's last one. */
   rank(tab: string | number | undefined): number | undefined {
     if (tab !== undefined) return this.known.get(Number(tab)) ?? this.lost.get(Number(tab));
-    return this.own.length || this.lost.size ? this.turn : undefined;
+    return this.turn || undefined;
   }
 
   /** Whether what is meant was in a run before. The agent has to read which tabs there are now. */
   isLost(tab: string | number | undefined): boolean {
-    if (tab === undefined)
-      return (
-        this.lost.size > 0 && (!this.own.length || [...this.lost.values()].includes(this.turn))
-      );
+    if (tab === undefined) return this.lost.size > 0 && this.current === undefined;
     return !this.known.has(Number(tab)) && this.lost.has(Number(tab));
   }
 
+  /** It has opened one, maybe with a click in another, which stays the current one. */
   open(tab: number, turn: number): void {
-    this.opened = [...this.opened.filter((id) => id !== tab), tab];
+    this.opened.add(tab);
     this.know(tab, turn);
   }
 
@@ -186,18 +180,18 @@ class SessionTabs {
     for (const tab of tabs) if ((this.known.get(tab) ?? -1) < 0) this.know(tab, -1 / turn);
   }
 
-  /** It has closed, or was never there. */
-  forget(tab: number): void {
-    this.opened = this.opened.filter((id) => id !== tab);
-    this.known.delete(tab);
+  /** It is closed. The number still means that one: another browser may have a tab with the same. */
+  close(tab: number, turn: number): void {
+    this.know(tab, turn);
+    this.opened.delete(tab);
     if (this.current === tab) this.current = undefined;
   }
 
   /** The browser said this number, and nobody can tell in which run. Meanwhile it is no other browser's either. */
   lose(tab: number, turn: number): void {
-    this.forget(tab);
+    this.known.delete(tab);
     this.lost.set(tab, turn);
-    this.turn = turn;
+    [this.current, this.turn] = [undefined, turn];
   }
 }
 

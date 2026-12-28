@@ -24,6 +24,7 @@ class Tabs implements Source {
   /** Set: the next look waits for it. */
   gate: Promise<void> | undefined;
   isSilent = false;
+  doing: string | undefined;
 
   use(id: string, title = id, picture = id): void {
     this.closed = this.closed.filter((one) => one !== id);
@@ -60,7 +61,8 @@ class Tabs implements Source {
     }
     if (data === undefined) return { state: "gone" };
     const picture = seen?.hash === data ? undefined : jpeg(data);
-    return { state: "live", hash: data, sharp: false, ...(picture ? { picture } : {}) };
+    const doing = this.doing ? { doing: this.doing } : {};
+    return { state: "live", hash: data, sharp: false, ...(picture ? { picture } : {}), ...doing };
   }
 }
 
@@ -193,6 +195,34 @@ it("a host that shows a card only for some tools keeps the live one until the ne
   expect(await settle(session.look(ask()))).toMatchObject({ state: "done", final: true });
 });
 
+it("goes on with its look, however often an earlier reply's card asks", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1");
+  await settle(session.claim());
+  await settle(session.look(ask()));
+  await work("t", "2");
+  const { version, seen } = await settle(session.look(ask({ card: 2 })));
+  const next = session.look(ask({ card: 2, version, seen }));
+  await pass(100);
+  const { looks } = tabs;
+  for (let i = 0; i < 20; i++)
+    expect(await settle(session.look(ask({ viewer: "b" })))).toMatchObject({ final: true });
+  expect(tabs.looks).toBe(looks);
+  tabs.pictures.set("t", "other");
+  expect((await settle(next)).picture?.data).toBe("other");
+});
+
+it("takes whoever has all of them open for there, although that asks only once a second", async () => {
+  const { session, work } = start();
+  await work("t");
+  await settle(session.claim());
+  await settle(session.look(ask({ view: "t", small: true })));
+  await pass(1100);
+  expect(await settle(session.glance())).toMatchObject({ isWatched: true });
+  await pass(500);
+  expect(await settle(session.glance())).toMatchObject({ isWatched: false });
+});
+
 it("answers when something is new, and says nothing new after five seconds", async () => {
   const { tabs, session, work } = start();
   await work("t", "1");
@@ -208,6 +238,31 @@ it("answers when something is new, and says nothing new after five seconds", asy
   tabs.pictures.set("t", "other");
   await pass(1100);
   expect((await next).picture?.data).toBe("other");
+});
+
+it("says what the agent is doing for as long as it does it, and nothing of it once the tab is private", async () => {
+  const { tabs, session, work } = start();
+  tabs.doing = "Clicking Tea";
+  await work("a", "1");
+  const first = await settle(session.look(ask()));
+  expect(first).toMatchObject({ state: "live", doing: "Clicking Tea" });
+  tabs.doing = undefined;
+  const next = await settle(session.look(ask({ version: first.version, seen: first.seen })));
+  expect(next.doing).toBeUndefined();
+  expect(next.picture).toBeUndefined();
+  tabs.doing = "Typing in Name";
+  const typing = await settle(session.look(ask({ version: next.version, seen: next.seen })));
+  expect(typing.doing).toBe("Typing in Name");
+  // While there is no telling what happens there, the picture stays and the words go.
+  const busy = vi.spyOn(tabs, "look").mockResolvedValue({ state: "busy" });
+  const unsure = await settle(session.look(ask({ version: typing.version, seen: typing.seen })));
+  expect(unsure).toMatchObject({ state: "live", seen: typing.seen });
+  expect(unsure.doing).toBeUndefined();
+  busy.mockRestore();
+  tabs.set("a", "private");
+  const hidden = await settle(session.look(ask({ version: unsure.version, seen: unsure.seen })));
+  expect(hidden.state).toBe("private");
+  expect(JSON.stringify(hidden)).not.toContain("Typing");
 });
 
 it("follows to a tab that looks just like the last one, with its picture", async () => {
@@ -472,6 +527,7 @@ it("shares one loop of pictures between everybody who looks", async () => {
 
 it("keeps the last picture while there is none, and says so after three seconds", async () => {
   const { tabs, session, work } = start();
+  tabs.doing = "Clicking Tea";
   await work("t", "1");
   let last = await settle(session.look(ask()));
   tabs.isSilent = true;
@@ -480,6 +536,7 @@ it("keeps the last picture while there is none, and says so after three seconds"
     last = await settle(session.look(ask({ version: last.version, seen: last.seen })));
     states.push(last.state);
     expect(last.view).toBe("t");
+    if (last.state === "lost") expect(last.doing).toBeUndefined();
   }
   expect(states).toContain("lost");
   expect(states).not.toContain("done");
