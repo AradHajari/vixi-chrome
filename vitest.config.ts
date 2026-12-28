@@ -10,6 +10,7 @@ const execArgv = process.allowedNodeEnvironmentFlags.has(NO_NODE_WEBSTORAGE)
 export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
+    globalSetup: "test/setup.ts",
     environment: "node",
     execArgv,
     environmentOptions: {
