@@ -759,7 +759,8 @@
         if (now.state === "lost" && !isIts) clear();
         // Nobody may take for live what they do not see.
         const isLate = now.state === "live" && !isGrid && !(now.seen && isIts);
-        const state = isLate ? "late" : now.state;
+        // Out of sight it says nothing yet: what it waits for is asked for once it is seen again.
+        const state = !isLate ? now.state : isSeen() ? "late" : "";
         const focused = document.activeElement;
         const view = views.find((v) => v.id === now.view);
         $("deck").hidden = isDone || !view;
@@ -1106,10 +1107,8 @@
       });
       /** Out of sight nothing is kept: when the user is back, it may be private. */
       function turned() {
-        if (!isSeen()) {
-          clear();
-          draw();
-        }
+        if (!isSeen()) clear();
+        if (now.state) draw();
         wake();
       }
       document.addEventListener("visibilitychange", turned);
