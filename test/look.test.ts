@@ -5,7 +5,14 @@ import type { ToolContext } from "../src/background/dispatcher";
 import type { ToolDeps } from "../src/background/tools/common";
 import { lookTools } from "../src/background/tools/look";
 
-type Look = { state: string; hash: string; sharp: boolean; mime?: string; data?: string };
+type Look = {
+  state: string;
+  hash: string;
+  sharp: boolean;
+  mime?: string;
+  data?: string;
+  doing?: string;
+};
 
 /** A tab that Vixi has, in a browser that sends its frames as Chrome does: one at the start, then one for each change. */
 function browser() {
@@ -27,6 +34,7 @@ function browser() {
     load: async () => undefined,
     stateOf: () => state,
     isBare: () => isBare,
+    doing: (): string | undefined => undefined,
     turns: 0,
   };
   const cdp = {
@@ -60,6 +68,7 @@ function browser() {
     said,
     tab,
     get,
+    workspace,
     set: (next: {
       isBare?: boolean;
       isStill?: boolean;
@@ -124,6 +133,16 @@ it("sends each change once, as large as it can be seen, and every pixel when not
   const { length } = said;
   expect(await look({ hash, sharp: true })).toEqual({ state: "live", hash, sharp: true });
   expect(said).toHaveLength(length);
+});
+
+it("says with every answer what the agent is doing, also when the tab looks the same", async () => {
+  const { workspace, look } = browser();
+  workspace.doing = () => "Clicking Tea";
+  const { hash, doing } = await look();
+  expect(doing).toBe("Clicking Tea");
+  expect(await look({ hash, sharp: true })).toMatchObject({ doing: "Clicking Tea" });
+  workspace.doing = () => undefined;
+  expect((await look({ hash, sharp: true })).doing).toBeUndefined();
 });
 
 it("sends no more than 25 pictures a second, and always the newest", async () => {

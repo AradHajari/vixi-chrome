@@ -84,8 +84,20 @@ timers were lost.
 debugger, input loops check for cancellation between steps, and Vixi tries to release held keys and buttons.
 
 **New tabs** open in a window that already has Vixi tabs, else one with an active session, else the last focused one.
-Among equals, the current tab's window wins. Incognito, popup and app windows never qualify. Tabs leave the group after
-30 idle minutes, to keep Chrome's bookmarks bar uncluttered.
+Among equals, the current tab's window wins. Incognito, popup and app windows never qualify.
+
+**Unused tabs** do not pile up. Every half minute the workspace closes each tab that has not been used for 5 minutes and
+that nobody would miss. All of this has to be true:
+
+- Vixi opened it, and its session has used another tab of Vixi's since.
+- The agent only opened, read, hovered or ran scripts there: opening the address again brings back the same.
+- The user has never had it in front, pinned it or moved it to another group, and it plays no sound.
+- Its page would not ask before it closes. Chrome would bring the tab to the front for that.
+
+An agent that names a closed tab is told so, with the address to open again. Any other tab leaves the group after 30
+unused minutes and stays open. (Chrome saves a group that is still there when its window closes, and shows it in the
+bookmarks bar.) After a restart of the browser or an update of the extension nobody knows what was done in the tabs that are
+still in the group, so they also only leave it.
 
 **While the user drags a tab**, Chrome refuses to create, close, select or group tabs in any window. `afterDrag`
 ([`tabs.ts`](../src/background/tools/tabs.ts)) retries for up to 10 seconds, looking up windows and groups anew each

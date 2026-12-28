@@ -24,6 +24,7 @@ class Tabs implements Source {
   /** Set: the next look waits for it. */
   gate: Promise<void> | undefined;
   isSilent = false;
+  doing: string | undefined;
 
   use(id: string, title = id, picture = id): void {
     this.closed = this.closed.filter((one) => one !== id);
@@ -60,7 +61,8 @@ class Tabs implements Source {
     }
     if (data === undefined) return { state: "gone" };
     const picture = seen?.hash === data ? undefined : jpeg(data);
-    return { state: "live", hash: data, sharp: false, ...(picture ? { picture } : {}) };
+    const doing = this.doing ? { doing: this.doing } : {};
+    return { state: "live", hash: data, sharp: false, ...(picture ? { picture } : {}), ...doing };
   }
 }
 
@@ -208,6 +210,23 @@ it("answers when something is new, and says nothing new after five seconds", asy
   tabs.pictures.set("t", "other");
   await pass(1100);
   expect((await next).picture?.data).toBe("other");
+});
+
+it("says what the agent is doing for as long as it does it, and nothing of it once the tab is private", async () => {
+  const { tabs, session, work } = start();
+  tabs.doing = "Clicking Tea";
+  await work("a", "1");
+  const first = await settle(session.look(ask()));
+  expect(first).toMatchObject({ state: "live", doing: "Clicking Tea" });
+  tabs.doing = undefined;
+  const next = await settle(session.look(ask({ version: first.version, seen: first.seen })));
+  expect(next.doing).toBeUndefined();
+  expect(next.picture).toBeUndefined();
+  tabs.doing = "Typing in Name";
+  tabs.set("a", "private");
+  const hidden = await settle(session.look(ask({ version: next.version, seen: next.seen })));
+  expect(hidden.state).toBe("private");
+  expect(JSON.stringify(hidden)).not.toContain("Typing");
 });
 
 it("follows to a tab that looks just like the last one, with its picture", async () => {

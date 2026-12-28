@@ -45,6 +45,8 @@ function fakeChrome() {
           return id;
         },
       ),
+      query: async ({ groupId }: { groupId: number }) =>
+        [...tabs.values()].filter((t) => t.groupId === groupId),
       ungroup: change((id: number) => void (tab(id).groupId = -1)),
       sendMessage: async () => undefined,
     },

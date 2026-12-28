@@ -982,6 +982,9 @@ describe("fresh daemon", () => {
       );
       expect(aOpen.tab).toBe("101");
       expect(bOpen.tab).toBe("102");
+      const [a, b] = ext.invokes.map(({ session }) => session);
+      expect(a).toEqual(expect.any(String));
+      expect(b).not.toBe(a);
 
       // A daemon that has just started knows no session's tab: it does not guess.
       expect((await callAs(owner, "chrome_snapshot")).content[0]!.text).toMatch(/^no_tab: /);
@@ -997,7 +1000,17 @@ describe("fresh daemon", () => {
       const aAfterClose = await callAs(proxyA, "chrome_snapshot");
       expect(aAfterClose.isError).toBe(true);
       expect(aAfterClose.content[0]!.text).toContain("no_tab");
-      expect(ext.invokes.filter((i) => i.tool === "browser.snapshot")).toHaveLength(2);
+      const snapshots = ext.invokes.filter((i) => i.tool === "browser.snapshot");
+      expect(snapshots.map((i) => i.session)).toEqual([a, b]);
+
+      // An agent that leaves many tabs open is reminded of them, and only of its own.
+      const hints: unknown[] = [];
+      for (let i = 0; i < 6; i++) {
+        const { content } = await callAs(proxyA, "chrome_open", { url: "https://a.test" });
+        hints.push(JSON.parse(content[0]!.text).hint);
+      }
+      expect(hints.slice(0, 5)).toEqual(Array(5).fill(undefined));
+      expect(hints[5]).toMatch(/^You have 6 tabs open\./);
     } finally {
       await proxyA.close();
       await proxyB.close();

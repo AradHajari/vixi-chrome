@@ -655,7 +655,7 @@ export class Bridge {
 
   /**
    * Runs one extension tool. Resolves with the extension's outcome (ok or not); rejects only on timeout / offline. `onEnter`:
-   * a step of it starts, after the first.
+   * a step of it starts, after the first. `session`: whose call it is.
    */
   invoke(
     deviceId: string,
@@ -664,6 +664,7 @@ export class Bridge {
     timeoutMs: number,
     signal?: AbortSignal,
     onEnter?: OnEnter,
+    session?: string,
   ): Promise<ToolOutcome> {
     const l = this.live.get(deviceId);
     if (!l || l.ws.readyState !== WebSocket.OPEN)
@@ -728,7 +729,7 @@ export class Bridge {
           jsonrpc: "2.0",
           id: rpcId,
           method: "tool.invoke",
-          params: { call_id: callId, tool, args: args ?? {}, timeout_s: timeoutS },
+          params: { call_id: callId, tool, args: args ?? {}, timeout_s: timeoutS, session },
         }),
       );
     });

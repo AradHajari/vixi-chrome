@@ -13,9 +13,10 @@
 //   Sign in"), and stays until the next action. It goes only where input goes. A step that points nowhere, such as reading
 //   the page or waiting, is said in the bar (op "status") and leaves the cursor alone.
 import {
-  CURSOR_STRINGS,
+  cursorWords,
   HANDOFF_STRINGS,
-  pickLocale,
+  LABEL_MS,
+  locale,
   RTL,
   STRINGS,
   type CursorKey,
@@ -79,7 +80,6 @@ const SAME_SPOT_MS = 80;
 const CLICKED_MS = 150; // it stays on what it clicked this long, to be seen there
 const BRIEF_MS = 160;
 const LIVE_STEP_MS = 40; // a live update eases over about the time until the next one
-const LABEL_MS = 1600; // the words go this long after the action they are about
 const APPEAR_PX = 60; // a cursor that was nowhere yet comes in from this close to its target
 const STATUS_GAP_MS = 500; // from one step's status to the next the bar does not go back to its usual words
 const STATUS_MAX_MS = 10_000; // the extension repeats a status while the step lasts; if it no longer does, the step is over
@@ -226,14 +226,8 @@ function send(action: string) {
 }
 
 function build(): Api {
-  const loc = pickLocale(
-    typeof chrome !== "undefined" && chrome.i18n?.getUILanguage
-      ? chrome.i18n.getUILanguage()
-      : navigator.language,
-  );
+  const loc = locale();
   const t = (k: Key) => STRINGS[loc]?.[k] ?? STRINGS.en![k];
-  const tc = (k: CursorKey, arg?: string) =>
-    (CURSOR_STRINGS[loc]?.[k] ?? CURSOR_STRINGS.en![k]).replace("{0}", () => arg ?? "");
 
   const host = document.createElement("div");
   host.setAttribute("data-vixi-overlay", "");
@@ -432,9 +426,11 @@ function build(): Api {
       } else {
         clear();
         key = now;
-        doing.textContent = tc(m.labelKey!, m.labelArg);
+        doing.textContent = cursorWords(m.labelKey!, m.labelArg);
         if (m.labelKey !== "waiting" && m.labelKey !== "stillWorking")
-          timers.push(setTimeout(() => (doing.textContent = tc("stillWorking")), STILL_WORKING_MS));
+          timers.push(
+            setTimeout(() => (doing.textContent = cursorWords("stillWorking")), STILL_WORKING_MS),
+          );
       }
       timers.unshift(setTimeout(end, STATUS_MAX_MS));
     };
@@ -637,12 +633,7 @@ function build(): Api {
       void el.offsetWidth; // restart the ripple
       el.classList.add("click");
     };
-    const label = (m: OverlayMsg) => {
-      const raw = m.labelKey
-        ? tc(m.labelKey, m.labelArg == null ? undefined : String(m.labelArg).slice(0, 80))
-        : "";
-      return raw.trim().slice(0, 120);
-    };
+    const label = (m: OverlayMsg) => (m.labelKey ? cursorWords(m.labelKey, m.labelArg) : "");
     const clear = () => {
       for (const id of timers) clearTimeout(id);
       timers = [];

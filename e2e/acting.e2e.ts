@@ -579,6 +579,46 @@ it("two calls sent together run in the order they were sent", async () => {
   expect(json(title!).value).toBe("Later");
 });
 
+it("closes a tab that was only read, and none that something was done in or that would ask", async () => {
+  const open = async (path: string) =>
+    json(await vixi.ok("chrome_open", { url: `${site.origin}/${path}` })).tab as string;
+  const read = await open("form?read");
+  const asking = await open("form?asking");
+  await vixi.ok("chrome_evaluate", {
+    expression: "onbeforeunload = () => 'You have not saved.'; 1",
+  });
+  const typed = await open("form?typed");
+  await vixi.ok("chrome_act", { action: "type", name: "Name", text: "Arad" });
+  const last = await open("form?last");
+  const mine = [read, asking, typed, last];
+  const left = async () => {
+    const { tabs } = json(await vixi.ok("chrome_tabs"));
+    const ids = (tabs as { tab: string }[]).map(({ tab }) => tab);
+    return mine.filter((id) => ids.includes(id));
+  };
+
+  // Six minutes later: Chrome has stopped the service worker meanwhile, as it does with one that has nothing to do.
+  const page = await vixi.ctx.newPage();
+  await page.goto(vixi.worker.url().replace(/[^/]*$/, "popup.html"));
+  const cdp = await vixi.ctx.newCDPSession(page);
+  await cdp.send("ServiceWorker.enable");
+  await cdp.send("ServiceWorker.stopAllWorkers");
+  await page.evaluate(async () => {
+    const { vixiWorkspace: saved } = await chrome.storage.session.get("vixiWorkspace");
+    for (const tab of (saved as { tabs: { lastCall: number }[] }).tabs) tab.lastCall -= 6 * 60_000;
+    await chrome.storage.session.set({ vixiWorkspace: saved });
+  });
+  await until(async () => {
+    await page.evaluate(() => chrome.alarms.create("vixi-watchdog", { when: Date.now() + 10 }));
+    return !(await left().catch(() => mine)).includes(read);
+  });
+  expect(await left()).toEqual([asking, typed, last]);
+  const gone = await vixi.call("chrome_snapshot", { tab: read });
+  expect(textOf(gone)).toMatch(/Vixi closed it.*open \S+\/form\?read again/);
+  for (const id of [asking, typed, last]) await vixi.ok("chrome_close", { tab: id });
+  await page.close();
+});
+
 it("restarts by itself on new files once no tab is in use, and is connected again", async () => {
   // As in every install from a folder: without Developer mode Chrome would switch the extension off as it restarts.
   const settings = await vixi.ctx.newPage();

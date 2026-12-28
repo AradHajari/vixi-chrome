@@ -252,7 +252,7 @@ chrome.tabs.onCreated.addListener((tab) => {
 });
 
 chrome.tabs.onActivated.addListener((info) => {
-  workspace.onTabActivated(info.tabId, info.windowId);
+  void workspace.onTabActivated(info.tabId, info.windowId);
   tabsChanged();
   wake();
 });

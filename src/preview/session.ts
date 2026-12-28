@@ -43,7 +43,12 @@ export interface Seen {
  * been closed. One that is there but not a view any more is busy, until the list is without it.
  */
 export type Look =
-  | (Seen & { readonly state: "live"; readonly picture?: Picture })
+  | (Seen & {
+      readonly state: "live";
+      readonly picture?: Picture;
+      /** What the agent is doing there at the moment, in words, as the tab or window itself says. */
+      readonly doing?: string;
+    })
   | { readonly state: "held" | "private" | "gone" | "busy" };
 
 /** Answered when the view no longer looks like `seen`, at the latest after `ms`. */
@@ -105,6 +110,8 @@ export interface Answer {
   /** The view shown, and the one the agent is in. */
   readonly view?: string | undefined;
   readonly current?: string | undefined;
+  /** What the agent is doing in the view shown. */
+  readonly doing?: string | undefined;
   /**
    * Those of the views the asker has a picture of that have been closed: it may stay until the next is there. One of any
    * other view that is not in `views`, or is hidden there, may not: somebody else has it now.
@@ -169,6 +176,8 @@ class Feed {
   picture: Picture | undefined;
   /** What it is a picture of, as `Seen`. */
   name: string | undefined;
+  /** What the agent was doing when it was last looked at. */
+  doing: string | undefined;
   state: Look["state"] = "busy";
   /** Why nobody may see it, for as long as no look has found otherwise, however long nobody asks. */
   hidden: Shown["hidden"];
@@ -208,7 +217,7 @@ class Feed {
   private rest(): void {
     this.abort.abort();
     this.abort = new AbortController();
-    this.seen = this.picture = this.name = undefined;
+    this.seen = this.picture = this.name = this.doing = undefined;
     this.state = "busy";
     this.until = 0;
     this.askers.clear();
@@ -266,7 +275,8 @@ class Feed {
       }
       const isNew =
         look.state !== this.state ||
-        (look.state === "live" && (isFirst || look.picture !== undefined));
+        (look.state === "live" &&
+          (isFirst || look.picture !== undefined || look.doing !== this.doing));
       this.state = look.state;
       if (look.state === "held" || look.state === "private") this.hidden = look.state;
       if (look.state === "live") {
@@ -275,7 +285,9 @@ class Feed {
         if (picture) [this.picture, this.name] = [picture, `${hash}${sharp ? ".sharp" : ""}`];
         // Sharp without a picture: it is too large to send, and must not be asked for again.
         this.seen = { hash, sharp };
-      } else if (look.state !== "busy") this.seen = this.picture = this.name = undefined;
+        this.doing = look.doing;
+      } else if (look.state !== "busy")
+        this.seen = this.picture = this.name = this.doing = undefined;
       if (isNew) this.changed();
       if (look.state !== "live") await sleep(look.state === "busy" ? 100 : REFRESH_MS);
     } while (Date.now() < this.until);
@@ -533,7 +545,12 @@ export class PreviewSession {
     // that has to wait for a look.
     const isKept = !ask.small && feed.state === "busy" && name === ask.seen;
     const seen = isKept || feed.isSure(start) ? name : undefined;
-    const answer = versioned({ state: feed.isLost ? "lost" : "live", ...about });
+    const doing = seen && feed.doing;
+    const answer = versioned({
+      state: feed.isLost ? "lost" : "live",
+      ...about,
+      ...(doing ? { doing } : {}),
+    });
     return {
       ...answer,
       closed,

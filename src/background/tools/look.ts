@@ -257,7 +257,7 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
   };
 
   return {
-    /** {tab, hash?, sharp?, ms, px?} → {state: "live", hash, sharp, mime?, data?, width?} | {state: "held" | "private" | "busy"} | {state: "gone", isClosed: true} */
+    /** {tab, hash?, sharp?, ms, px?} → {state: "live", hash, sharp, mime?, data?, width?, doing?} | {state: "held" | "private" | "busy"} | {state: "gone", isClosed: true} */
     "browser.look": async (args: ToolArgs, ctx: ToolContext) => {
       await workspace.load();
       const id = num(args.tab);
@@ -294,11 +294,14 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
             standing(d, after) === "on" &&
             workspace.turns === turns &&
             !workspace.isBare(id);
-          if (picture && isValid) return { state: "live", ...picture, width: after.width };
+          if (picture && isValid)
+            return { state: "live", ...picture, width: after.width, doing: workspace.doing(id) };
           isSame = picture === undefined && isValid;
         }
         if (Date.now() >= until)
-          return isSame && seen.hash ? { state: "live", ...seen } : { state: "busy" };
+          return isSame && seen.hash
+            ? { state: "live", ...seen, doing: workspace.doing(id) }
+            : { state: "busy" };
         if (!canLook) await sleep(CHECK_MS, ctx.signal);
         else if (!isSame) await sleep(AGAIN_MS, ctx.signal);
       }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RELEASE_MS, STOP_MS, UNGROUP_MS, Workspace } from "../src/background/workspace";
+import { CLOSE_MS, RELEASE_MS, STOP_MS, UNGROUP_MS, Workspace } from "../src/background/workspace";
 
 function makeWorkspace(initial?: unknown) {
   const store = new Map<string, unknown>(initial ? [["vixiWorkspace", initial]] : []);
@@ -22,6 +22,47 @@ function makeWorkspace(initial?: unknown) {
     listen: () => () => undefined,
   };
   return { ws: new Workspace(kv as never, cdp as never), cdp, store, pinned, detached, cleared };
+}
+
+/** Tabs and their groups in one window. `at`: what is special about a tab. */
+function fakeWindow(at: Record<number, Partial<chrome.tabs.Tab> & { asks?: boolean }> = {}) {
+  const groupOf = new Map<number, number>();
+  const titles = new Map([[70, "Reading"]]); // a group of the user's own
+  const closed: number[] = [];
+  const tab = (id: number) => ({
+    ...{ id, windowId: 1, groupId: groupOf.get(id) ?? -1, url: `https://shop.example/${id}` },
+    ...at[id],
+  });
+  vi.stubGlobal("chrome", {
+    tabs: {
+      get: async (id: number) =>
+        closed.includes(id) ? Promise.reject(new Error(`No tab with id: ${id}`)) : tab(id),
+      query: async ({ groupId }: { groupId?: number } = {}) =>
+        [...groupOf].filter(([, g]) => groupId == null || g === groupId).map(([id]) => tab(id)),
+      sendMessage: async () => undefined,
+      group: async ({ tabIds, groupId = 100 }: { tabIds: number[]; groupId?: number }) => {
+        for (const id of tabIds) groupOf.set(id, groupId);
+        return groupId;
+      },
+      ungroup: async (id: number) => void groupOf.delete(id),
+      remove: async (id: number) => {
+        groupOf.delete(id);
+        closed.push(id);
+      },
+    },
+    tabGroups: {
+      get: async (id: number) => ({ id, title: titles.get(id) }),
+      query: async ({ title }: { title: string }) =>
+        [...titles].filter(([, t]) => t === title).map(([id]) => ({ id })),
+      update: async (id: number, { title }: { title: string }) => void titles.set(id, title),
+    },
+    scripting: {
+      executeScript: async ({ target }: { target: { tabId: number } }) => [
+        { result: !!at[target.tabId]?.asks },
+      ],
+    },
+  });
+  return { groupOf, titles, closed };
 }
 
 describe("Workspace lifecycle, isolation, and user controls", () => {
@@ -183,32 +224,10 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
 
   it("takes a tab nobody used for half an hour out of the group, and puts it back on the next call", async () => {
     vi.useFakeTimers();
-    const groupOf = new Map<number, number>();
-    const titles = new Map([[70, "Reading"]]); // a group of the user's own
-    vi.stubGlobal("chrome", {
-      tabs: {
-        get: async (id: number) => ({ id, windowId: 1, groupId: groupOf.get(id) ?? -1 }),
-        query: async ({ groupId }: { groupId?: number } = {}) =>
-          [...groupOf]
-            .filter(([, g]) => groupId == null || g === groupId)
-            .map(([id, g]) => ({ id, windowId: 1, groupId: g })),
-        sendMessage: async () => undefined,
-        group: async ({ tabIds, groupId = 100 }: { tabIds: number[]; groupId?: number }) => {
-          for (const id of tabIds) groupOf.set(id, groupId);
-          return groupId;
-        },
-        ungroup: async (id: number) => void groupOf.delete(id),
-      },
-      tabGroups: {
-        get: async (id: number) => ({ id, title: titles.get(id) }),
-        query: async ({ title }: { title: string }) =>
-          [...titles].filter(([, t]) => t === title).map(([id]) => ({ id })),
-        update: async (id: number, { title }: { title: string }) => void titles.set(id, title),
-      },
-    });
+    const { groupOf } = fakeWindow();
     const { ws } = makeWorkspace();
     for (const id of [5, 6, 7]) {
-      await ws.enter(id, { owned: true });
+      await ws.enter(id, { owned: true, kept: true });
       ws.leave(id);
     }
     groupOf.set(7, 70); // the user has put this one away
@@ -227,6 +246,103 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
     await ws.enter(5);
     expect(groupOf.get(5)).toBe(100);
     expect(ws.get(5)?.owned).toBe(true);
+  });
+
+  it("closes a tab that was only read once it is not used for five minutes, and says so when it is asked for", async () => {
+    vi.useFakeTimers();
+    const { closed } = fakeWindow();
+    const { ws, store } = makeWorkspace();
+    const use = async (id: number, session: string, more = {}) => {
+      await ws.enter(id, { owned: true, session, ...more });
+      ws.leave(id);
+      await vi.advanceTimersByTimeAsync(10);
+    };
+    for (const id of [1, 2, 3]) await use(id, "a");
+    await use(4, "a", { kept: true }); // clicked or typed in
+    await use(5, "b"); // all that another agent has
+    await use(6, "a");
+    await ws.enter(7); // the user's
+    ws.leave(7);
+    await ws.onTabActivated(3, 1); // the user has looked at it
+    await vi.advanceTimersByTimeAsync(CLOSE_MS - 60_000);
+    await use(2, "a");
+    await ws.sweep();
+    expect(closed).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await ws.sweep();
+    expect(closed).toEqual([1, 6]);
+    await vi.advanceTimersByTimeAsync(CLOSE_MS);
+    await ws.sweep();
+    expect(closed).toEqual([1, 6]); // 2 is the last one that its agent used
+
+    const again = makeWorkspace(store.get("vixiWorkspace")).ws; // the service worker has restarted
+    await expect(again.resolveTab("6")).rejects.toMatchObject({
+      code: "no_tab",
+      message: expect.stringMatching(/^no tab 6: Vixi closed it.*open https:\/\/shop\.example\/6 /),
+    });
+  });
+
+  it("closes no tab that the user has moved, plays sound or would ask before it closes", async () => {
+    vi.useFakeTimers();
+    const at = {
+      1: { active: false, pinned: true },
+      2: { audible: true },
+      3: { asks: true },
+      5: { active: false },
+    };
+    const { groupOf, closed } = fakeWindow(at);
+    const { ws } = makeWorkspace();
+    for (const id of [1, 2, 3, 4, 5, 6, 7]) {
+      await ws.enter(id, { owned: true });
+      ws.leave(id);
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    groupOf.set(4, 70);
+    at[5].active = true;
+    await vi.advanceTimersByTimeAsync(CLOSE_MS);
+    await ws.sweep();
+    expect(closed).toEqual([6]);
+    // Nor later, when it is an ordinary tab again.
+    at[5].active = false;
+    await ws.sweep();
+    expect(closed).toEqual([6]);
+  });
+
+  it("leaves a tab open that a call has come to while it was about to be closed", async () => {
+    vi.useFakeTimers();
+    const { closed } = fakeWindow();
+    const { ws } = makeWorkspace();
+    for (const id of [1, 2]) {
+      await ws.enter(id, { owned: true, kept: id === 2 });
+      ws.leave(id);
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    await vi.advanceTimersByTimeAsync(CLOSE_MS);
+    let answer: (frames: unknown[]) => void = () => undefined;
+    chrome.scripting.executeScript = (() => new Promise((r) => (answer = r))) as never;
+    const sweeping = ws.sweep();
+    await vi.advanceTimersByTimeAsync(0);
+    await ws.enter(1);
+    answer([{ result: false }]);
+    await sweeping;
+    expect(closed).toEqual([]);
+  });
+
+  it("takes the tabs of before a restart out of the group in time, and closes none of them", async () => {
+    vi.useFakeTimers();
+    const { groupOf, titles, closed } = fakeWindow();
+    titles.set(100, "Vixi");
+    groupOf.set(1, 100).set(2, 100).set(3, 70);
+    const { ws } = makeWorkspace();
+    await ws.sweep();
+    await vi.advanceTimersByTimeAsync(CLOSE_MS);
+    await ws.sweep();
+    expect([...groupOf.keys()]).toEqual([1, 2, 3]);
+    await vi.advanceTimersByTimeAsync(UNGROUP_MS);
+    await ws.sweep();
+    expect([...groupOf]).toEqual([[3, 70]]);
+    expect(closed).toEqual([]);
   });
 
   it("keeps a tab active during a long-running call and retains ownership after idle release", async () => {
@@ -304,6 +420,27 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
       expect(pinned.has(5)).toBe(true);
       expect(sent.at(-1)).toMatchObject({ op: "set", state: "active" });
     }
+  });
+
+  it("says what the agent does for a moment longer than it takes, in words that hold no secret", async () => {
+    vi.useFakeTimers();
+    fakeWindow();
+    const { ws } = makeWorkspace();
+    await ws.enter(5);
+    expect(ws.doing(5)).toBeUndefined();
+    await ws.cursor(5, { action: "click", labelKey: "click", labelArg: "Tea", x: 1, y: 1 });
+    expect(ws.doing(5)).toBe("Clicking Tea");
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(ws.doing(5)).toBeUndefined();
+
+    await ws.status(5, "reading");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(ws.doing(5)).toBe("Reading the page");
+    await ws.status(5);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ws.doing(5)).toBe("Reading the page");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ws.doing(5)).toBeUndefined();
   });
 
   it("a page that does not answer holds a cursor update once, not once per retry", async () => {

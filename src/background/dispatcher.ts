@@ -13,6 +13,8 @@ export interface ToolContext {
   callId: string;
   tool: string;
   signal: AbortSignal;
+  /** Which agent session calls. An older server does not say. */
+  session?: string;
   /**
    * Set for a step of browser.batch. `more`: another step follows, which waits for what it needs. `since`: a step has acted
    * since the page was last read, and this is the newest request the page had made before that (settle.ts). `actedAt`: when,
@@ -199,7 +201,10 @@ export class Dispatcher {
       });
       const enter = (tab: number, step: number) => this.o.onEnter?.(callId, tab, step);
       const result = await Promise.race([
-        fn(args, { callId, tool, signal: ac.signal, enter }),
+        fn(args, {
+          ...{ callId, tool, signal: ac.signal, enter },
+          session: typeof p.session === "string" ? p.session : undefined,
+        }),
         aborted,
       ]);
       const truncated = !!(

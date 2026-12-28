@@ -33,7 +33,8 @@ import {
 import { agentCall, agentCallAll, frameOf } from "./page";
 import { ready, refOf } from "./target";
 import { frameUnder, snapshotWithFrames, textWithFrames } from "./frames";
-import { type Target, aim } from "./cursor";
+import { LABEL_MS, cursorWords } from "../../page/overlay-i18n";
+import { type Target, aim, hostLabel } from "./cursor";
 import { devtoolsTools } from "./devtools";
 import { extraTools, outline } from "./extra";
 import { normalizeUrl } from "./url";
@@ -133,8 +134,10 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
             foreground,
             anchorTabId,
             signal: ctx.signal,
+            session: ctx.session,
           });
           createdId = created.id!;
+          workspace.say(createdId, cursorWords("open", hostLabel(url)), LABEL_MS);
           return createdId;
         },
         { signal: ctx.signal, usable: (id) => isUsable(d, id) },

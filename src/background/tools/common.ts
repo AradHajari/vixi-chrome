@@ -398,6 +398,11 @@ export const ACTS: ReadonlySet<string> = new Set(
     .map((name) => `browser.${name}`),
 );
 
+/** Of those, what opening the page again would bring back. */
+const REPEATS: ReadonlySet<string> = new Set(
+  ["navigate", "hover", "evaluate"].map((name) => `browser.${name}`),
+);
+
 export const dialogError = (dlg: { type: string; message: string }) =>
   new ToolError(
     "dialog_open",
@@ -431,7 +436,10 @@ export function tabTool(
     const since = d.cdp.hasLog(t.id) ? d.cdp.log(t.id).lastSeq : 0;
     try {
       if (o.noAttach) await d.workspace.assertAllowed(t.id);
-      else await d.workspace.enter(t.id);
+      else {
+        const kept = ACTS.has(name) && !REPEATS.has(name);
+        await d.workspace.enter(t.id, { kept, session: ctx.session });
+      }
       if (link.signal.aborted) throw link.signal.reason; // Stop, while the tab was being taken
 
       if (!o.quiet && !o.noAttach) endStatus = showStatus(d, t.id, name);

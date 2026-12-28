@@ -96,6 +96,22 @@ it("shows them all, and the one that is picked until the user follows again", as
   expect(await card.locator("#follow").isVisible()).toBe(false);
 });
 
+it("says in the top line what the agent is doing, as the tab itself does, and no longer than that", async () => {
+  const card = chat.card(0);
+  await until(async () => (await text(card, "#status")) === "Live");
+  await chat.call(
+    "chrome_act",
+    { action: "type", name: "Name", text: "Ada", tab: await idOf("Fixture form") },
+    "a",
+  );
+  await until(async () => (await text(card, "#status")) === "Typing in Name", 3000);
+  expect(await text(card, "#title")).toBe("Fixture form");
+  await until(async () => (await text(card, "#status")) === "Live", 5000);
+  await chat.call("chrome_snapshot", { tab: await idOf("Fixture widgets") }, "a");
+  await until(async () => (await text(card, "#status")) === "Reading the page", 3000);
+  await until(async () => (await text(card, "#title")) === "Fixture widgets");
+});
+
 it("goes from tab to tab with the steps of one call", async () => {
   const card = chat.card(0);
   const titles = ["Moving", "Fixture form", "Fixture widgets"];
@@ -247,7 +263,7 @@ it("says at least what it is about when its first answer does not come", async (
   await until(async () => (await frame.boundingBox())!.height < 100);
   chat.silent(false);
   await until(async () => (await pictures(card)) === 1);
-  expect(await text(card, "#status")).toBe("Live");
+  await until(async () => (await text(card, "#status")) === "Live");
   expect(chat.errors).toEqual([]);
 });
 

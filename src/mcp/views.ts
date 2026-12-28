@@ -246,6 +246,7 @@ export class Views {
       state: "live",
       hash: r.hash,
       sharp: r.sharp === true,
+      ...(typeof r.doing === "string" ? { doing: r.doing.slice(0, 200) } : {}),
       ...(typeof r.data === "string" ? { picture: { mime, data: r.data, ...width } } : {}),
     };
   }

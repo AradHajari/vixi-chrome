@@ -27,6 +27,8 @@ import { readUploads, uploadRoots } from "./upload";
 const DEFAULT_TIMEOUT_MS = 60_000;
 /** A browser that has connected and says nothing for this long is not going to. */
 const LATE_MS = 60_000;
+/** With more tabs open than this, an agent is reminded to close some. */
+const MANY_TABS = 5;
 type Args = Record<string, unknown>;
 
 const text = (s: string, isError = false): CallResult => ({
@@ -396,7 +398,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       let o: ToolOutcome | undefined;
       if (!opts.mean) target.mean();
       try {
-        o = await bridge.invoke(deviceId, tool, p, ms, signal, enter);
+        o = await bridge.invoke(deviceId, tool, p, ms, signal, enter, sessionId);
         opts.mean?.(o);
         const turn = router.next();
         if (bridge.isReady(deviceId)) record(p, o, turn);
@@ -429,6 +431,12 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         const tab = own.shift();
         o = await run(tab === undefined ? payload : { ...payload, tab });
       } while (own.length && isGone(o));
+      if (tool === "browser.open" && o.ok && its) {
+        const { tabs = [] } = bridge.devices().find((d) => d.deviceId === deviceId) ?? {};
+        const open = its.own.filter((id) => tabs.some(({ tabId }) => tabId === id)).length;
+        const hint = `You have ${open} tabs open. Close those you no longer need (chrome_close).`;
+        if (open > MANY_TABS) o = { ...o, result: { ...(o.result as object), hint } };
+      }
       const batch = o.result as { results?: unknown } | null;
       const images: Content[] = [];
       if (tool === "browser.batch" && o.ok && Array.isArray(batch?.results))
@@ -551,7 +559,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     {
       name: "chrome_close",
       title: "Close a tab",
-      description: "Closes a tab. Close the tabs you opened when you are done.",
+      description:
+        "Closes a tab. Close the tabs you opened when you are done. One that you only read closes by itself after 5 minutes without use.",
       inputSchema: schema(withTab, ["tab"]),
       annotations: ACT,
       run: (args, signal, sessionId) => call("browser.close", args, signal, {}, { sessionId }),
