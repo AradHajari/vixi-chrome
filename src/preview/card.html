@@ -191,8 +191,10 @@
       [data-state="lost"] #status::before {
         background: var(--off);
       }
-      .space {
-        flex: 1;
+      /* The buttons are at the other end. */
+      #status,
+      #title:has(+ #status[hidden]) {
+        margin-inline-end: auto;
       }
       nav {
         display: flex;
@@ -213,7 +215,7 @@
         color: var(--fg);
         white-space: nowrap;
       }
-      @media (max-width: 420px) {
+      @media (max-width: 480px) {
         header {
           gap: 6px;
         }
@@ -235,6 +237,9 @@
           padding: 0 8px;
           background: var(--well);
           color: var(--fg);
+        }
+        #count:hover {
+          background: color-mix(in srgb, var(--fg) 10%, var(--bg));
         }
       }
       @media (pointer: coarse) {
@@ -493,7 +498,6 @@
             <svg aria-hidden="true"><use id="icon" /></svg>
             <span id="title" role="heading" aria-level="2"></span>
             <span id="status"></span>
-            <span class="space"></span>
             <button id="follow" type="button" hidden></button>
             <nav id="pages" aria-label="Tabs and windows">
               <button id="prev" type="button">
@@ -529,6 +533,7 @@
       const WORDS = {
         live: "Live",
         idle: "Idle",
+        idleMore: "The preview returns when the agent continues",
         late: "Connecting",
         lateMore: "The preview is on its way",
         lost: "Reconnecting",
@@ -971,8 +976,8 @@
           const view = views.some((v) => v.id === now.view) ? now.view : current;
           learn({ state, views, current, closed, view, final, version: "" });
           // Each has its own clock: one of which there is no picture any more must not look as live as the others.
-          if (answer.seen) tile.at = Date.now();
-          else if (Date.now() - tile.at > LOST_MS) tile.dataset.lost = "";
+          if (answer.seen || isHidden(id)) tile.at = Date.now();
+          tile.toggleAttribute("data-lost", Date.now() - tile.at > LOST_MS);
           if (now.views.length < 2) closeGrid(now.view);
           draw();
           if (!isGrid || isOver) return true;
@@ -980,7 +985,6 @@
           const image = taken && (await decode(taken).catch(() => undefined));
           if (!isGrid || mine !== paints || answer.view !== id || isHidden(id)) continue;
           if (!image) continue;
-          delete tile.dataset.lost;
           tile.dataset.seen = answer.seen;
           tile.firstElementChild.replaceChildren(image);
         }

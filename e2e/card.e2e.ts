@@ -146,6 +146,9 @@ it("has no picture of a tab the user has taken, wherever there was one", async (
   expect(await tile.getAttribute("aria-label")).toBe(
     "Fixture widgets, You’re in control, in use now",
   );
+  // However long the user has it, that is no reason to call it lost.
+  await new Promise((resolve) => setTimeout(resolve, 4500));
+  expect(await card.locator("#grid [data-lost]").count()).toBe(0);
   await card.locator("#close").click();
   await press("Fixture widgets", "handback");
   await until(async () => (await pictures(card)) === 1);
