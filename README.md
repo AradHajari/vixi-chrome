@@ -28,9 +28,9 @@ _**1× real time**, 1 min 37 s · 119 steps in 16 batches · Gemini Helium · 1.
 
 You need Node.js 22+ and Chrome 116+ (or another Chromium browser), Firefox 140+, or Zen based on Firefox 140+.
 
-**1. Get the files.** Download **`vixi-chrome-1.5.0.zip`** from the
+**1. Get the files.** Download **`vixi-chrome-1.5.1.zip`** from the
 [latest release](https://github.com/AradHajari/vixi-chrome/releases/latest) and unpack it somewhere it can stay. It has
-both extensions and the MCP server. (`vixi-browser-firefox-1.5.0.zip` is the Firefox/Zen add-on alone, without the
+both extensions and the MCP server. (`vixi-browser-firefox-1.5.1.zip` is the Firefox/Zen add-on alone, without the
 server.)
 
 Or build from source:
@@ -55,7 +55,9 @@ On Firefox and Zen, reading, forms, uploads, tab groups and background screensho
 - Screenshots show the viewport only, even with `fullPage: true`.
 - The five [Chromium-only tools](#tools) and network-idle waits return `not_allowed`.
 
-**3. Add the server to your agent.** Other clients take the same command in their own format.
+**3. Add the server to your agent.** In **T3 Code** or **Vixi**: **Settings → Tools → Add server**, with `node` as the
+command and `/absolute/path/to/vixi-chrome/dist-mcp/cli.mjs` as its argument. Other clients take the same command in
+their own format.
 
 ```sh
 # Claude Code
@@ -68,6 +70,9 @@ claude mcp add vixi-chrome -- node /absolute/path/to/vixi-chrome/dist-mcp/cli.mj
 command = "node"
 args = ["/absolute/path/to/vixi-chrome/dist-mcp/cli.mjs"]
 ```
+
+With [Vixi Computer Use](https://github.com/AradHajari/vixi-computer) you need only its server: add
+`--chrome /absolute/path/to/vixi-chrome/dist-mcp/index.mjs` to that one, and tabs and windows share one live card.
 
 **4. Pair, once.** Ask your agent to "connect my browser", open the link it gives you and click **Connect** in the Vixi
 popup. After that the browser reconnects by itself.
@@ -100,11 +105,11 @@ you trust all of yours.
 ## Watch it live
 
 In T3 Code and Vixi, the chat shows the tab your agent is in: the real picture, with Vixi's border, cursor and bar.
-Several tabs make a stack. Take over, or open a page Vixi may not read, and it's gone from the card at once.
+Several tabs make a stack. Take over, or open a page Vixi may not read, and the picture goes from the card.
 
 ![Claude Sonnet 5.6 orders a cake: the tab in Chrome and the same tab in the chat, side by side](docs/media/live-demo.gif)
 
-_Claude Sonnet 5.6 in T3 Code, some scenes at up to 1.3× speed. [Full video, and one of the setup](https://tavix.dev/chrome)._
+_Claude Sonnet 5.6 in T3 Code, some scenes at up to 1.3× speed. [Full video, and one of the setup](https://tavix.dev/chrome#live)._
 
 In these two apps there is nothing to set up. It works with Codex, and with Claude Code 2.1.301 or later. With
 [Vixi Computer Use](https://github.com/AradHajari/vixi-computer), windows of other apps are in the same stack, and a small

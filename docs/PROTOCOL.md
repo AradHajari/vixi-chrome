@@ -53,6 +53,7 @@ The daemon sends no CORS headers and checks every request:
 | `node.ping`     | Both         | `{}` → `{ ok: true }`. The extension pings every 20 s. Two intervals without inbound traffic close the socket with `4900`                                            |
 | `tabs.update`   | Ext → Daemon | Notification `{ run, tabs: [{ tabId, title, url, active, agent?, work?, bounds? }] }`, debounced 300 ms, URLs redacted. `run` is new each time the browser starts, when tab IDs begin again. `work` is `on`, `held` or `private` in tabs Vixi uses, `bounds` where the front tab of a window is on the screen                                                                    |
 | `tool.invoke`   | Daemon → Ext | `{ call_id, tool, args, timeout_s }` → `{ call_id, ok, result, truncated }`. A duplicate ID joins the running call or reuses a cached result (up to 32, for 120 s)   |
+| `tool.enter`    | Ext → Daemon | Notification `{ call_id, tab }`: a batch goes on in another tab, so that the live preview goes there too                                                             |
 | `tool.cancel`   | Daemon → Ext | Notification `{ call_id }`: aborts that call                                                                                                                         |
 | `node.unpair`   | Ext → Daemon | `{}` → `{ ok: true }`: revokes the device token at once                                                                                                              |
 

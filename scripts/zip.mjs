@@ -41,13 +41,23 @@ async function files(path) {
 const DOS_TIME = 0; // 00:00:00
 const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1; // fixed date → reproducible zips
 
+/** A document in the ZIP links to files that are not in it: those are on GitHub. */
+function withLinks(document) {
+  const at = (kind) => `https://github.com/AradHajari/vixi-chrome/${kind}/v${pkg.version}`;
+  return document.replace(
+    /\]\((?!https?:|mailto:|#)([^)]+)\)/g,
+    (_, file) => `](${at(/\.(gif|png)$/.test(file) ? "raw" : "blob")}/${file})`,
+  );
+}
+
 async function writeZip(outPath, entries) {
   const locals = [];
   const centrals = [];
   let offset = 0;
   for (const { archiveName, fsPath } of entries) {
     const name = Buffer.from(archiveName);
-    const data = await readFile(fsPath);
+    const file = await readFile(fsPath);
+    const data = fsPath.endsWith(".md") ? Buffer.from(withLinks(file.toString())) : file;
     const comp = deflateRawSync(data, { level: 9 });
     const useDeflate = comp.length < data.length;
     const body = useDeflate ? comp : data;
@@ -114,13 +124,13 @@ const bundleSha = await writeZip(
 const fxRoot = join(root, "dist-firefox");
 const fxFiles = await files(fxRoot);
 const fxName = `vixi-browser-firefox-${pkg.version}.zip`;
-const fxSha = await writeZip(
-  join(outDir, fxName),
-  fxFiles.map((p) => ({
+const fxSha = await writeZip(join(outDir, fxName), [
+  ...fxFiles.map((p) => ({
     archiveName: relative(fxRoot, p).split(sep).join("/"),
     fsPath: p,
   })),
-);
+  ...["LICENSE", "NOTICE"].map((name) => ({ archiveName: name, fsPath: join(root, name) })),
+]);
 
 await writeFile(join(outDir, "SHA256SUMS"), `${bundleSha}  ${bundleName}\n${fxSha}  ${fxName}\n`);
 console.log(`wrote dist-zip/SHA256SUMS`);
