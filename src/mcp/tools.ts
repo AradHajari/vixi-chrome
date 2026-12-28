@@ -373,7 +373,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       }
       seen?.views.did(deviceId, worked, seen.call);
       // Last: a batch can have worked in a tab that is gone by its end.
-      for (const tab of gone) its.close(tab);
+      for (const tab of gone) its.close(tab, turn);
     };
     /** Until the browser has said which tabs it has, nobody knows which run of it the numbers are from. */
     const recordLater = async (p: Args, o: ToolOutcome, turn: number) => {

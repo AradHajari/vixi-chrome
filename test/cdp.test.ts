@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CdpManager, DETACH_COOLDOWN_MS } from "../src/background/tools/cdp";
+import {
+  CdpManager,
+  DETACH_COOLDOWN_MS,
+  PICTURE_MS,
+  SCALED_PICTURE_MS,
+} from "../src/background/tools/cdp";
 
 function fakeApi() {
   const listeners: Array<(source: { tabId?: number }, reason: string) => void> = [];
@@ -73,6 +78,35 @@ describe("CdpManager and the debugging bar", () => {
     expect(sent.slice(4)).toEqual(["3 agent again"]);
     answers[3]!(true);
     await last;
+  });
+
+  it("goes on without a picture that Chrome never answers, and waits longer for one at another scale", async () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const cdp = new CdpManager({
+        ...fakeApi().api,
+        sendCommand: (_: unknown, method: string, p: { by?: string } = {}) => {
+          if (p.by) sent.push(p.by);
+          return method === "Page.captureScreenshot" ? new Promise(() => {}) : Promise.resolve({});
+        },
+      } as unknown as typeof chrome.debugger);
+      cdp.pin(3);
+      const picture = (by: string, p = {}) =>
+        void cdp.send(3, "Page.captureScreenshot", { by, ...p }).catch(() => undefined);
+      picture("whole page", { clip: {} });
+      picture("second");
+      picture("third");
+      await vi.advanceTimersByTimeAsync(SCALED_PICTURE_MS - 1);
+      expect(sent).toEqual(["whole page"]);
+      // The time of each begins when it is sent, not when it was asked for.
+      await vi.advanceTimersByTimeAsync(PICTURE_MS);
+      expect(sent).toEqual(["whole page", "second"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sent).toEqual(["whole page", "second", "third"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("takes no picture in a new debugger session that was asked for in the one before", async () => {

@@ -181,7 +181,8 @@ class SessionTabs {
   }
 
   /** It is closed. The number still means that one: another browser may have a tab with the same. */
-  close(tab: number): void {
+  close(tab: number, turn: number): void {
+    this.know(tab, turn);
     this.opened.delete(tab);
     if (this.current === tab) this.current = undefined;
   }
@@ -247,8 +248,8 @@ export class Router {
     const { target, isKnown } = await this.settle(asked, signal);
     if (!isKnown && kind !== "open") return { error: JUST_CONNECTED };
     if ("error" in target) return target;
-    const its = sessionId && isAboutTab ? this.tabs(sessionId, target.deviceId) : undefined;
-    if (isOwn && its?.isLost(tab)) {
+    const its = isOwn ? this.tabs(sessionId, target.deviceId) : undefined;
+    if (its?.isLost(tab)) {
       const { label } = bridge.devices().find((d) => d.deviceId === target.deviceId)!;
       return {
         error: `no_tab: ${label} has been started again since, and its tabs have other numbers now. Find yours with chrome_tabs (deviceId ${target.deviceId}), or open it again.`,

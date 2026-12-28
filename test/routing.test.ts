@@ -428,6 +428,28 @@ it("does not close another browser's tab when it closes one twice", async () => 
     }
 });
 
+it("does not take a number for a tab that it could not work in by its title", async () => {
+  const error = { code: "no_element", message: "no element matches #download" };
+  const args = { tab: "Order form", selector: "#download" };
+  for (const [tool, how, answer] of [
+    ["act", { kind: "click", ...args }, { error }],
+    ["batch", { steps: [{ tool: "click", args }] }, { results: [{ ok: false, error }] }],
+  ] as const) {
+    const { connect, open, run, answers } = world();
+    connect("a").say("a1");
+    connect("b").say("b1", { tab: 7, title: "Order form" });
+    await open("a", 7);
+    answers(async () => answer);
+    expect(await run(tool, how)).toMatch(/^b \w+ 7/);
+    expect(await run("close", { tab: 7 })).toBe("a close 7");
+    // Nor for one of a run of the browser before.
+    connect("a").say("a2", { tab: 7, title: "Order form" });
+    connect("b").say("b2");
+    expect(await run(tool, how)).toMatch(/^a \w+ 7/);
+    expect(await run("close", { tab: 7 })).toMatch(/^no_tab: a has been started again/);
+  }
+});
+
 it("does not take another browser's tab for one that has gone", async () => {
   const { connect, open, run, answers } = world();
   connect("a").say("a1", { tab: 7, title: "Bank" });
