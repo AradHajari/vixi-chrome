@@ -275,6 +275,20 @@ it("whoever comes back, or has the next card, never sees what was there before",
   expect((await settle(session.look(ask({ card: 2 })))).picture?.data).toBe("next");
 });
 
+it("whoever comes back after a moment hears first that the user has the tab now", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1");
+  expect((await settle(session.look(ask()))).picture).toBeDefined();
+  // The next picture is long in coming.
+  tabs.gate = new Promise((r) => setTimeout(r, 1000));
+  await settle(session.look(ask({ left: "scrolled" })));
+  tabs.set("t", "held");
+  await pass(50);
+  const answer = await settle(session.look(ask()));
+  expect(answer).toMatchObject({ state: "held" });
+  expect(answer.picture).toBeUndefined();
+});
+
 it("shows nobody a picture from before without having looked again", async () => {
   const { tabs, session, work } = start();
   await work("t");

@@ -345,8 +345,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
 
     /** For the live preview, if the call works in a tab. */
     const isWork = tool === "browser.open" || (opts.tabArg !== false && tool !== "browser.close");
-    const seen =
-      views && sessionId && isWork ? { views, sessionId, call: views.call() } : undefined;
+    const seen = views && sessionId && isWork ? { views, call: views.call(sessionId) } : undefined;
 
     /** Remembers which tabs the session has since `turn`. The numbers are from the run that the browser is in. */
     const record = (p: Args, o: ToolOutcome, turn: number) => {
@@ -364,7 +363,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         if (tool === "browser.open") its.open(tab, turn);
         its.use(tab, turn);
       }
-      seen?.views.did(seen.sessionId, deviceId, worked, seen.call);
+      seen?.views.did(deviceId, worked, seen.call);
       // Last: a batch can have worked in a tab that is gone by its end.
       for (const tab of gone) its.forget(tab);
     };
@@ -384,7 +383,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       // Then nothing is sent, so nothing has been tried.
       if (signal?.aborted) throw new ToolCallError("cancelled", `${tool} was cancelled.`);
       const enter = (tab: number, step?: number) =>
-        seen?.views.start(seen.sessionId, deviceId, tab, seen.call, step);
+        seen?.views.start(deviceId, tab, seen.call, step);
       const first = opts.startsIn ?? tab;
       if (first !== undefined) enter(first, 0);
       if (!opts.mean) target.mean();

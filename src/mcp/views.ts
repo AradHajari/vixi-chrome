@@ -2,7 +2,7 @@
 // is known. A tab belongs to the connection that used it last, and only that one may look at it.
 import { randomUUID } from "node:crypto";
 import type { Listing, Look, View, Wish } from "../preview/session.ts";
-import { type Bridge, isRecord, type Tab } from "./bridge";
+import { type Bridge, isRecord, type Tab, type Work } from "./bridge";
 
 /** When a call went to a tab, and its place among all of them. */
 interface Entry {
@@ -19,13 +19,17 @@ interface Visit {
   readonly run: string;
   /** The last one of a call that has gone through there. None: the first call is still under way. */
   last?: Entry;
-  /** The last ones of the calls under way there. If all fail and none has gone through, it was never there. */
+  /**
+   * The last ones of all calls under way there, other connections' too. If its own all fail and none has gone through, it was
+   * never there.
+   */
   readonly now: Map<Call, Entry>;
-  /** It was in the list when the browser was last there. */
+  /** It was to be seen, or the user had it, when the browser was last there. */
   isThere: boolean;
-  /** What it was called, and its state, when they could last be seen. */
+  /** What it was called when that could last be seen. */
   title: string;
-  state: View["state"];
+  /** Who had it when it was last heard of. Nobody: Vixi has let go of it. */
+  work?: Work | undefined;
 }
 
 /** Tabs remembered over all connections. */
@@ -36,6 +40,7 @@ const STATES = new Set(["held", "private", "gone", "busy"]);
 
 /** One call, from its start, and where each step of it went. One that is no batch is a single step. */
 export interface Call extends Entry {
+  readonly session: string;
   readonly steps: Map<number, Entry & { readonly key: string }>;
 }
 
@@ -46,47 +51,57 @@ export interface Step {
 }
 
 const keyOf = (device: string, tab: number) => `${device}/${tab}`;
+const isOwn = ({ session }: Visit, call: Call) => call.session === session;
+/** Another connection's call is under way there: what is to be seen now may be its work. */
+const isShared = (visit: Visit) => [...visit.now.keys()].some((call) => !isOwn(visit, call));
 /** The tab that a call went to last is where the agent is. */
-const latestOf = ({ last, now }: Visit): Entry =>
-  [...now.values()].reduce((a, b) => (b.number > a.number ? b : a), last ?? { number: 0, at: 0 });
+const latestOf = (visit: Visit): Entry =>
+  [...visit.now]
+    .flatMap(([call, entry]) => (isOwn(visit, call) ? [entry] : []))
+    .reduce((a, b) => (b.number > a.number ? b : a), visit.last ?? { number: 0, at: 0 });
 
 export class Views {
   private readonly visits = new Map<string, Visit>();
   private readonly awaySince = new Map<string, number>();
   private count = 0;
 
-  constructor(private readonly bridge: Bridge) {}
+  constructor(private readonly bridge: Bridge) {
+    // Not only when somebody asks: a tab may be taken over and closed between two questions.
+    bridge.onTabs = (device) => {
+      for (const visit of this.visits.values()) if (visit.device === device) this.hear(visit);
+    };
+  }
 
   /** A call that starts now. */
-  call(): Call {
-    return { ...this.next(), steps: new Map() };
+  call(session: string): Call {
+    return { ...this.next(), session, steps: new Map() };
   }
 
   /**
    * A step of a call starts in a tab. If nobody has it, it can be seen from now on, should the browser let the call work
    * there.
    */
-  start(session: string, device: string, tab: number, call: Call, step?: number): void {
+  start(device: string, tab: number, call: Call, step?: number): void {
     const entry = this.next();
     if (step !== undefined) call.steps.set(step, { ...entry, key: keyOf(device, tab) });
-    const visit = this.at(device, tab) ?? this.open(session, device, tab);
-    if (visit?.session === session) visit.now.set(call, entry);
+    const visit = this.at(device, tab) ?? this.open(call.session, device, tab);
+    visit?.now.set(call, entry);
   }
 
   /**
    * These steps of the call have gone through. Only that makes a tab its connection's own: another's too, unless that one
    * has been there later.
    */
-  did(session: string, device: string, steps: readonly Step[], call: Call): void {
+  did(device: string, steps: readonly Step[], call: Call): void {
     // A tab that the call has opened counts from its start, and a step that nobody has told of from the one before.
     let entry: Entry = call;
     for (const { tab, step } of steps) {
       const told = call.steps.get(step);
       if (told?.key === keyOf(device, tab)) entry = told;
       let visit = this.at(device, tab);
-      if (visit?.session !== session) {
+      if (visit?.session !== call.session) {
         if (visit?.last && entry.number < visit.last.number) continue;
-        visit = this.open(session, device, tab);
+        visit = this.open(call.session, device, tab, visit?.now);
       }
       if (!visit) continue;
       visit.now.delete(call);
@@ -100,8 +115,14 @@ export class Views {
 
   /** The call is over, whatever has become of it and of the browser. */
   end(call: Call): void {
-    for (const [key, { now, last }] of this.visits)
-      if (now.delete(call) && !now.size && !last) this.visits.delete(key);
+    for (const [key, visit] of [...this.visits]) {
+      const { device, tab, now, last } = visit;
+      if (!now.delete(call) || last || latestOf(visit).number) continue;
+      this.visits.delete(key);
+      // It was never there. Whoever else is has the tab now.
+      const [next] = now.keys();
+      if (next) this.open(next.session, device, tab, now);
+    }
   }
 
   private next(): Entry {
@@ -113,13 +134,16 @@ export class Views {
     return visit?.run === this.bridge.run(device) ? visit : undefined;
   }
 
-  private open(session: string, device: string, tab: number): Visit | undefined {
+  private open(
+    session: string,
+    device: string,
+    tab: number,
+    now: Visit["now"] = new Map(),
+  ): Visit | undefined {
     const run = this.bridge.canLook(device) ? this.bridge.run(device) : undefined;
     if (!run) return undefined;
-    const visit: Visit = {
-      ...{ id: randomUUID(), session, device, tab, run },
-      ...{ now: new Map(), isThere: false, title: "", state: "live" },
-    };
+    const id = randomUUID();
+    const visit: Visit = { id, session, device, tab, run, now, isThere: false, title: "" };
     this.keep(visit);
     return visit;
   }
@@ -136,6 +160,18 @@ export class Views {
     return this.bridge.run(device) === run ? this.bridge.tab(device, tab) : undefined;
   }
 
+  /** Notes what the browser, which is there, has said of the tab. */
+  private hear(visit: Visit): Tab | undefined {
+    const tab = this.tabOf(visit);
+    if (tab) visit.work = tab.work;
+    // The browser may be about to refuse the first call: then the tab was never this connection's.
+    visit.isThere = tab?.work === "on" || (!!tab?.work && !!visit.last);
+    // While somebody else has the tab, where they go in it is theirs.
+    if (tab?.work === "on" && !isShared(visit))
+      visit.title = tab.title.trim().slice(0, 200) || hostOf(tab.url);
+    return tab;
+  }
+
   list(session: string): Listing {
     const views: View[] = [];
     const closed: string[] = [];
@@ -150,15 +186,11 @@ export class Views {
         continue;
       }
       this.awaySince.delete(visit.device);
-      const tab = this.tabOf(visit);
-      if (!tab) closed.push(visit.id);
-      // The browser may be about to refuse the first call: then the tab was never this connection's.
-      visit.isThere = tab?.work === "on" || (!!tab?.work && !!visit.last);
-      if (!tab?.work || !visit.isThere) continue;
-      visit.state = tab.work === "on" ? "live" : tab.work;
-      // While the user has the tab, where they go in it is theirs.
-      if (tab.work === "on") visit.title = tab.title.trim().slice(0, 200) || hostOf(tab.url);
-      views.push({ ...viewOf(visit), ...(tab.bounds ? { bounds: tab.bounds } : {}) });
+      const tab = this.hear(visit);
+      // Of one that the user had, or that was private, no picture may stay, though it has been closed.
+      if (!tab && visit.work === "on") closed.push(visit.id);
+      if (!visit.isThere) continue;
+      views.push({ ...viewOf(visit), ...(tab?.bounds ? { bounds: tab.bounds } : {}) });
     }
     return { views, closed };
   }
@@ -178,6 +210,7 @@ export class Views {
     if (!visit) return { state: "busy" };
     // The browser says so sooner than it answers.
     if (!this.tabOf(visit)) return { state: "gone" };
+    if (isShared(visit)) return { state: "busy" };
     const args = { tab: visit.tab, ms, px, ...seen };
     const out = await this.bridge.invoke(visit.device, "browser.look", args, ms + 1000, signal);
     if (this.find(session, id) !== visit) {
@@ -186,6 +219,7 @@ export class Views {
       return { state: run && run !== visit.run ? "gone" : "busy" };
     }
     const r = out.ok && isRecord(out.result) ? out.result : {};
+    if (r.state === "live" && isShared(visit)) return { state: "busy" };
     if (r.state !== "live" || typeof r.hash !== "string") {
       // The extension of 1.5.0 calls one gone that it has only let go of.
       const isKnown = STATES.has(r.state as string) && (r.state !== "gone" || r.isClosed === true);
@@ -208,8 +242,8 @@ export class Views {
 }
 
 const viewOf = (visit: Visit): View => {
-  const { id, title, state } = visit;
-  return { id, kind: "tab", title, at: latestOf(visit).at, state };
+  const { id, title, work = "on" } = visit;
+  return { id, kind: "tab", title, at: latestOf(visit).at, state: work === "on" ? "live" : work };
 };
 
 function hostOf(url: string): string {

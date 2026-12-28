@@ -217,6 +217,8 @@ export class Bridge {
   private rpc: RpcRoute | null = null;
   /** Whoever waits for a browser to connect, or to say which tabs it has. */
   private waiters = new Set<() => void>();
+  /** A browser has said which tabs it has. */
+  onTabs?: (deviceId: string) => void;
 
   constructor(private o: BridgeOptions) {
     this.server = createServer((req, res) => void this.http(req, res));
@@ -595,6 +597,7 @@ export class Bridge {
       if (m.method === "tabs.update") {
         l.tabs = (Array.isArray(p.tabs) ? p.tabs : []).flatMap((t) => toTab(t) ?? []);
         if (typeof p.run === "string") l.run = p.run;
+        if (this.live.get(deviceId) === l) this.onTabs?.(deviceId);
         this.wake();
         return;
       }

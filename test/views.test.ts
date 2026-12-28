@@ -40,12 +40,12 @@ const browser = () => {
   const views = new Views(bridge);
   /** One call: its steps go to tabs, one after the other, and those named at its end have gone through. */
   const start = (session: string) => {
-    const call = views.call();
+    const call = views.call(session);
     const tabs: number[] = [];
-    const go = (id: number) => views.start(session, "d", id, call, tabs.push(id) - 1);
+    const go = (id: number) => views.start("d", id, call, tabs.push(id) - 1);
     const end = (...done: number[]) => {
       const steps = done.map((step) => ({ tab: tabs[step]!, step }));
-      views.did(session, "d", steps, call);
+      views.did("d", steps, call);
       views.end(call);
     };
     return { call, go, end };
@@ -151,9 +151,9 @@ it("ends in the tab of the last step that has gone through", () => {
 it("knows of every call that is under way in a tab", () => {
   const { state, tab, list, views } = browser();
   state.tabs = [tab(1, "One", "on")];
-  const [slow, quick] = [views.call(), views.call()];
-  views.start("a", "d", 1, slow);
-  views.start("a", "d", 1, quick);
+  const [slow, quick] = [views.call("a"), views.call("a")];
+  views.start("d", 1, slow);
+  views.start("d", 1, quick);
   views.end(quick);
   expect(list("a")).toMatchObject([{ title: "One" }]);
   views.end(slow);
@@ -163,8 +163,8 @@ it("knows of every call that is under way in a tab", () => {
 it("forgets a tab of a call that ended with the connection", () => {
   const { state, tab, list, views } = browser();
   state.tabs = [tab(1, "One", "on")];
-  const call = views.call();
-  views.start("a", "d", 1, call);
+  const call = views.call("a");
+  views.start("d", 1, call);
   const [before] = list("a");
   state.run = undefined;
   expect(list("a")).toEqual([before]);
@@ -179,8 +179,8 @@ it("a call that failed does not make its tab the latest again", () => {
   use("a", 1);
   const { at } = list("a")[0]!;
   vi.advanceTimersByTime(1000);
-  const failing = views.call();
-  views.start("a", "d", 1, failing);
+  const failing = views.call("a");
+  views.start("d", 1, failing);
   expect(list("a")[0]!.at).toBe(at + 1000);
   views.end(failing);
   expect(list("a")[0]!.at).toBe(at);
@@ -257,6 +257,44 @@ it("shows a tab to its own connection alone, and nothing that came after it chan
     return { state: "live", hash: "h", sharp: false, data: "x" };
   };
   expect(await views.look("a", id, { ms: 100, px: 800 })).toEqual({ state: "busy" });
+});
+
+it("shows nothing of what another connection may be doing in its tab", async () => {
+  const { state, tab, start, use, list, views } = browser();
+  state.tabs = [tab(1, "Shop", "on"), tab(2, "Two", "on")];
+  use("a", 1);
+  const { id } = list("a")[0]!;
+  state.answer = async () => ({ state: "live", hash: "h", sharp: true });
+  const look = () => views.look("a", id, { ms: 100, px: 800 });
+  expect(await look()).toMatchObject({ state: "live" });
+  const other = start("b");
+  // Also of a look that has begun before.
+  state.answer = async () => {
+    other.go(1);
+    return { state: "live", hash: "h", sharp: true };
+  };
+  expect(await look()).toEqual({ state: "busy" });
+  other.go(2);
+  state.tabs = [tab(1, "Mail", "on"), tab(2, "Two", "on")];
+  expect(await look()).toEqual({ state: "busy" });
+  expect(list("a")).toMatchObject([{ title: "Shop" }]);
+  // It has not been there after all.
+  other.end();
+  state.answer = async () => ({ state: "live", hash: "h", sharp: true });
+  expect(await look()).toMatchObject({ state: "live" });
+});
+
+it("goes from a call that failed to the next one that is there", () => {
+  const { state, tab, start, list } = browser();
+  state.tabs = [tab(1, "One", "on")];
+  const [first, second] = [start("a"), start("b")];
+  first.go(1);
+  second.go(1);
+  expect([list("a").length, list("b").length]).toEqual([1, 0]);
+  first.end();
+  expect([list("a").length, list("b").length]).toEqual([0, 1]);
+  second.end();
+  expect(list("b")).toEqual([]);
 });
 
 it("says of a tab that it was closed only when it was, not while the extension sleeps", async () => {
@@ -342,13 +380,13 @@ it("a step in the tab of the one before counts too", () => {
 it("knows the last tab of a batch also from an extension that does not say where it goes", () => {
   const { state, tab, list, views } = browser();
   state.tabs = [tab(1, "One", "on"), tab(2, "Two", "on")];
-  const batch = views.call();
-  views.start("a", "d", 1, batch, 0);
+  const batch = views.call("a");
+  views.start("d", 1, batch, 0);
   // The one of 1.5.0 names the tab and not the step.
-  views.start("a", "d", 2, batch);
+  views.start("d", 2, batch);
   expect(list("a").at(-1)!.title).toBe("Two");
   const steps = [1, 2].map((tab, step) => ({ tab, step }));
-  views.did("a", "d", steps, batch);
+  views.did("d", steps, batch);
   views.end(batch);
   expect(list("a").map((view) => view.title)).toEqual(["One", "Two"]);
 });
@@ -384,16 +422,29 @@ it("says which tabs were closed, and which are only somebody else's now", () => 
   const { state, tab, use, views } = browser();
   state.tabs = [tab(1, "One", "on"), tab(2, "Two", "on"), tab(3, "Three", "on")];
   for (const id of [1, 2, 3]) use("a", id);
-  const [one, two, three] = views.list("a").views.map(({ id }) => id);
+  const [one] = views.list("a").views.map(({ id }) => id);
   // The first is closed, the second the user's again, and the third another connection's.
   state.tabs = [tab(2, "Two"), tab(3, "Three", "on")];
   use("b", 3);
   expect(views.list("a")).toEqual({ views: [], closed: [one] });
   state.run = undefined;
-  expect(views.list("a").closed).not.toContain(two);
+  expect(views.list("a").closed).toEqual([]);
   state.run = "run 2";
-  expect(views.list("a").closed).toEqual([one, two]);
-  expect(views.list("a").closed).not.toContain(three);
+  expect(views.list("a").closed).toEqual([one]);
+});
+
+it("does not call a tab closed that the user had first, also when nobody has asked meanwhile", () => {
+  for (const work of ["on", "held", "private", undefined] as const) {
+    const { state, tab, use, views, bridge } = browser();
+    state.tabs = [tab(1, "One", "on")];
+    use("a", 1);
+    const [{ id } = { id: "" }] = views.list("a").views;
+    state.tabs = [tab(1, "One", work)];
+    bridge.onTabs!("d");
+    state.tabs = [];
+    bridge.onTabs!("d");
+    expect(views.list("a")).toEqual({ views: [], closed: work === "on" ? [id] : [] });
+  }
 });
 
 it("knows that a tab was closed without waiting for the browser, and only then", async () => {

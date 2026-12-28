@@ -407,7 +407,8 @@ export class PreviewSession {
     if (ask.left) viewer.until = 0;
     if (ask.card === undefined || ask.card === this.card) this.viewers.set(ask.viewer, viewer);
     if (this.viewers.size > VIEWERS) this.viewers.delete(this.viewers.keys().next().value!);
-    this.changed();
+    // Whoever comes back hears first what has happened meanwhile.
+    this.changed(ask.card !== undefined && start > viewer.until);
     await this.refresh();
     while (viewer.ask === ask && !ask.left && !signal?.aborted) {
       const answer = this.answer(ask, start);
