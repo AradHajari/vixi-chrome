@@ -131,6 +131,30 @@ it("keeps no picture of a tab the user had when it was closed", async () => {
   chat.change(undefined);
 });
 
+it("knows that a tab was closed, and not taken by the user, also while the browser lists its tabs", async () => {
+  await opened("form");
+  await app.worker.evaluate(async () => {
+    const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    const { getAll } = chrome.windows;
+    const isGone = new Promise<void>((go) => chrome.tabs.onRemoved.addListener(() => go()));
+    let lists = 0;
+    // The list under way is done when the tab has just gone, and the one after it a while later.
+    chrome.windows.getAll = (async () => {
+      await isGone;
+      if (lists++) await sleep(1000);
+      chrome.windows.getAll = getAll;
+      return getAll();
+    }) as typeof getAll;
+    const tabs = await chrome.tabs.query({ title: "Fixture form" });
+    const other = await chrome.tabs.create({ active: false });
+    await sleep(600);
+    await chrome.tabs.remove(Math.max(...tabs.map(({ id }) => id!)));
+    await sleep(1000);
+    await chrome.tabs.remove(other.id!);
+  });
+  await until(async () => (await status()) === "Idle", 1000);
+});
+
 it("keeps the small pictures for as long as answers come, however slowly", async () => {
   await opened("form", "widgets", "moving");
   await showAll(card);

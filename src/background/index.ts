@@ -148,16 +148,18 @@ const browserRun = (async () => {
 let sentTabs = "";
 async function sendTabs(force = false): Promise<void> {
   if (!node.conn?.isOpen) return;
-  const mine = await workspace.ownedIds();
-  const tabs = await allKnownTabs(mine);
+  const run = await browserRun;
   const windows = (await chrome.windows?.getAll().catch(() => undefined)) ?? [];
+  const mine = await workspace.ownedIds();
+  // Last: of a tab that is closed meanwhile it would look as if Vixi had let go of it, and the user had it.
+  const tabs = await allKnownTabs(mine);
   /** Where on the screen a tab is that is the one on top in its window. */
   const boundsOf = (t: chrome.tabs.Tab) => {
     const w = t.active ? windows.find(({ id }) => id === t.windowId) : undefined;
     return w && w.state !== "minimized" ? { bounds: [w.left, w.top, w.width, w.height] } : {};
   };
   const params = {
-    run: await browserRun,
+    run,
     tabs: tabs
       .filter((t) => t.id != null)
       .map((t) => ({
