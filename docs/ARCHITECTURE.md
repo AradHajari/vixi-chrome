@@ -50,8 +50,9 @@ The stdio process reads uploads itself, with its own working directory, permissi
 only a [restricted environment](../SECURITY.md#pairing-and-local-processes).
 
 **Routing.** Each session has a current tab per browser. If it is gone **before dispatch**, the server tries the
-session's other owned tabs, most recent first, then returns `no_tab`. A tab that closes during a call is never swapped
-for another. Any session can use a tab it names.
+session's other owned tabs, most recent first, then returns `no_tab`. If Vixi has closed it by itself, the agent does not
+know yet: the call fails with `tab_expired`, and the session has no current tab until the agent names or opens one. A tab
+that closes during a call is never swapped for another. Any session can use a tab it names.
 
 **Order** ([`lanes.ts`](../src/mcp/lanes.ts)). Within a session, calls naming different tab IDs run in parallel and
 calls for one tab take turns. A call that relies on the current tab waits for earlier tab work and holds up later calls.
@@ -90,17 +91,18 @@ Among equals, the current tab's window wins. Incognito, popup and app windows ne
 the same. It stops being spare, for good, as soon as
 
 - the agent uses any tool there but those that read, scroll, hover, wait or go to another address;
-- a script of the agent's does more than read. Chrome itself finds that out: it first runs the script with
-  `throwOnSideEffect`, which stops it before it changes anything. One that waits for something counts as more, too;
+- a script of the agent's does more than read. Chrome itself finds that out: it runs the script with `throwOnSideEffect`,
+  which stops it before it changes anything or waits for something. If it is stopped, the tab is no longer spare, and only
+  then the script runs without that;
 - another session uses the tab;
-- the user has it in front, pins it, moves it out of the group, or it plays sound.
+- the user has it in front, pins it or moves it to another group or none, or it plays sound, if only for a moment.
 
 Every half minute the workspace closes the spare tabs that have not been used for 5 minutes and whose session has used
 another tab of its own since. The last one of a session closes after 30 minutes. Their pages cannot ask to stay open, since
 Chrome allows that only after a click or a key, or a script that runs as if there had been one, and all of those end being
 spare. Tabs that pages open, and those of a server that does not name the session, are never spare.
 
-An agent that names one of the last 50 closed tabs is told so, with the address to open again. Any tab that is not spare
+An agent that names one of the last 50 closed tabs gets `tab_expired`, with the address to open again. Any tab that is not spare
 leaves the group after 30 unused minutes and stays open. (Chrome saves a group that is still there when its window closes,
 and shows it in the bookmarks bar.) After a restart of the browser or an update of the extension nobody knows what the tabs
 in the group were for, so they too only leave it. While Vixi is paused or disconnected it touches no tab.

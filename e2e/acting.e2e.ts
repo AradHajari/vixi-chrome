@@ -605,25 +605,38 @@ it("closes the tabs that were only read, and none that something was done in", a
     return mine.filter((id) => ids.includes(id));
   };
 
-  // Six minutes later: Chrome has stopped the service worker meanwhile, as it does with one that has nothing to do.
   const page = await vixi.ctx.newPage();
   await page.goto(vixi.worker.url().replace(/[^/]*$/, "popup.html"));
   const cdp = await vixi.ctx.newCDPSession(page);
   await cdp.send("ServiceWorker.enable");
-  await cdp.send("ServiceWorker.stopAllWorkers");
-  await page.evaluate(async () => {
-    const { vixiWorkspace: saved } = await chrome.storage.session.get("vixiWorkspace");
-    for (const tab of (saved as { tabs: { lastCall: number }[] }).tabs) tab.lastCall -= 6 * 60_000;
-    await chrome.storage.session.set({ vixiWorkspace: saved });
-  });
-  await until(async () => {
-    await page.evaluate(() => chrome.alarms.create("vixi-watchdog", { when: Date.now() + 10 }));
-    return !(await left().catch(() => mine)).includes(asks);
-  });
+  /** Chrome stops the service worker meanwhile, as it does with one that has nothing to do. */
+  const later = async (minutes: number, closes: string) => {
+    await cdp.send("ServiceWorker.stopAllWorkers");
+    await page.evaluate(async (ms) => {
+      const { vixiWorkspace: saved } = await chrome.storage.session.get("vixiWorkspace");
+      for (const tab of (saved as { tabs: { lastCall: number }[] }).tabs) tab.lastCall -= ms;
+      await chrome.storage.session.set({ vixiWorkspace: saved });
+    }, minutes * 60_000);
+    await until(async () => {
+      await page.evaluate(() => chrome.alarms.create("vixi-watchdog", { when: Date.now() + 10 }));
+      return !(await left().catch(() => mine)).includes(closes);
+    });
+  };
+  await later(6, asks);
   expect(await left()).toEqual([changed, waited, typed, last]);
   const gone = await vixi.call("chrome_snapshot", { tab: read });
-  expect(textOf(gone)).toMatch(/Vixi closed it.*chrome_open: \S+\/form\?read$/);
-  for (const id of [changed, waited, typed, last]) await vixi.ok("chrome_close", { tab: id });
+  expect(textOf(gone)).toMatch(/^tab_expired: .*chrome_open: \S+\/form\?read$/);
+
+  await later(31, last);
+  expect(await left()).toEqual([changed, waited, typed]);
+  // What is meant for the one that has gone must not end up in the one before.
+  const type = { action: "type", name: "Name", text: "1234" };
+  expect(textOf(await vixi.call("chrome_act", type))).toMatch(/^tab_expired: /);
+  expect(textOf(await vixi.call("chrome_act", type))).toMatch(/^no_tab: no tab given/);
+  const name = { expression: "document.querySelector('#name').value", tab: typed };
+  expect(json(await vixi.ok("chrome_evaluate", name)).value).toBe("Arad");
+  for (const id of [changed, waited, typed]) await vixi.ok("chrome_close", { tab: id });
+  await vixi.ok("chrome_snapshot", { tab });
   await page.close();
 });
 

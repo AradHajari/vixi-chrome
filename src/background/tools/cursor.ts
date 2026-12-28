@@ -156,7 +156,7 @@ export async function aim(
   const { labelKey, labelArg, dir } = cursorLabel(kind, args, at ?? {});
   const point = at?.x != null && at.y != null ? { x: at.x, y: at.y } : {};
   const ms = await d.workspace
-    .cursor(t.id, {
+    .cursor(t.id, ctx.session, {
       action: mouseAction(kind, args),
       labelKey,
       ...(labelArg ? { labelArg } : {}),
@@ -193,8 +193,7 @@ const FOLLOW_MS = 40;
 
 /** Moves the cursor along with the real pointer, if anybody can see it. */
 export async function follower(
-  d: ToolDeps,
-  tabId: number,
+  { d, t: { id: tabId }, ctx }: Scope,
   labelKey: CursorKey,
 ): Promise<(p: { x: number; y: number }, force?: boolean) => void> {
   const shown = await isShown(tabId);
@@ -204,7 +203,7 @@ export async function follower(
     if (!shown || (!force && now - last < FOLLOW_MS)) return;
     last = now;
     void d.workspace
-      .cursor(tabId, { action: "drag", labelKey, x: p.x, y: p.y, live: true })
+      .cursor(tabId, ctx.session, { action: "drag", labelKey, x: p.x, y: p.y, live: true })
       .catch(() => 0);
   };
 }
@@ -230,9 +229,14 @@ const REPEAT_MS = 5000;
 export const STILL_AFTER_MS = 4000;
 
 /** Shows what a step is doing until the function it returns is called. An action says it at the cursor, not here. */
-export function showStatus(d: ToolDeps, tabId: number, tool: string): () => void {
+export function showStatus(
+  d: ToolDeps,
+  tabId: number,
+  session: string | undefined,
+  tool: string,
+): () => void {
   const key = STATUS[tool] ?? "stillWorking";
-  const say = (k?: CursorKey) => void d.workspace.status(tabId, k).catch(() => undefined);
+  const say = (k?: CursorKey) => void d.workspace.status(tabId, session, k).catch(() => undefined);
   let said = false;
   let timer: ReturnType<typeof setTimeout>;
   const show = () => {

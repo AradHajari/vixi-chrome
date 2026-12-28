@@ -98,16 +98,23 @@ interface Evaluated {
 }
 
 /**
- * Whether a script only reads, as Chrome itself finds: it runs it up to its first side effect. In a block, since a `const`
- * would count as one and stay in the page. A promise, which comes as {}, may still have something to do.
+ * What a script answers, if it only reads. Chrome itself finds out: it runs it no further than to its first side effect, and
+ * waiting for something counts as one. In a block, since a `const` would count too, and stay in the page. Nothing for one
+ * that fails, or answers with what cannot be sent as it is: a promise comes as {}.
  */
-async function onlyReads(cdp: CdpManager, tabId: number, expression: string): Promise<boolean> {
-  const { result, exceptionDetails } = await cdp.send<Evaluated>(tabId, "Runtime.evaluate", {
-    expression: `{${pageGuardPrefix()}${expression}\n}`,
-    returnByValue: true,
-    throwOnSideEffect: true,
-  });
-  return !exceptionDetails && JSON.stringify(result.value) !== "{}";
+async function readWith(
+  cdp: CdpManager,
+  tabId: number,
+  expression: string,
+): Promise<Evaluated | undefined> {
+  const params = { returnByValue: true, throwOnSideEffect: true };
+  const r = await cdp
+    .send<Evaluated>(tabId, "Runtime.evaluate", {
+      expression: `{${pageGuardPrefix()}${expression}\n}`,
+      ...params,
+    })
+    .catch(() => undefined);
+  return r?.exceptionDetails || JSON.stringify(r?.result.value) === "{}" ? undefined : r;
 }
 
 export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
@@ -163,7 +170,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
             session: ctx.session,
           });
           createdId = created.id!;
-          workspace.say(createdId, words);
+          workspace.say(createdId, ctx.session, words, Infinity);
           return createdId;
         },
         { signal: ctx.signal, usable: (id) => isUsable(d, id) },
@@ -184,8 +191,8 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       await leaveBlocked(d, now, createdId, true); // a script of the page may have gone on to another address
       const res = { ...tabInfo(now, createdId), opened: true, group: GROUP_TITLE };
       const out = await decorate(d, createdId, res, true, requestsSince(d, createdId, 0));
-      workspace.say(createdId, words, LABEL_MS);
-      workspace.leave(createdId, true);
+      workspace.hasDone(createdId, ctx.session);
+      workspace.leave(createdId, ctx.session, true);
       if (args.snapshot !== true) return out;
       return { ...(out as object), snapshot: await outline(all, { tab: createdId }, ctx) };
     },
@@ -465,8 +472,6 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           s,
           "evaluate",
           async (commit) => {
-            const isRead = workspace.isSpare(id) && (await onlyReads(cdp, id, expression));
-            if (!isRead) workspace.keep(id);
             const run = async (plan: { expression: string; repl: boolean }) => {
               s.signal.throwIfAborted();
               commit();
@@ -475,8 +480,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
                 expression: pageGuardPrefix() + plan.expression,
                 returnByValue: !plan.repl,
                 awaitPromise: true,
-                // As after a click, a page could then ask before it is closed.
-                userGesture: !isRead,
+                userGesture: true,
                 ...(plan.repl ? { replMode: true } : {}),
               });
               const { objectId } = r.result;
@@ -495,9 +499,13 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
                     void cdp.send(id, "Runtime.releaseObject", { objectId }).catch(() => undefined),
                 );
             };
-            let r = await run(scriptPlan(expression));
-            if (isIllegalReturn(r.exceptionDetails?.exception?.description))
-              r = await run(scriptPlan(expression, true));
+            let r = workspace.isSpare(id) ? await readWith(cdp, id, expression) : undefined;
+            if (!r) {
+              workspace.keep(id);
+              r = await run(scriptPlan(expression));
+              if (isIllegalReturn(r.exceptionDetails?.exception?.description))
+                r = await run(scriptPlan(expression, true));
+            }
             if (r.exceptionDetails) {
               if ((r.exceptionDetails.exception?.description ?? "").includes(PAGE_GUARD_ERROR))
                 throw blockedError();

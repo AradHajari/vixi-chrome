@@ -68,10 +68,12 @@ export interface TabRecord {
 interface PersistedWorkspace {
   currentTabId: number | null;
   tabs: TabRecord[];
-  /** The tabs that Vixi closed by itself, and where they were. */
-  closed?: [tabId: number, url: string][];
+  closed?: Closed[];
   strays?: Strays;
 }
+
+/** A tab that Vixi closed by itself, where it was, and whether that is all of the address. */
+type Closed = [tabId: number, url: string, isWhole: boolean];
 
 /** The tabs that were in the group when the browser or the extension started: nobody knows any more what they are for. */
 interface Strays {
@@ -80,10 +82,12 @@ interface Strays {
 }
 
 interface EnterOptions {
-  owned?: boolean;
   focus?: boolean;
-  spare?: boolean;
   session?: string;
+  /** Vixi opens this tab just now, or one of its tabs has. */
+  opened?: chrome.tabs.Tab;
+  /** Nothing has happened in that one yet. */
+  spare?: boolean;
 }
 
 interface OpenOptions {
@@ -166,10 +170,17 @@ async function showInstead(prev: number, opened: number): Promise<void> {
   }).catch(() => undefined);
 }
 
+/** While the user drags a tab, Chrome may not say. */
+const isGone = (tabId: number) =>
+  chrome.tabs.get(tabId).then(
+    () => false,
+    (e: unknown) => !isTabsLocked(e),
+  );
+
 export class Workspace {
   private recs = new Map<number, TabRecord>();
   private currentTabId: number | null = null;
-  private closed: [tabId: number, url: string][] = [];
+  private closed: Closed[] = [];
   /** A spare tab is being closed. */
   private closing: Promise<void> = Promise.resolve();
   /** undefined: not looked for yet. */
@@ -193,8 +204,8 @@ export class Workspace {
   private bareUntil = new Map<number, number>();
   /** Where the agent's cursor is in each tab: on the next page that loads it goes on from there. */
   private cursorAt = new Map<number, { x: number; y: number }>();
-  /** What the agent is doing in each tab, as the page says it, and until when that counts: for the live preview. */
-  private said = new Map<number, { words: string; until: number }>();
+  /** What an agent is doing in each tab, as the page says it, and until when that counts: for that one's live preview. */
+  private said = new Map<number, { words: string; session: string | undefined; until: number }>();
 
   constructor(
     private kv: KV,
@@ -213,9 +224,7 @@ export class Workspace {
       this.strays = saved?.strays;
       if (saved && Array.isArray(saved.tabs)) {
         for (const r of saved.tabs) {
-          try {
-            await chrome.tabs.get(r.tabId);
-          } catch {
+          if (await isGone(r.tabId)) {
             pruned = true;
             continue;
           }
@@ -307,13 +316,13 @@ export class Workspace {
     try {
       return await chrome.tabs.get(id);
     } catch {
-      const [, url] = this.closed.find(([tabId]) => tabId === id) ?? [];
-      if (url === undefined)
+      const closed = this.closed.find(([tabId]) => tabId === id);
+      if (!closed)
         throw new ToolError("no_tab", `no tab ${id} (it may have been closed; list tabs again)`);
-      const isWhole = !/\[redacted\]|…$/.test(url);
+      const [, url, isWhole] = closed;
       throw new ToolError(
-        "no_tab",
-        `no tab ${id}: Vixi closed it, as it had only been read and was not used for a while. If you still need the page, open it again with chrome_open: ${url}${isWhole ? "" : " (parts of the address are left out here)"}`,
+        "tab_expired",
+        `Vixi closed tab ${id}, as it had only been read and was not used for a while. To go on in another tab, pass its id as \`tab\`. To see this page again, open it with chrome_open: ${url}${isWhole ? "" : " (parts of the address are left out here)"}`,
       );
     }
   }
@@ -338,10 +347,10 @@ export class Workspace {
       if (e instanceof ToolError) throw e;
       throw new ToolError("invalid", `could not open ${url}: ${e.message}`);
     });
-    const id = created.id!;
-    const spare = !created.active && opts.session !== undefined;
-    await this.enter(id, { owned: true, focus: foreground, spare, session: opts.session });
-    await this.setCurrent(id);
+    const { session } = opts;
+    const spare = !created.active && session !== undefined;
+    await this.enter(created.id!, { opened: created, focus: foreground, spare, session });
+    await this.setCurrent(created.id!);
     return created;
   }
 
@@ -433,7 +442,7 @@ export class Workspace {
     const prev = this.recs.get(tabId);
     const wasAttached = prev?.attached === true;
     const wasIdle = prev?.state === "idle";
-    const rec = await this.ensureRecord(tabId, !!opts.owned);
+    const rec = await this.ensureRecord(tabId, opts.opened, opts.spare);
     this.refuseIfHeld(rec);
 
     rec.state = "active";
@@ -442,27 +451,25 @@ export class Workspace {
     rec.lastCall = this.now();
     if (prev && prev.session !== opts.session) {
       this.keep(tabId); // whoever opened it may come back to it
-      this.said.delete(tabId);
       rec.usedAt = undefined;
     }
     rec.session = opts.session;
-    if (opts.spare) rec.spare = true;
     this.cdp.pin(tabId);
     this.schedule(rec);
 
     if (!wasAttached && opts.focus) await this.focusTab(tabId);
     if (!wasAttached || wasIdle) await this.pushOverlay(tabId);
     void this.cdp.ensure(tabId);
-    if (!wasAttached || wasIdle || opts.owned) await this.persist();
+    if (!wasAttached || wasIdle || opts.opened) await this.persist();
     return { attachedNow: !wasAttached };
   }
 
-  /** The call is over, and `isOk` if it went well. */
-  leave(tabId: number, isOk = false): void {
+  /** A call of that session is over, and `isOk` if it went well. */
+  leave(tabId: number, session?: string, isOk = false): void {
     const rec = this.recs.get(tabId);
     if (!rec?.attached || rec.until) return; // a hold runs from the moment the user pressed the button
     rec.lastCall = this.now();
-    if (isOk) rec.usedAt = rec.lastCall;
+    if (isOk && rec.session === session) rec.usedAt = rec.lastCall;
     this.schedule(rec);
     void this.save();
   }
@@ -546,7 +553,7 @@ export class Workspace {
   // ------------------------------------------------------------------ explicit user controls (pill buttons)
   async stop(tabId: number): Promise<void> {
     await this.load();
-    const rec = await this.ensureRecord(tabId, false);
+    const rec = await this.ensureRecord(tabId);
     this.changeHands(tabId);
     rec.state = "stopped";
     rec.attached = true;
@@ -678,70 +685,91 @@ export class Workspace {
     if (rec && !rec.until) rec.lastCall = this.now();
   }
 
-  /** What fails, as while the user drags a tab, has its turn again in the next sweep. */
+  /**
+   * What fails, as while the user drags a tab, has its turn again in the next sweep. A call, the user or Pause may come
+   * whenever Chrome is asked something: whether a tab may be touched is looked at right before that, with no wait between.
+   */
   private async tidy(isOn: () => boolean): Promise<void> {
-    for (const rec of [...this.recs.values()]) {
-      if (!isOn()) return;
-      const isUnused = !rec.attached && this.now() - rec.lastCall >= UNGROUP_MS;
-      if (this.isOver(rec)) await this.close(rec, isOn).catch(() => undefined);
-      else if (isUnused && rec.owned && !rec.loose) await this.ungroup(rec);
-    }
-    if (isOn()) await this.ungroupStrays().catch(() => undefined);
+    // One that has gone without a word is nobody's last tab.
+    for (const id of [...this.recs.keys()]) if (await isGone(id)) await this.onTabRemoved(id);
+
+    for (const rec of [...this.recs.values()])
+      await (rec.spare ? this.close(rec, isOn) : this.ungroup(rec, isOn)).catch(() => undefined);
+    await this.ungroupStrays(isOn).catch(() => undefined);
+  }
+
+  private isUnused(rec: TabRecord, ms: number): boolean {
+    return !rec.attached && !this.isBusy(rec.tabId) && this.now() - rec.lastCall >= ms;
   }
 
   /** It is spare, and its agent has gone on to another one a while ago, or used none at all for longer. */
   private isOver(rec: TabRecord): boolean {
-    if (!rec.spare || rec.attached || this.isBusy(rec.tabId)) return false;
-    const unused = this.now() - rec.lastCall;
     const isNewer = (r: TabRecord) =>
       r.owned && r.session === rec.session && (r.usedAt ?? 0) > (rec.usedAt ?? 0);
-    return unused >= (([...this.recs.values()].some(isNewer) && CLOSE_MS) || UNGROUP_MS);
+    const isLast = ![...this.recs.values()].some(isNewer);
+    return !!rec.spare && this.isUnused(rec, isLast ? UNGROUP_MS : CLOSE_MS);
   }
 
   /** Its page cannot ask to stay open: Chrome lets it do so only once somebody has clicked or typed there. */
   private async close(rec: TabRecord, isOn: () => boolean): Promise<void> {
     const { tabId } = rec;
-    const groups = await chrome.tabGroups?.query({ title: GROUP_TITLE });
-    const tab = await chrome.tabs.get(tabId).catch(() => null);
-    if (!tab) return this.onTabRemoved(tabId); // nobody has said so
-    const isMoved = !!groups && !groups.some(({ id }) => id === tab.groupId);
+    if (!isOn() || !this.isOver(rec)) return;
+    const tab = await chrome.tabs.get(tabId);
+    const isMoved = !!chrome.tabGroups && !(await this.isInGroup(tab));
     if (tab.active || tab.pinned || tab.audible || isMoved) return this.keep(tabId);
-    // A call, the user or Pause may have come while Chrome was asked. From here on nothing waits.
     if (!isOn() || !this.isOver(rec)) return;
     const closing = chrome.tabs.remove(tabId);
     this.closing = closing.catch(() => undefined);
     await closing;
-    this.closed.push([tabId, redactUrl(tabUrl(tab))]);
+    const url = tabUrl(tab);
+    const shown = redactUrl(url);
+    this.closed.push([tabId, shown, shown === url]);
     this.closed.splice(0, this.closed.length - MAX_CLOSED);
     await this.onTabRemoved(tabId);
   }
 
-  private async ungroup(rec: TabRecord): Promise<void> {
+  private async ungroup(rec: TabRecord, isOn: () => boolean): Promise<void> {
+    const mayLeave = () => isOn() && rec.owned && !rec.loose && this.isUnused(rec, UNGROUP_MS);
+    if (!mayLeave()) return;
+    const isInGroup = await this.isInGroup(await chrome.tabs.get(rec.tabId));
+    if (!mayLeave()) return;
     rec.loose = true;
     try {
-      const { groupId } = await chrome.tabs.get(rec.tabId);
-      if (groupId >= 0 && (await chrome.tabGroups.get(groupId)).title === GROUP_TITLE)
-        await chrome.tabs.ungroup(rec.tabId);
-    } catch (e) {
-      if (isTabsLocked(e)) rec.loose = undefined; // the next sweep tries again
-      // Else there are no groups here, or the tab was closed.
+      if (isInGroup) await chrome.tabs.ungroup(rec.tabId);
+    } catch {
+      rec.loose = undefined;
     }
     await this.persist();
   }
 
+  /** Whether it is in Vixi's group, also in one that is only just being made and has no name yet. */
+  private async isInGroup({ groupId }: { groupId: number }): Promise<boolean> {
+    if (!chrome.tabGroups || groupId < 0) return false;
+    await Promise.all(this.groupingByWindow.values());
+    const group = await chrome.tabGroups.get(groupId).catch(() => null);
+    return group?.title === GROUP_TITLE;
+  }
+
   /** The group outlives the records when the browser or the extension restarts, and its tabs would stay in it for good. */
-  private async ungroupStrays(): Promise<void> {
+  private async ungroupStrays(isOn: () => boolean): Promise<void> {
     const { strays } = this;
     if (strays && (!strays.tabIds.length || this.now() - strays.since < UNGROUP_MS)) return;
     const mine = { title: GROUP_TITLE, color: GROUP_COLOR };
     const groups = (await chrome.tabGroups?.query(mine)) ?? [];
     const tabs = await Promise.all(groups.map(({ id }) => chrome.tabs.query({ groupId: id })));
-    const isStray = (id: number) => !this.recs.has(id) && (strays?.tabIds.includes(id) ?? true);
-    const tabIds = tabs.flatMap((all) => all.map((tab) => tab.id!)).filter(isStray);
-    if (strays && tabIds.length) await chrome.tabs.ungroup(tabIds as [number, ...number[]]);
-    // One that is in use has its turn later.
-    const left = strays ? strays.tabIds.filter((id) => this.recs.has(id)) : tabIds;
-    this.strays = { since: strays?.since ?? this.now(), tabIds: left };
+    const inGroup = tabs.flatMap((all) => all.map((tab) => tab.id!));
+    if (!isOn()) return;
+    if (!strays) {
+      const tabIds = inGroup.filter((id) => !this.recs.get(id)?.owned);
+      this.strays = { since: this.now(), tabIds };
+    } else {
+      // One that a call works in has its turn later.
+      const [now, later]: [number[], number[]] = [[], []];
+      for (const id of strays.tabIds) (this.recs.has(id) ? later : now).push(id);
+      const leaving = now.filter((id) => inGroup.includes(id));
+      if (leaving.length) await chrome.tabs.ungroup(leaving as [number, ...number[]]);
+      strays.tabIds = later;
+    }
     await this.save();
   }
 
@@ -768,7 +796,7 @@ export class Workspace {
     if (tab.active && prev != null && prev !== tab.id) {
       void showInstead(prev, tab.id);
     }
-    await this.enter(tab.id, { owned: true, session: opener.session }).catch(() => undefined);
+    await this.enter(tab.id, { opened: tab, session: opener.session }).catch(() => undefined);
   }
 
   async onTabRemoved(tabId: number): Promise<void> {
@@ -786,10 +814,12 @@ export class Workspace {
 
   /** A page loaded in a tab Vixi is using: show the indicator again. Runs for every tab in Chrome, so it leaves early. */
   async onTabUpdated(tabId: number, changeInfo: chrome.tabs.OnUpdatedInfo): Promise<void> {
-    // The user has pinned it or taken it out of its group, and may put it back.
-    if (changeInfo.pinned || changeInfo.groupId === -1) {
+    const { pinned, audible, groupId } = changeInfo;
+    // It may all be over by the next sweep: a sound, or the user has pinned or moved it and puts it back.
+    if (pinned || audible || groupId !== undefined) {
       if (!this.isLoaded) await this.load();
-      this.keep(tabId);
+      const isMoved = async () => groupId !== undefined && !(await this.isInGroup({ groupId }));
+      if (this.isSpare(tabId) && (pinned || audible || (await isMoved()))) this.keep(tabId);
     }
     if (changeInfo.status !== "loading" && changeInfo.status !== "complete") return;
     if (this.isLoaded && !this.recs.get(tabId)?.attached) return;
@@ -935,7 +965,7 @@ export class Workspace {
           if (!t || t.id == null) continue;
           if (isBlockedUrl(t.url) || isBlockedUrl(t.pendingUrl)) continue;
           const { session } = this.recs.get(openerId) ?? {};
-          await this.enter(t.id, { owned: true, session }).catch(() => undefined);
+          await this.enter(t.id, { opened: t, session }).catch(() => undefined);
           out.push({ tab: String(t.id), url: redactUrl(tabUrl(t)), title: t.title ?? "" });
         }
         return out;
@@ -944,10 +974,14 @@ export class Workspace {
   }
 
   // ------------------------------------------------------------------ adoption & serialized grouping
-  private ensureRecord(tabId: number, owned: boolean): Promise<TabRecord> {
+  private ensureRecord(
+    tabId: number,
+    opened?: chrome.tabs.Tab,
+    isSpare?: boolean,
+  ): Promise<TabRecord> {
     const existing = this.recs.get(tabId);
     if (existing) {
-      if ((owned && !existing.owned) || existing.loose) {
+      if ((opened && !existing.owned) || existing.loose) {
         existing.owned = true;
         existing.loose = undefined;
         void chrome.tabs
@@ -959,28 +993,34 @@ export class Workspace {
     }
     let inflight = this.entering.get(tabId);
     if (!inflight) {
-      inflight = this.createRecord(tabId, owned).finally(() => this.entering.delete(tabId));
+      inflight = this.createRecord(tabId, opened, isSpare).finally(() =>
+        this.entering.delete(tabId),
+      );
       this.entering.set(tabId, inflight);
     }
     return inflight;
   }
 
-  private async createRecord(tabId: number, owned: boolean): Promise<TabRecord> {
-    let tab: chrome.tabs.Tab;
-    try {
-      tab = await chrome.tabs.get(tabId);
-    } catch {
-      throw new ToolError("no_tab", `no tab ${tabId}`);
-    }
+  /** For one that was just opened there is no wait before the record: what the user does there from now on counts. */
+  private async createRecord(
+    tabId: number,
+    opened?: chrome.tabs.Tab,
+    isSpare?: boolean,
+  ): Promise<TabRecord> {
+    if (!opened)
+      await chrome.tabs.get(tabId).catch(() => {
+        throw new ToolError("no_tab", `no tab ${tabId}`);
+      });
     const rec: TabRecord = {
       tabId,
-      owned,
+      owned: !!opened,
       state: "active",
       attached: true,
       lastCall: this.now(),
+      ...(isSpare ? { spare: true } : {}),
     };
     this.recs.set(tabId, rec);
-    if (owned) await this.groupOwnedTab(tab);
+    if (opened) await this.groupOwnedTab(opened);
     return rec;
   }
 
@@ -1080,21 +1120,33 @@ export class Workspace {
     });
   }
 
-  /** For the live preview: what the agent is doing in the tab, for `ms` or until something else is said. */
-  say(tabId: number, words: string | undefined, ms = STATUS_MAX_MS): void {
-    if (words) this.said.set(tabId, { words, until: this.now() + ms });
+  /** For the live preview: what the agent is doing in the tab, for `ms` or until something else is said or done there. */
+  say(tabId: number, session: string | undefined, words: string, ms = STATUS_MAX_MS): void {
+    this.said.set(tabId, { words, session, until: this.now() + ms });
   }
 
-  /** What the agent is doing in the tab, or has just done. */
-  doing(tabId: number): string | undefined {
+  /** It has done what it said, and nothing else has been said since. */
+  hasDone(tabId: number, session: string | undefined): void {
+    const words = this.doing(tabId, session);
+    if (words) this.say(tabId, session, words, LABEL_MS);
+  }
+
+  /** What that agent is doing in the tab, or has just done. */
+  doing(tabId: number, session?: string): string | undefined {
     const said = this.said.get(tabId);
-    return said && this.now() < said.until ? said.words : undefined;
+    if (!said || said.session !== session || this.now() >= said.until) return undefined;
+    return said.words;
   }
 
   /** Shows the agent's cursor; resolves with how long its glide takes (0: nothing to wait for). */
-  async cursor(tabId: number, m: Omit<OverlayMsg, "type" | "op">): Promise<number> {
+  async cursor(
+    tabId: number,
+    session: string | undefined,
+    m: Omit<OverlayMsg, "type" | "op">,
+  ): Promise<number> {
     if (this.stateOf(tabId) !== "active") return 0;
-    if (m.labelKey) this.say(tabId, cursorWords(m.labelKey, m.labelArg), GLIDE_MS + LABEL_MS);
+    if (m.labelKey)
+      this.say(tabId, session, cursorWords(m.labelKey, m.labelArg), GLIDE_MS + LABEL_MS);
     const from = this.cursorAt.get(tabId);
     if (m.x != null && m.y != null) this.cursorAt.set(tabId, { x: m.x, y: m.y });
     const r = (await this.sendOverlay(
@@ -1106,10 +1158,14 @@ export class Workspace {
   }
 
   /** Says in the bar what the agent is doing when that points nowhere on the page; without `labelKey` that is over. */
-  async status(tabId: number, labelKey?: OverlayMsg["labelKey"]): Promise<void> {
+  async status(
+    tabId: number,
+    session: string | undefined,
+    labelKey?: OverlayMsg["labelKey"],
+  ): Promise<void> {
     if (this.stateOf(tabId) !== "active") return;
-    if (labelKey) this.say(tabId, cursorWords(labelKey));
-    else this.say(tabId, this.doing(tabId), LABEL_MS);
+    if (labelKey) this.say(tabId, session, cursorWords(labelKey));
+    else this.hasDone(tabId, session);
     await this.sendOverlay(
       tabId,
       { type: "vixi:overlay", op: "status", ...(labelKey ? { labelKey } : {}) },

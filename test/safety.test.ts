@@ -38,7 +38,10 @@ function makeFakeEnv(opts: {
   captureTab?: (tabId: number, o?: unknown) => Promise<string>;
   captureVisibleTab?: () => Promise<string>;
   tabUrls?: string[];
+  /** Of an agent's own tab in which nothing but reading has happened: what Chrome answers to a script there. */
+  readOnly?: (params: Record<string, unknown>, isSpare: boolean) => object;
 }) {
+  let isSpare = opts.readOnly !== undefined;
   let detachCb: ((src: { tabId?: number }, reason: string) => void) | undefined;
   let sendCount = 0;
   let tabGetCount = 0;
@@ -63,7 +66,8 @@ function makeFakeEnv(opts: {
           throw new Error("Detached while handling command.");
         }
         cdpSent.push({ method, params });
-        if (method === "Runtime.evaluate") return { result: { value: "42" } };
+        if (method === "Runtime.evaluate")
+          return opts.readOnly?.(params, isSpare) ?? { result: { value: "42" } };
       }
       return {};
     },
@@ -176,9 +180,9 @@ function makeFakeEnv(opts: {
     assertAllowed: async () => undefined,
     enter: async () => undefined,
     leave: () => undefined,
-    keep: () => undefined,
+    keep: () => void (isSpare = false),
     touch: () => undefined,
-    isSpare: () => false,
+    isSpare: () => isSpare,
     lock: async () => undefined,
     status: async () => undefined,
     cursor: async () => 0,
@@ -311,6 +315,42 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
       );
       if (c.forbiddenScript) expect(env.scriptActions).not.toContain(c.forbiddenScript);
     }
+  });
+
+  it("runs a script that only reads once, and one that does more only in a tab that stays open", async () => {
+    const run = async (answer: object | Error) => {
+      const ran: [isGuarded: boolean, isSpare: boolean][] = [];
+      const env = makeFakeEnv({
+        readOnly: ({ throwOnSideEffect: isGuarded }, isSpare) => {
+          ran.push([!!isGuarded, isSpare]);
+          if (!isGuarded) return { result: { value: "all of it" } };
+          if (answer instanceof Error) throw answer;
+          return answer;
+        },
+      });
+      const args = { tab: "101", expression: "document.title" };
+      const { value } = (await env.tools["browser.evaluate"]!(args, env.ctx)) as { value: unknown };
+      return { value, ran };
+    };
+    for (const value of ["Order", 0, null, [], { n: 1 }, undefined])
+      expect(await run({ result: { type: typeof value, value } })).toEqual({
+        value: value ?? null,
+        ran: [[true, true]],
+      });
+    const twice = {
+      value: "all of it",
+      ran: [
+        [true, true],
+        [false, false],
+      ],
+    };
+    const exception = { description: "EvalError: Possible side-effect in debug-evaluate" };
+    for (const answer of [
+      { result: { type: "object" }, exceptionDetails: { exception } },
+      { result: { type: "object", value: {} } }, // a promise
+      new Error("Object couldn't be returned by value"),
+    ])
+      expect(await run(answer)).toEqual(twice);
   });
 
   it("propagates failed modifier keyUp after a modified click succeeds", async () => {
@@ -816,7 +856,7 @@ describe("cross-browser origins, Zen detection, overlay root wait, Spaces, and p
     };
     const ws = new Workspace(kv as never, cdp as never);
 
-    await ws.enter(9, { owned: true });
+    await ws.enter(9, { opened: await chrome.tabs.get(9) });
     expect(groupCalls).toEqual([{ groupId: undefined, createProperties: { windowId: 1 } }]);
   });
 

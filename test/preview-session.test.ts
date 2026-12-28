@@ -225,8 +225,14 @@ it("says what the agent is doing for as long as it does it, and nothing of it on
   tabs.doing = "Typing in Name";
   const typing = await settle(session.look(ask({ version: next.version, seen: next.seen })));
   expect(typing.doing).toBe("Typing in Name");
+  // While there is no telling what happens there, the picture stays and the words go.
+  const busy = vi.spyOn(tabs, "look").mockResolvedValue({ state: "busy" });
+  const unsure = await settle(session.look(ask({ version: typing.version, seen: typing.seen })));
+  expect(unsure).toMatchObject({ state: "live", seen: typing.seen });
+  expect(unsure.doing).toBeUndefined();
+  busy.mockRestore();
   tabs.set("a", "private");
-  const hidden = await settle(session.look(ask({ version: typing.version, seen: typing.seen })));
+  const hidden = await settle(session.look(ask({ version: unsure.version, seen: unsure.seen })));
   expect(hidden.state).toBe("private");
   expect(JSON.stringify(hidden)).not.toContain("Typing");
 });

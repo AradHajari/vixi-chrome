@@ -380,6 +380,41 @@ it("does not go back to a tab that a batch has closed or found closed", async ()
   expect(await run("snapshot")).toBe("a snapshot 8");
 });
 
+it("goes to no other tab in place of one that Vixi has closed, until the agent has said which", async () => {
+  const { connect, open, run, answers } = world();
+  connect("a").say("a1", { tab: 7 }, { tab: 8 }, { tab: 9 });
+  const expired = { code: "tab_expired", message: "Vixi closed tab 8" };
+  const click = { tool: "click", args: { selector: "#x" } };
+  for (const [tool, args, answer] of [
+    ["act", { kind: "type", text: "1234" }, { error: expired }],
+    ["snapshot", { tab: 8 }, { error: expired }],
+    ["batch", { steps: [click] }, { results: [{ ok: false, error: expired }] }],
+  ] as const) {
+    await open("a", 7);
+    await open("a", 8);
+    answers(async () => answer);
+    expect(await run(tool, args)).not.toMatch(/ 7/);
+    answers(async () => ({}));
+    expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+    expect(await run("snapshot", { tab: 7 })).toBe("a snapshot 7");
+    expect(await run("snapshot")).toBe("a snapshot 7");
+  }
+  // Also when the agent has closed its last one itself, and the one before that has gone.
+  await open("a", 8);
+  await open("a", 9);
+  await run("close", { tab: 9 });
+  answers(async () => ({ error: expired }));
+  expect(await run("snapshot")).toBe("a snapshot 8");
+  answers(async () => ({}));
+  expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+  expect(await run("snapshot", { tab: 7 })).toBe("a snapshot 7");
+  // One that it was not in is none of its business.
+  answers(async () => ({ error: expired }));
+  await run("snapshot", { tab: 8 });
+  answers(async () => ({}));
+  expect(await run("snapshot")).toBe("a snapshot 7");
+});
+
 it("keeps the number of a tab for the browser that has opened it, before that has said its tabs", async () => {
   const { connect, start, run, open, answers } = world();
   connect("a").say("a1", { tab: 7, title: "Bank" }, { tab: 1 });

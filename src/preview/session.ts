@@ -545,7 +545,8 @@ export class PreviewSession {
     // that has to wait for a look.
     const isKept = !ask.small && feed.state === "busy" && name === ask.seen;
     const seen = isKept || feed.isSure(start) ? name : undefined;
-    const doing = seen && !feed.isLost && feed.doing;
+    // Of what cannot be seen now nobody knows what is being done there.
+    const doing = seen && feed.state === "live" && !feed.isLost && feed.doing;
     const answer = versioned({
       state: feed.isLost ? "lost" : "live",
       ...about,

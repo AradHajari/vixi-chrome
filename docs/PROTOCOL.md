@@ -102,8 +102,8 @@ An action returns what it did, plus any of these that apply:
 - `browser.look` takes `{ tab, hash?, sharp?, ms, px? }` and answers when the tab no longer looks like the picture with that
   `hash`, at the latest after `ms`: `{ state: "live", hash, sharp, mime?, data?, width?, doing? }`, `{ state }` with `held`,
   `private` or `busy`, or `{ state: "gone", isClosed: true }` of a tab that has been closed. Extensions before 1.5.1 also say
-  `gone`, without `isClosed`, of a tab that Vixi has only let go of. Without `data` the picture has not changed. `doing` is what Vixi's cursor or bar says there, such as "Clicking Tea". Only browsers with a
-  debugger offer it.
+  `gone`, without `isClosed`, of a tab that Vixi has only let go of. Without `data` the picture has not changed. `doing` is what Vixi's cursor or bar says of this
+  session's work there, such as "Clicking Tea". Only browsers with a debugger offer it.
 - `browser.show` brings `{ tab }` to the front.
 
 ## Batches
@@ -154,9 +154,10 @@ A failed `tool.invoke` returns `ok: false` and `result: { error: { code, message
 
 **From routing and the connection**
 
-| Code                       | Meaning                                                                      |
-| -------------------------- | ---------------------------------------------------------------------------- |
-| `unknown_tool`             | The extension does not have this `browser.*` tool                            |
-| `no_tab`                   | The tab does not exist, or none was given and the session has no open tab    |
-| `timeout` / `cancelled`    | The deadline passed, or the client sent `notifications/cancelled`            |
-| `disconnected` / `offline` | The browser's socket closed during the call, or the browser is not connected |
+| Code                       | Meaning                                                                                                                                                  |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unknown_tool`             | The extension does not have this `browser.*` tool                                                                                                        |
+| `no_tab`                   | The tab does not exist, or none was given and the session has no current tab                                                                             |
+| `tab_expired`              | Vixi closed the [unused tab](ARCHITECTURE.md#the-workspace-sharing-a-browser-with-its-user) by itself. Says its address. The next call has to name a tab |
+| `timeout` / `cancelled`    | The deadline passed, or the client sent `notifications/cancelled`                                                                                        |
+| `disconnected` / `offline` | The browser's socket closed during the call, or the browser is not connected                                                                             |

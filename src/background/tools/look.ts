@@ -265,6 +265,7 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
       const seen = { hash: str(args.hash), sharp: args.sharp === true };
       const until = Date.now() + Math.min(num(args.ms) ?? 0, 5000);
       const px = Math.min(num(args.px) ?? MOST_PX, MOST_PX);
+      const doing = () => workspace.doing(id, ctx.session);
       for (;;) {
         ctx.signal.throwIfAborted();
         const tab = await chrome.tabs.get(id).catch(() => null);
@@ -295,12 +296,12 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
             workspace.turns === turns &&
             !workspace.isBare(id);
           if (picture && isValid)
-            return { state: "live", ...picture, width: after.width, doing: workspace.doing(id) };
+            return { state: "live", ...picture, width: after.width, doing: doing() };
           isSame = picture === undefined && isValid;
         }
         if (Date.now() >= until)
           return isSame && seen.hash
-            ? { state: "live", ...seen, doing: workspace.doing(id) }
+            ? { state: "live", ...seen, doing: doing() }
             : { state: "busy" };
         if (!canLook) await sleep(CHECK_MS, ctx.signal);
         else if (!isSame) await sleep(AGAIN_MS, ctx.signal);

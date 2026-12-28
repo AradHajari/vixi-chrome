@@ -395,10 +395,15 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
       for (const hit of hits) starts[hit || "?"] = (starts[hit || "?"] ?? 0) + 1;
       // The cursor glides to the first point and the pen waits for it; from there it follows the pen (follow below).
       const arrive = await d.workspace
-        .cursor(id, { action: "drag", labelKey: "drawing", x: first.x, y: first.y })
+        .cursor(id, s.ctx.session, {
+          action: "drag",
+          labelKey: "drawing",
+          x: first.x,
+          y: first.y,
+        })
         .catch(() => 0);
       if (arrive && (await isShown(id))) await sleep(Math.min(arrive, MAX_GLIDE_MS), s.signal);
-      const follow = await follower(d, id, "drawing");
+      const follow = await follower(s, "drawing");
       let drawnStrokes = 0;
       let drawnPoints = 0;
       await trusted(
@@ -504,6 +509,7 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
       await d.workspace
         .cursor(
           id,
+          s.ctx.session,
           dragging
             ? { action: "drag", labelKey: "dragAny", x, y, live: true }
             : { action: "move", x, y },

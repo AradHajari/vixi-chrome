@@ -449,7 +449,7 @@ export function tabTool(
       }
       if (link.signal.aborted) throw link.signal.reason; // Stop, while the tab was being taken
 
-      if (!o.quiet && !o.noAttach) endStatus = showStatus(d, t.id, name);
+      if (!o.quiet && !o.noAttach) endStatus = showStatus(d, t.id, ctx.session, name);
       const s: Scope = { t, signal: link.signal, ctx, d, since, committed: { value: false } };
       scope = s;
       const run = async () => {
@@ -485,7 +485,7 @@ export function tabTool(
     } finally {
       endStatus?.();
       link.done();
-      d.workspace.leave(t.id, isOk);
+      d.workspace.leave(t.id, ctx.session, isOk);
     }
   };
 }

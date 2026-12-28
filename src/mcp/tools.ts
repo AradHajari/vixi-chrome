@@ -264,16 +264,29 @@ const listOf = (list: unknown): Args[] => (Array.isArray(list) ? list.filter(isR
 const numbersIn = (tabs: unknown): number[] =>
   listOf(tabs).flatMap(({ tab }) => (isTabId(tab) ? [Number(tab)] : []));
 
-/** The tabs that a call has worked in, in that order, and those that were not there. */
-function visits(tool: string, p: Args, o: ToolOutcome): { worked: Step[]; gone: number[] } {
+interface Visits {
+  /** The tabs that a call has worked in, in that order. */
+  worked: Step[];
+  /** Those that were not there. */
+  gone: number[];
+  /** Those that Vixi has closed by itself. */
+  expired: number[];
+}
+
+function visits(tool: string, p: Args, o: ToolOutcome): Visits {
   const r = isRecord(o.result) ? o.result : {};
   const at = (...tabs: unknown[]) => tabs.filter(isTabId).map(Number);
   const once = (tab: unknown) => at(tab).map((tab) => ({ tab, step: 0 }));
-  if (!o.ok) return { worked: [], gone: errorOf(o).code === "no_tab" ? at(p.tab) : [] };
-  if (tool === "browser.tabs") return { worked: [], gone: [] };
-  if (tool === "browser.close") return { worked: [], gone: at(p.tab) };
-  if (tool === "browser.open") return { worked: once(r.tab), gone: [] };
-  if (tool !== "browser.batch") return { worked: once(p.tab), gone: [] };
+  const missing = (all: { tab: unknown; code: unknown }[]) => {
+    const those = (code: string) => at(...all.flatMap((one) => (one.code === code ? one.tab : [])));
+    return { gone: those("no_tab"), expired: those("tab_expired") };
+  };
+  const none = { worked: [], gone: [], expired: [] };
+  if (!o.ok) return { ...none, ...missing([{ tab: p.tab, code: errorOf(o).code }]) };
+  if (tool === "browser.tabs") return none;
+  if (tool === "browser.close") return { ...none, gone: at(p.tab) };
+  if (tool === "browser.open") return { ...none, worked: once(r.tab) };
+  if (tool !== "browser.batch") return { ...none, worked: once(p.tab) };
   // Its steps may name tabs of their own, and each may fail.
   const tabs = listOf(p.steps).map(({ args }) => (isRecord(args) ? args.tab : undefined) ?? p.tab);
   const steps = listOf(r.results).map(({ ok, error }, step) => ({
@@ -286,10 +299,8 @@ function visits(tool: string, p: Args, o: ToolOutcome): { worked: Step[]; gone: 
   }
   return {
     worked: steps.flatMap(({ tab, step, ok }) => (ok ? at(tab).map((tab) => ({ tab, step })) : [])),
-    gone: at(
-      ...steps
-        .filter((step) => errorOf({ ok: false, result: step }).code === "no_tab")
-        .map(({ tab }) => tab),
+    ...missing(
+      steps.map((step) => ({ tab: step.tab, code: errorOf({ ok: false, result: step }).code })),
     ),
   };
 }
@@ -356,7 +367,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     const record = (p: Args, o: ToolOutcome, turn: number) => {
       if (!sessionId) return;
       const its = router.tabs(sessionId, deviceId);
-      const { worked, gone } = visits(tool, p, o);
+      const { worked, gone, expired } = visits(tool, p, o);
       const { tabs, new_tabs, results } = isRecord(o.result) ? o.result : ({} as Args);
       if (o.ok && tool === "browser.tabs") its.read(numbersIn(tabs), turn);
       for (const opened of [
@@ -371,6 +382,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       seen?.views.did(deviceId, worked, seen.call);
       // Last: a batch can have worked in a tab that is gone by its end.
       for (const tab of gone) its.forget(tab);
+      for (const tab of expired) its.expire(tab);
     };
     /** Until the browser has said which tabs it has, nobody knows which run of it the numbers are from. */
     const recordLater = async (p: Args, o: ToolOutcome, turn: number) => {
@@ -422,7 +434,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     // Not whichever tab the extension used last: it may be another agent's.
     if (its && opts.tabArg !== false && opts.tabArg !== "optional" && !explicitTab && !own.length)
       return text(
-        "no_tab: no tab given and this session has no open tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one that is open",
+        "no_tab: no tab given, and this session has no current tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one that is open",
         true,
       );
     try {

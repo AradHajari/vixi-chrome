@@ -228,7 +228,15 @@ export class Views {
     if (!this.tabOf(visit)) return gone();
     if (isShared(visit)) return { state: "busy" };
     const args = { tab: visit.tab, ms, px, ...seen };
-    const out = await this.bridge.invoke(visit.device, "browser.look", args, ms + 1000, signal);
+    const out = await this.bridge.invoke(
+      visit.device,
+      "browser.look",
+      args,
+      ms + 1000,
+      signal,
+      undefined,
+      session,
+    );
     if (this.find(session, id) !== visit) {
       const run = this.bridge.run(visit.device);
       // With the browser its tabs have been closed. Otherwise another connection has it, or the extension has gone to sleep.
