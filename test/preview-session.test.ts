@@ -700,6 +700,11 @@ it("elsewhere: one document for all, and the result says which card it is", asyn
     state: "live",
     view: "t",
   });
+  // A card that shows a hundred tabs names them all.
+  const has = Array.from({ length: 100 }, () => crypto.randomUUID());
+  expect(JSON.parse((await read(`${base}?viewer=a&card=1&has=${has}`))!)).toMatchObject({
+    view: "t",
+  });
   const [tool] = made.tools as { name: string }[];
   const answer = await settle(made.callTool(tool!.name, { uri: `${base}?viewer=a&card=1` }));
   expect(JSON.parse((answer as { _meta: { look: string } })._meta.look).state).toBe("live");

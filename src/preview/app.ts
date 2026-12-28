@@ -8,6 +8,10 @@ import { PreviewSession, type Shown, type Source } from "./session.ts";
 const MIME = "text/html;profile=mcp-app";
 const EXTENSION = "io.modelcontextprotocol/ui";
 const LOOK = /^ui:\/\/vixi-preview\/([\w-]{36})\/look\?/;
+/** Long enough to name a few hundred tabs. */
+const MOST_CHARS = 16_384;
+const isLook = (address: unknown): address is string =>
+  typeof address === "string" && address.length <= MOST_CHARS && LOOK.test(address);
 const CARD = "vixi/card";
 const VIEWS = "vixi/views";
 /** Asks for the card when the host lets an app call tools but not read resources. */
@@ -151,7 +155,7 @@ export function createPreviewApp(o: {
     async callTool(name: string, args: unknown, signal?: AbortSignal): Promise<Json | undefined> {
       if (name !== TOOL || !hasApps) return undefined;
       const address = record(args).uri;
-      if (typeof address !== "string" || !LOOK.test(address))
+      if (!isLook(address))
         return { content: [{ type: "text", text: "Unknown preview" }], isError: true };
       return { content: [], _meta: { look: await answer(address, signal) } };
     },
@@ -191,8 +195,7 @@ export function createPreviewApp(o: {
         const card = await session.claim(undefined, { signal });
         return card ? html(document({ base, ...card })) : { contents: [] };
       }
-      if (typeof address !== "string" || address.length > 1024 || !LOOK.test(address))
-        throw Object.assign(new Error("Unknown resource"), { code: -32002 });
+      if (!isLook(address)) throw Object.assign(new Error("Unknown resource"), { code: -32002 });
       return {
         contents: [
           { uri: address, mimeType: "application/json", text: await answer(address, signal) },
