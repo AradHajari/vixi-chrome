@@ -48,8 +48,8 @@ daemon's while it runs). You will get an answer within a week.
   it included. After Stop, both **Let Vixi continue** and **Dismiss** end the hold at once. **Pause** covers the whole
   browser. **Disconnect** also forgets the pairing, and asks the server to revoke it if it can be reached. All release
   the debugger. None can undo a click or request already sent.
-- **Vixi closes tabs by itself** only if an agent opened them, did nothing but read there and has gone on to another one, and
-  you have never looked at them ([the exact rule](docs/ARCHITECTURE.md#the-workspace-sharing-a-browser-with-its-user)). None while Vixi is paused.
+- **Vixi closes tabs by itself** only if an agent opened them, did nothing but read there and has not used them for a while,
+  and you have never looked at them ([the exact rule](docs/ARCHITECTURE.md#the-workspace-sharing-a-browser-with-its-user)). None while Vixi is paused.
 - **Closing Chrome's debugging bar is not Stop.** Each affected tab goes without the debugger for a minute, but reading
   and scripted input still work there, and other tabs can go on using it.
 - **The bar in the page can be faked.** Its closed shadow root keeps page styles out, but a page can still remove or

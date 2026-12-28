@@ -95,15 +95,15 @@ the same. It stops being spare, for good, as soon as
 - another session uses the tab;
 - the user has it in front, pins it, moves it out of the group, or it plays sound.
 
-Every half minute the workspace closes each spare tab that has not been used for 5 minutes, if its session has used another
-tab of its own since: every session keeps its last one. Its page cannot ask to stay open, since Chrome allows that only
-after a click or a key, or a script that runs as if there had been one, and all of those end being spare. Tabs that pages
-open, and those of a server that does not name the session, are never spare.
+Every half minute the workspace closes the spare tabs that have not been used for 5 minutes and whose session has used
+another tab of its own since. The last one of a session closes after 30 minutes. Their pages cannot ask to stay open, since
+Chrome allows that only after a click or a key, or a script that runs as if there had been one, and all of those end being
+spare. Tabs that pages open, and those of a server that does not name the session, are never spare.
 
-An agent that names a closed tab is told so, with the address to open again. Any other tab leaves the group after 30
-unused minutes and stays open. (Chrome saves a group that is still there when its window closes, and shows it in the
-bookmarks bar.) After a restart of the browser or an update of the extension nobody knows what the tabs in the group were
-for, so they too only leave it. While Vixi is paused or disconnected it touches no tab.
+An agent that names one of the last 50 closed tabs is told so, with the address to open again. Any tab that is not spare
+leaves the group after 30 unused minutes and stays open. (Chrome saves a group that is still there when its window closes,
+and shows it in the bookmarks bar.) After a restart of the browser or an update of the extension nobody knows what the tabs
+in the group were for, so they too only leave it. While Vixi is paused or disconnected it touches no tab.
 
 **While the user drags a tab**, Chrome refuses to create, close, select or group tabs in any window. `afterDrag`
 ([`tabs.ts`](../src/background/tools/tabs.ts)) retries for up to 10 seconds, looking up windows and groups anew each

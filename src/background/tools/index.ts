@@ -152,6 +152,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const foreground = args.foreground === true;
       const anchorTabId = num(args.anchor_tab);
       const discard = (id: number) => closeTab(d, id).catch(() => undefined);
+      const words = cursorWords("open", hostLabel(url));
       let createdId = -1;
       const t = await navigateAndWait(
         async () => {
@@ -162,7 +163,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
             session: ctx.session,
           });
           createdId = created.id!;
-          workspace.say(createdId, cursorWords("open", hostLabel(url)), LABEL_MS);
+          workspace.say(createdId, words);
           return createdId;
         },
         { signal: ctx.signal, usable: (id) => isUsable(d, id) },
@@ -183,6 +184,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       await leaveBlocked(d, now, createdId, true); // a script of the page may have gone on to another address
       const res = { ...tabInfo(now, createdId), opened: true, group: GROUP_TITLE };
       const out = await decorate(d, createdId, res, true, requestsSince(d, createdId, 0));
+      workspace.say(createdId, words, LABEL_MS);
       workspace.leave(createdId, true);
       if (args.snapshot !== true) return out;
       return { ...(out as object), snapshot: await outline(all, { tab: createdId }, ctx) };

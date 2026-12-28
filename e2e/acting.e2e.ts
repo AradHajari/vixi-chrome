@@ -622,7 +622,7 @@ it("closes the tabs that were only read, and none that something was done in", a
   });
   expect(await left()).toEqual([changed, waited, typed, last]);
   const gone = await vixi.call("chrome_snapshot", { tab: read });
-  expect(textOf(gone)).toMatch(/Vixi closed it.*open \S+\/form\?read again/);
+  expect(textOf(gone)).toMatch(/Vixi closed it.*chrome_open: \S+\/form\?read$/);
   for (const id of [changed, waited, typed, last]) await vixi.ok("chrome_close", { tab: id });
   await page.close();
 });

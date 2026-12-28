@@ -19,11 +19,11 @@ export const GROUP_TITLE = "Vixi";
 export const GROUP_COLOR = "red" as const;
 export const IDLE_MS = 15_000;
 export const RELEASE_MS = 90_000;
-/** A spare tab (TabRecord.spare) not used for this long is closed. No call but a handoff lasts longer. */
+/** A spare tab (TabRecord.spare) that its agent has not used for this long is closed once that has gone on to another. */
 export const CLOSE_MS = 5 * 60_000;
 /**
- * Any other tab not used for this long leaves the group. Chrome saves a group that is still there when its window closes, and
- * every one of them would stay in the user's bookmarks bar.
+ * After this long the agent's last one is closed too, and any tab that is not spare leaves the group. Chrome saves a group
+ * that is still there when its window closes, and every one of them would stay in the user's bookmarks bar.
  */
 export const UNGROUP_MS = 30 * 60_000;
 export const STOP_MS = 120_000;
@@ -307,12 +307,13 @@ export class Workspace {
     try {
       return await chrome.tabs.get(id);
     } catch {
-      const url = this.closed.find(([tabId]) => tabId === id)?.[1];
+      const [, url] = this.closed.find(([tabId]) => tabId === id) ?? [];
+      if (url === undefined)
+        throw new ToolError("no_tab", `no tab ${id} (it may have been closed; list tabs again)`);
+      const isWhole = !/\[redacted\]|…$/.test(url);
       throw new ToolError(
         "no_tab",
-        url
-          ? `no tab ${id}: Vixi closed it, as it had not been used for ${CLOSE_MS / 60_000} minutes. If you still need it, open ${url} again.`
-          : `no tab ${id} (it may have been closed; list tabs again)`,
+        `no tab ${id}: Vixi closed it, as it had only been read and was not used for a while. If you still need the page, open it again with chrome_open: ${url}${isWhole ? "" : " (parts of the address are left out here)"}`,
       );
     }
   }
@@ -688,19 +689,21 @@ export class Workspace {
     if (isOn()) await this.ungroupStrays().catch(() => undefined);
   }
 
-  /** It is spare, was not used for a while, and its agent has gone on to another tab: every agent keeps its last one. */
+  /** It is spare, and its agent has gone on to another one a while ago, or used none at all for longer. */
   private isOver(rec: TabRecord): boolean {
     if (!rec.spare || rec.attached || this.isBusy(rec.tabId)) return false;
+    const unused = this.now() - rec.lastCall;
     const isNewer = (r: TabRecord) =>
       r.owned && r.session === rec.session && (r.usedAt ?? 0) > (rec.usedAt ?? 0);
-    return this.now() - rec.lastCall >= CLOSE_MS && [...this.recs.values()].some(isNewer);
+    return unused >= (([...this.recs.values()].some(isNewer) && CLOSE_MS) || UNGROUP_MS);
   }
 
   /** Its page cannot ask to stay open: Chrome lets it do so only once somebody has clicked or typed there. */
   private async close(rec: TabRecord, isOn: () => boolean): Promise<void> {
     const { tabId } = rec;
     const groups = await chrome.tabGroups?.query({ title: GROUP_TITLE });
-    const tab = await chrome.tabs.get(tabId);
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) return this.onTabRemoved(tabId); // nobody has said so
     const isMoved = !!groups && !groups.some(({ id }) => id === tab.groupId);
     if (tab.active || tab.pinned || tab.audible || isMoved) return this.keep(tabId);
     // A call, the user or Pause may have come while Chrome was asked. From here on nothing waits.
@@ -1077,7 +1080,8 @@ export class Workspace {
     });
   }
 
-  say(tabId: number, words: string | undefined, ms: number): void {
+  /** For the live preview: what the agent is doing in the tab, for `ms` or until something else is said. */
+  say(tabId: number, words: string | undefined, ms = STATUS_MAX_MS): void {
     if (words) this.said.set(tabId, { words, until: this.now() + ms });
   }
 
@@ -1104,7 +1108,7 @@ export class Workspace {
   /** Says in the bar what the agent is doing when that points nowhere on the page; without `labelKey` that is over. */
   async status(tabId: number, labelKey?: OverlayMsg["labelKey"]): Promise<void> {
     if (this.stateOf(tabId) !== "active") return;
-    if (labelKey) this.say(tabId, cursorWords(labelKey), STATUS_MAX_MS);
+    if (labelKey) this.say(tabId, cursorWords(labelKey));
     else this.say(tabId, this.doing(tabId), LABEL_MS);
     await this.sendOverlay(
       tabId,

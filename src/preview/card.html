@@ -154,14 +154,26 @@
         height: 42px;
         padding-inline: 13px 7px;
       }
-      #title {
+      /* The name and what the agent does share the room: each has what it needs, or half of it if both need more. */
+      #about {
+        display: grid;
+        flex: 1;
+        grid-template-columns: auto;
+        grid-auto-columns: minmax(0, max-content);
+        grid-auto-flow: column;
+        place-content: center start;
+        align-items: center;
+        gap: inherit;
         min-width: 0;
+      }
+      #title {
         overflow: hidden;
         font-weight: 550;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
       #title,
+      #status span,
       #grid span,
       #line b {
         unicode-bidi: plaintext;
@@ -171,39 +183,33 @@
         transform: scaleX(-1);
       }
       #status {
-        flex: none;
-        overflow: hidden;
+        display: flex;
+        align-items: center;
+        gap: 6px;
         color: var(--dim);
         font-size: 12px;
-        text-overflow: ellipsis;
-        white-space: nowrap;
       }
       #status::before {
         content: "";
-        display: inline-block;
+        flex: none;
         width: 6px;
         height: 6px;
-        margin-inline-end: 6px;
         border-radius: 50%;
         background: var(--dim);
-        vertical-align: 1.5px;
       }
-      /* What the agent is doing. The name gives way to it, up to a point. */
+      #status span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
       #status.doing {
-        max-width: 45%;
         color: var(--fg);
-        font-size: 13px;
       }
       [data-state="live"] #status::before {
         background: var(--on);
       }
       [data-state="lost"] #status::before {
         background: var(--off);
-      }
-      /* The buttons are at the other end. */
-      #status,
-      #title:has(+ #status[hidden]) {
-        margin-inline-end: auto;
       }
       nav {
         display: flex;
@@ -233,8 +239,11 @@
           display: none;
         }
         /* The name needs the room: the dot says it too, except when something is wrong. */
-        :is([data-state="live"], [data-state="late"]) #status:has(~ #follow:not([hidden])) {
-          font-size: 0;
+        :is([data-state="live"], [data-state="late"])
+          #about:has(~ #follow:not([hidden]))
+          span
+          span {
+          display: none;
         }
         [data-state="lost"] #follow {
           display: none;
@@ -507,9 +516,11 @@
       <div id="deck" hidden>
         <article>
           <header>
-            <svg aria-hidden="true"><use id="icon" /></svg>
-            <span id="title" role="heading" aria-level="2"></span>
-            <span id="status"></span>
+            <div id="about">
+              <svg aria-hidden="true"><use id="icon" /></svg>
+              <span id="title" role="heading" aria-level="2"></span>
+              <span id="status"><span></span></span>
+            </div>
             <button id="follow" type="button" hidden></button>
             <nav id="pages" aria-label="Tabs and windows">
               <button id="prev" type="button">
@@ -782,8 +793,9 @@
         $("held").hidden = !isBare;
         $("held").children[0].textContent = say(state);
         $("held").children[1].textContent = say(state + "More");
-        const doing = state === "live" ? now.doing : undefined;
-        $("status").textContent = $("status").title = doing ?? say(state);
+        // While the user looks at another one than the agent does, there is a button in its place.
+        const doing = state === "live" && $("follow").hidden ? now.doing : undefined;
+        $("status").children[0].textContent = $("status").title = doing ?? say(state);
         $("status").classList.toggle("doing", !!doing);
         $("status").hidden = isGrid || isBare;
         const said = isDone || isGrid || isLate ? "" : say(state);

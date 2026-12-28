@@ -562,7 +562,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       name: "chrome_close",
       title: "Close a tab",
       description:
-        "Closes a tab. Close the tabs you opened when you are done. One that you only read closes by itself after 5 minutes without use, unless it is the last one you used.",
+        "Closes a tab. Close the tabs you opened when you are done. One that you only read closes by itself once you have not used it for a while.",
       inputSchema: schema(withTab, ["tab"]),
       annotations: ACT,
       run: (args, signal, sessionId) => call("browser.close", args, signal, {}, { sessionId }),

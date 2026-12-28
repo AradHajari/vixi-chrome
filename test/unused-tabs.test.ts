@@ -99,7 +99,7 @@ async function use(id: number, session?: string, isOk = true): Promise<void> {
 }
 const inGroup = () => [...tabs.values()].filter((t) => t.groupId === 100).map((t) => t.id);
 
-it("closes a tab that was only read and is not used for five minutes, but never the last one of an agent", async () => {
+it("closes a tab that was only read and is not used for five minutes, and the last one of an agent after thirty", async () => {
   const [a1, a2, b1, a3] = [await open("a"), await open("a"), await open("b"), await open("a")];
   await pass(CLOSE_MS - 60_000);
   await use(a2, "a");
@@ -110,16 +110,19 @@ it("closes a tab that was only read and is not used for five minutes, but never 
   start();
   await sweep();
   expect(closed).toEqual([a1, a3]);
-  await pass(UNGROUP_MS);
+  await pass(UNGROUP_MS - CLOSE_MS);
   await sweep();
-  expect(closed).toEqual([a1, a3]);
-  expect(tabs.has(a2) && tabs.has(b1)).toBe(true);
-  expect(inGroup()).toEqual([]);
+  expect(closed).toEqual([a1, a3, b1]);
+  await pass(CLOSE_MS);
+  await sweep();
+  expect(closed).toEqual([a1, a3, b1, a2]);
 
   start();
   await expect(ws.resolveTab(String(a3))).rejects.toMatchObject({
     code: "no_tab",
-    message: expect.stringMatching(/: Vixi closed it.*open https:\/\/shop\.example\/5 again\.$/),
+    message: expect.stringMatching(
+      /: Vixi closed it.*with chrome_open: https:\/\/shop\.example\/5$/,
+    ),
   });
 });
 
@@ -220,16 +223,35 @@ it("tells a call that comes too late that the tab was closed, and where it was",
   wait.remove = new Promise((r) => (remove = r));
   const sweeping = sweep();
   await pass(0);
-  const call = expect(ws.resolveTab(id)).rejects.toThrow(/Vixi closed it.*open https/);
+  const call = expect(ws.resolveTab(id)).rejects.toThrow(/Vixi closed it.*chrome_open: https/);
   await pass(0);
   remove();
   await sweeping;
   await call;
 });
 
+it("says so when parts of the address were left out, as they may be secret", async () => {
+  tabs.get(await open("a"))!.url = "https://shop.example/basket?token=abcdefghijklmnop0123456789";
+  await open("a");
+  await pass(CLOSE_MS);
+  await sweep();
+  await expect(ws.resolveTab(2)).rejects.toThrow(/basket\?token=\[redacted\] \(parts of/);
+});
+
+it("does not take a tab that has gone without a word for the one an agent went on to", async () => {
+  const id = await open("a");
+  tabs.delete(await open("a"));
+  await pass(UNGROUP_MS);
+  await use(id, "a", false);
+  await sweep(); // finds out
+  await pass(CLOSE_MS);
+  await sweep();
+  expect(closed).toEqual([]);
+});
+
 it("touches no tab while Vixi is paused or disconnected", async () => {
   await open("a");
-  await open("a");
+  ws.keep(await open("a"));
   isOn = false;
   await pass(UNGROUP_MS);
   await sweep();

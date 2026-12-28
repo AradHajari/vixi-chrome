@@ -102,7 +102,7 @@ An action returns what it did, plus any of these that apply:
 - `browser.look` takes `{ tab, hash?, sharp?, ms, px? }` and answers when the tab no longer looks like the picture with that
   `hash`, at the latest after `ms`: `{ state: "live", hash, sharp, mime?, data?, width?, doing? }`, `{ state }` with `held`,
   `private` or `busy`, or `{ state: "gone", isClosed: true }` of a tab that has been closed. Extensions before 1.5.1 also say
-  `gone`, without `isClosed`, of a tab that Vixi has only let go of. Without `data` nothing has changed. `doing` is what Vixi's cursor or bar says there, such as "Clicking Tea". Only browsers with a
+  `gone`, without `isClosed`, of a tab that Vixi has only let go of. Without `data` the picture has not changed. `doing` is what Vixi's cursor or bar says there, such as "Clicking Tea". Only browsers with a
   debugger offer it.
 - `browser.show` brings `{ tab }` to the front.
 
