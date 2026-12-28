@@ -54,10 +54,13 @@ const decoding = (what: "wait" | "fail" | "go") =>
     };
   }, what);
 const decodes = () => card.locator("html").evaluate(() => (window as any).decodes ?? 0);
+/** Answers with what the card says instead of a picture at that very moment. */
 const hide = (isHidden: boolean) =>
   card.locator("html").evaluate((_, hidden) => {
     Object.defineProperty(document, "hidden", { get: () => hidden, configurable: true });
     document.dispatchEvent(new Event("visibilitychange"));
+    const held = document.getElementById("held")!;
+    return { text: held.innerText, opacity: getComputedStyle(held).opacity };
   }, isHidden);
 
 it("shows nothing that came before the chat was hidden once it is back", async () => {
@@ -70,15 +73,11 @@ it("shows nothing that came before the chat was hidden once it is back", async (
   chat.silent(true);
   await hide(true);
   await wait(700);
-  await hide(false);
   // Nor that it is connecting, before anybody could read it.
-  const held = card.locator("#held");
-  const isSaid = () => held.evaluate((e) => Number(getComputedStyle(e).opacity) > 0.5);
-  expect([await held.innerText(), await isSaid()]).toEqual([
-    "Connecting\nThe preview is on its way",
-    false,
-  ]);
-  await until(isSaid, 2000);
+  const text = "Connecting\nThe preview is on its way";
+  expect(await hide(false)).toEqual({ text, opacity: "0" });
+  const opacity = () => card.locator("#held").evaluate((held) => getComputedStyle(held).opacity);
+  await until(async () => (await opacity()) === "1", 2000);
   await decoding("go");
   await wait(500);
   expect(await pictures()).toBe(0);
