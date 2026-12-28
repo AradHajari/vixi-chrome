@@ -14,9 +14,11 @@ small [floating window](#the-floating-window) (with Vixi Computer Use, on macOS 
    "Reconnecting", or after eight when it has no answer at all.
 5. **Private is private at once.** When the user takes over, during a handoff, and on pages and windows Vixi may not read,
    the next answer (well under a second later) has no picture, and the session and the card forget the ones they have. A
-   picture that was being made at that moment is thrown away. A card that is scrolled out of sight keeps none, one that gets
-   no answers drops its last after 30 seconds, one in a chat that is hidden after 15, and the session forgets a picture three seconds after the last question. So
-   who comes back, or has the next card, starts with a new one.
+   picture that was being made at that moment is thrown away. The same goes for a tab or window that is not Vixi's any more:
+   only of one that was closed does the last picture stay, until there is another. A card that nobody can see, because it is
+   scrolled away or its chat is hidden, keeps none, one that gets no answers drops its last after 30 seconds, and the
+   session forgets a picture three seconds after the last question. So who comes back, or has the next card, starts with a
+   new one.
 6. **Looking does not change the work.** Looking at a tab never attaches the debugger, never keeps a tab in use, and is not
    in the activity log. The cursor glides to its next target as it does in a tab the user has in front.
 
@@ -41,8 +43,9 @@ windows share one card.
 
 ## One question at a time
 
-The card asks `ui://vixi-preview/<session>/look?card=3&viewer=…&version=…&seen=…`. The answer comes when something differs
-from what the card has, or after five seconds. So a change is on its way as soon as it happens, a still page sends nothing,
+The card asks `ui://vixi-preview/<session>/look?card=3&viewer=…&version=…&seen=…&has=…`. The answer comes when something
+differs from what the card has, or after five seconds. With `has` the card names the tabs and windows it has a picture of:
+when one of them has to go, the answer does not wait for the next picture. So a change is on its way as soon as it happens, a still page sends nothing,
 and there is no polling interval to tune. A viewer has one question open: the next one ends it.
 
 While things move, pictures are JPEG at quality 90, up to 25 a second for a tab, and no wider than the largest card that
@@ -59,7 +62,7 @@ the stack for 20 seconds. One source or browser that is slow or gone holds up no
 
 A tab belongs to the connection whose call went through there last. While a connection's first call in a tab is still
 running, the tab shows once the browser says the work in it has begun. A batch that goes through several tabs shows each as
-it gets there. A call that is refused or fails, or such a step of a batch, takes no tab. When the browser was closed and opened again, none of its tabs belongs to anybody.
+it gets there, and ends in the one of its last step that went through. A call that is refused or fails, or such a step of a batch, takes no tab. When the browser was closed and opened again, none of its tabs belongs to anybody.
 
 ## Which call gets the card
 

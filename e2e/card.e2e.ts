@@ -52,8 +52,8 @@ it("three tabs are one card, and it follows the agent", async () => {
   const card = chat.card(0);
   await until(async () => (await text(card, "#count")) === "3 of 3");
   await until(async () => (await text(card, "#title")) === "Fixture widgets");
-  expect(await text(card, "#status")).toBe("Live");
-  await until(async () => (await pictures(card)) === 1);
+  await until(async () => (await text(card, "#status")) === "Live");
+  expect(await pictures(card)).toBe(1);
   // As wide as the chat, in the proportions of the tab.
   const { width, height } = (await card.locator("#stage").boundingBox())!;
   const frame = (await chat.page.locator("iframe").boundingBox())!;
@@ -82,6 +82,15 @@ it("shows them all, and the one that is picked until the user follows again", as
   expect(await text(card, "#count")).toBe("1 of 3");
   await chat.call("chrome_snapshot", {}, "a");
   expect(await text(card, "#title")).toBe("Moving");
+  // Until there is a picture of the next one, nothing is called live.
+  chat.blind("Fixture form");
+  await card.locator("#next").click();
+  expect(await text(card, "#title")).toBe("Fixture form");
+  expect(await card.locator("#stage img.old").getAttribute("alt")).toBe("Moving");
+  await until(async () => (await text(card, "#status")) === "Connecting");
+  chat.blind(undefined);
+  await until(async () => (await text(card, "#status")) === "Live");
+  expect(await card.locator("#stage img").getAttribute("alt")).toBe("Fixture form");
   await card.locator("#follow").click();
   await until(async () => (await text(card, "#title")) === "Fixture widgets");
   expect(await card.locator("#follow").isVisible()).toBe(false);
@@ -129,8 +138,14 @@ it("has no picture of a tab the user has taken, wherever there was one", async (
   expect(await text(card, "#held")).toContain("You’re in control");
   // Nothing in the chat moves.
   expect((await card.locator("#stage").boundingBox())!.height).toBeCloseTo(before.height, 0);
+  const bar = (await card.locator("header").boundingBox())!;
   await card.locator("#count").click();
   await until(async () => (await card.locator("#grid img").count()) === 2);
+  expect((await card.locator("header").boundingBox())!.y).toBe(bar.y);
+  const tile = card.locator("#grid button", { hasText: "Fixture widgets" });
+  expect(await tile.getAttribute("aria-label")).toBe(
+    "Fixture widgets, You’re in control, in use now",
+  );
   await card.locator("#close").click();
   await press("Fixture widgets", "handback");
   await until(async () => (await pictures(card)) === 1);
@@ -160,7 +175,7 @@ it("a new reply has a new card, and one line is left of the last", async () => {
   expect(await chat.count()).toBe(2);
   const [old, card] = [chat.card(0), chat.card(1)];
   await until(async () => await old.locator("#line").isVisible());
-  expect(await text(old, "#line")).toBe("Fixture widgets and 2 more");
+  expect(await text(old, "#line")).toMatch(/^Fixture widgets\s*and 2 more$/);
   expect(await pictures(old)).toBe(0);
   await until(async () => (await pictures(card)) === 1);
   expect(await card.locator("#pages").isVisible()).toBe(false);
@@ -261,23 +276,21 @@ it("shows no picture that is older than half a minute, also while a question is 
       document.dispatchEvent(new Event("visibilitychange"));
     }, isHidden);
   await hide(true);
-  chat.silent(true);
-  expect(await pictures(card)).toBe(1);
-  await chat.page.clock.fastForward(3_600_000);
   expect(await pictures(card)).toBe(0);
+  chat.silent(true);
+  await chat.page.clock.fastForward(3_600_000);
   await hide(false);
   await until(async () => (await text(card, "#held")).includes("Connecting"), 2000);
   expect(await card.locator("#line").isVisible()).toBe(false);
   chat.silent(false);
   await until(async () => (await pictures(card)) === 1);
-  // One that was away for a moment only still has its picture, but no longer than if it had not been.
+  // Nor does one that was away for a moment only have its picture back before it is known to be allowed.
   await hide(true);
   chat.silent(true);
-  await chat.page.clock.runFor(14_000);
   await hide(false);
-  await chat.page.clock.runFor(10_000);
-  expect(await pictures(card)).toBe(1);
-  await chat.page.clock.runFor(7000);
-  await until(async () => (await pictures(card)) === 0, 2000);
+  await chat.page.clock.runFor(1000);
+  expect(await pictures(card)).toBe(0);
+  chat.silent(false);
+  await until(async () => (await pictures(card)) === 1);
   expect(chat.errors).toEqual([]);
 });

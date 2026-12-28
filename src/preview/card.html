@@ -6,7 +6,7 @@
     <title>Vixi live preview</title>
     <!--
   The card in the chat. It draws the last answer of session.ts and decides nothing itself, except which view the user picked.
-  Every copy of a picture is gone as soon as an answer says it is private, and when the card is scrolled out of sight.
+  Every copy of a picture is gone as soon as an answer says it is private, and when nobody can see the card.
   Text from pages and windows is only ever set as textContent.
 -->
     <style>
@@ -106,8 +106,9 @@
         height: 36px;
         border-radius: 13px;
         opacity: 0;
-        border: 1px solid color-mix(in srgb, var(--fg) 20%, var(--bg));
-        background: color-mix(in srgb, var(--fg) 9%, var(--bg));
+        border: 1px solid var(--line);
+        /* Further back is darker, in the dark too. */
+        background: color-mix(in srgb, light-dark(#0000000f, #00000052), var(--bg));
       }
       #deck::after {
         left: 14px;
@@ -129,6 +130,11 @@
       }
       #deck[data-more="2"]::before {
         opacity: 0.7;
+      }
+      /* All of them are side by side, and the bar stays where it is. */
+      #deck.spread::before,
+      #deck.spread::after {
+        opacity: 0;
       }
 
       article {
@@ -182,7 +188,6 @@
       [data-state="live"] #status::before {
         background: var(--on);
       }
-      [data-state="late"] #status::before,
       [data-state="lost"] #status::before {
         background: var(--off);
       }
@@ -216,9 +221,20 @@
         #next {
           display: none;
         }
-        /* The name needs the room: the dot says it too. */
-        #status:has(~ #follow:not([hidden])) {
+        /* The name needs the room: the dot says it too, except when something is wrong. */
+        :is([data-state="live"], [data-state="late"]) #status:has(~ #follow:not([hidden])) {
+          gap: 0;
           font-size: 0;
+        }
+        [data-state="lost"] #follow {
+          display: none;
+        }
+        /* The only way to the others here. */
+        #count {
+          height: 24px;
+          padding: 0 8px;
+          background: var(--well);
+          color: var(--fg);
         }
       }
       @media (pointer: coarse) {
@@ -226,7 +242,8 @@
           min-width: 36px;
           height: 36px;
         }
-        #follow {
+        #follow,
+        #count {
           height: 32px;
         }
       }
@@ -244,6 +261,8 @@
         display: grid;
         place-items: center;
         overflow: hidden;
+        /* The line above it is no part of the proportions. */
+        box-sizing: content-box;
         width: 100%;
         aspect-ratio: var(--ratio, 1.6);
         max-height: min(var(--most, 560px), var(--tall, 560px));
@@ -280,8 +299,7 @@
         text-align: center;
       }
       /* Most pictures are there before anybody could read this. */
-      [data-state="late"] :is(#held, #status),
-      [data-state="lost"] #held {
+      [data-state="late"] :is(#held, #status) {
         animation: appear 0.2s 0.4s backwards;
       }
       @keyframes appear {
@@ -302,7 +320,7 @@
         align-items: start;
         grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
         gap: 12px;
-        padding: 2px 13px 13px;
+        padding: 4px 13px 13px;
         max-height: var(--most, 560px);
         overflow: auto;
       }
@@ -325,7 +343,7 @@
         display: grid;
         place-items: center;
         overflow: hidden;
-        aspect-ratio: 1.67;
+        aspect-ratio: 16 / 9;
         padding: 0 10px;
         font-style: normal;
         text-align: center;
@@ -350,8 +368,7 @@
         position: absolute;
         width: 100%;
         height: 100%;
-        object-fit: cover;
-        object-position: top;
+        object-fit: contain;
       }
       #grid [data-now] span::before {
         content: "";
@@ -383,19 +400,22 @@
         align-items: center;
         gap: 10px;
         height: 44px;
+        /* T3 Code gives a card 80 pixels at least: this is the middle of them. */
         margin: 17px 0 7px;
         padding: 0 13px;
         color: var(--dim);
         border: 1px solid var(--line);
         border-radius: 13px;
       }
-      #line span {
+      #line p {
+        display: flex;
         min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        margin: 0;
+        white-space: pre;
       }
       #line b {
+        overflow: hidden;
+        text-overflow: ellipsis;
         color: var(--fg);
         font-weight: 500;
       }
@@ -498,7 +518,8 @@
         </article>
       </div>
       <div id="line" hidden>
-        <svg aria-hidden="true"><use href="#i-done" /></svg><span><b></b><span></span></span>
+        <svg aria-hidden="true"><use href="#i-done" /></svg>
+        <p><b></b><span></span></p>
       </div>
     </main>
     <script>
@@ -509,18 +530,20 @@
         live: "Live",
         idle: "Idle",
         late: "Connecting",
-        lateMore: "The picture is on its way",
+        lateMore: "The preview is on its way",
         lost: "Reconnecting",
-        lostMore: "The picture comes back by itself",
+        lostMore: "The preview comes back by itself",
         count: "{n} of {m}",
-        all: "{m} in this chat",
+        tabs: "{m} tabs",
+        windows: "{m} windows",
+        both: "{m} tabs and windows",
         more: " and {n} more",
         held: "You’re in control",
-        heldMore: "The preview returns when Vixi goes on",
+        heldMore: "The preview returns when you hand it back",
         private: "Private",
         privateMore: "The preview returns when the agent moves on",
-        follow: "Follow",
-        followMore: "Go on with what the agent is doing",
+        follow: "Follow agent",
+        followMore: "Go back to what the agent is doing",
         prev: "Previous",
         next: "Next",
         full: "Full screen",
@@ -628,6 +651,7 @@
           card,
           viewer,
           px: Math.ceil(width * devicePixelRatio),
+          has: shown().join(),
         });
         for (const [name, value] of Object.entries(params)) if (value) query.set(name, value);
         const uri = boot.base + "?" + query;
@@ -650,18 +674,32 @@
        */
       let picture;
       let seen;
+      /** The view whose picture is being decoded. */
+      let coming;
       /** Counts up when a picture that is still being decoded is not wanted any more. */
       let paints = 0;
       let isOver = false;
       let isGrid = false;
 
       const isHidden = (id) => now.views.find((v) => v.id === id)?.hidden;
+      /** Whether a picture of it may be there. One that was closed keeps its last until there is another. */
+      const mayStay = (id) =>
+        now.closed?.includes(id) || now.views.some((v) => v.id === id && !v.hidden);
+      /** The views of which there is a picture in this document. */
+      const shown = () => {
+        const tiles = [...$("grid").children].filter((tile) => tile.querySelector("img"));
+        return [picture?.view, coming, ...tiles.map(({ id }) => id.slice(5))].filter(Boolean);
+      };
       /** Leaves nothing of any picture in this document: drawn, being decoded, or named. */
       function clear() {
         paints++;
-        picture = seen = undefined;
+        picture = seen = coming = undefined;
         for (const image of document.querySelectorAll("img")) image.remove();
         for (const tile of $("grid").children) delete tile.dataset.seen;
+      }
+      /** The same for a picture on the stage that may not be seen any more. */
+      function purge() {
+        if ([picture?.view, coming].some((id) => id && !mayStay(id))) clear();
       }
 
       function show(view, image, isOld) {
@@ -674,31 +712,36 @@
 
       function draw() {
         const { views } = now;
+        const isDone = now.state === "done";
+        if (isDone) clear();
+        else purge();
+        // The picture of another view stays, dimmed, until the one of this view is there, or will not be soon.
+        const isOther = picture && picture.view !== now.view;
+        const isIts = picture && !isOther && !picture.isOld;
+        if (now.state === "lost" && !isIts) clear();
         // Nobody may take for live what they do not see.
-        const isLate = now.state === "live" && !isGrid && !(now.seen && picture);
+        const isLate = now.state === "live" && !isGrid && !(now.seen && isIts);
         const state = isLate ? "late" : now.state;
         const focused = document.activeElement;
-        const isDone = state === "done";
         const view = views.find((v) => v.id === now.view);
         $("deck").hidden = isDone || !view;
         $("line").hidden = !isDone || views.length === 0;
         if (isDone) {
-          clear();
           isGrid = false;
           const [name, rest] = $("line").lastElementChild.children;
           name.textContent = views.at(-1)?.title;
           rest.textContent = views.length > 1 ? say("more", { n: views.length - 1 }) : "";
           if (isFull) void setFull(false);
         }
-        // The picture of another view stays, dimmed, until the one of this view is there, or will not be soon.
-        const isOther = picture && (picture.isOld || picture.view !== now.view);
-        if (isHidden(picture?.view) || (isOther && state === "lost")) clear();
         const isAway = state === "held" || state === "private";
         $("deck").dataset.state = state;
-        $("deck").dataset.more = isGrid ? 0 : Math.min(2, views.length - 1);
+        $("deck").dataset.more = Math.min(2, views.length - 1);
+        $("deck").classList.toggle("spread", isGrid);
         if (view) {
+          const kinds = new Set(views.map((v) => v.kind));
+          const all = kinds.size > 1 ? "both" : view.kind + "s";
           $("title").textContent = $("title").title = isGrid
-            ? say("all", { m: views.length })
+            ? say(all, { m: views.length })
             : view.title;
           icon($("title").parentElement, view.kind);
         }
@@ -724,7 +767,7 @@
         for (const old of $("stage").querySelectorAll("img")) if (old !== image) old.remove();
         if (image) {
           image.classList.toggle("old", isOther);
-          image.alt = view?.title ?? "";
+          image.alt = names.get(picture.view)?.title ?? "";
           if (!image.isConnected) $("stage").append(image);
         }
         $("stage").hidden = !image && !isBare;
@@ -757,15 +800,17 @@
         isOver ||= now.final === true;
       }
 
-      /** What is drawn is what the last answer says: `now` is set at once, and the picture follows when it is decoded. */
-      async function take({ picture: taken, ...answer }) {
-        learn(answer);
-        seen = answer.seen;
+      /** What is drawn is what the last answer says, which is known already. Its picture follows when it is decoded. */
+      async function take({ picture: taken, view, seen: name }) {
+        // It may have had to go meanwhile: then it is asked for again.
+        seen = taken || picture?.view === view ? name : undefined;
         if (!taken) return draw();
         const mine = ++paints;
+        coming = view;
         const image = await decode(taken).catch(() => undefined);
-        if (mine !== paints || isOver) return;
-        if (image) show(answer.view, image);
+        if (mine !== paints || isOver || !mayStay(view)) return;
+        coming = undefined;
+        if (image) show(view, image);
         else seen = undefined;
         draw();
       }
@@ -824,16 +869,9 @@
           if (!isSeen()) {
             clearTimeout(over);
             leave(document.hidden ? "hidden" : "scrolled");
-            const late = setTimeout(clear, LATE_MS);
             await woken();
-            clearTimeout(late);
-            // The picture stays while the user is away for a moment only, and no longer than if they had not been.
-            const away = Date.now() - answeredAt;
-            if (away > LATE_MS) {
-              clear();
-              draw();
-            }
-            endIn(away > LATE_MS ? OVER_MS : OVER_MS - away);
+            // Nobody has been asked meanwhile.
+            heard();
             continue;
           }
           const slow = isKnown ? setTimeout(lose, SLOW_MS) : setTimeout(expect, FIRST_MS);
@@ -846,12 +884,16 @@
                 ask({ view: picked, version: now.version, seen }),
                 woken(),
               ]);
-              // The next question is on its way while this picture is decoded, but never two pictures ahead.
-              if (/held|private|done/.test(answer?.state)) clear();
-              else await painting;
-              // Meanwhile the card may have gone out of sight, and then it keeps nothing.
-              if (answer && about === picked && !isGrid && !isOver && isSeen())
-                painting = take(answer);
+              const isWanted = () => answer && about === picked && !isGrid && isSeen();
+              if (isWanted() && !isOver) {
+                const { picture: _, ...rest } = answer;
+                learn(rest);
+                // What may not be seen any more goes first of all.
+                purge();
+                // The next question is on its way while this picture is decoded, but never two pictures ahead.
+                await painting;
+                if (isWanted()) painting = take(answer);
+              }
               isAnswered = !!answer;
             }
             if (!isAnswered) continue;
@@ -880,10 +922,10 @@
         picked = id === now.current ? "" : id;
         if (isGrid) closeGrid(id);
         paints++;
-        seen = undefined;
+        seen = coming = undefined;
         // Its name is there at once, and its picture follows.
         const state = isHidden(id) ?? (isHidden(now.view) ? "live" : now.state);
-        now = { ...now, state, view: id, version: "" };
+        now = { ...now, state, view: id, seen: undefined, version: "" };
         draw();
         wake();
       }
@@ -911,29 +953,32 @@
         isGrid = false;
         if (image) show(id, image, true);
       }
-      /** Every view once, one after the other. Whether there was an answer. */
+      /** Every view once, one after the other, and those that come meanwhile. Whether there was an answer. */
       async function round() {
-        for (const { id } of now.views) {
-          const seen = $("tile-" + id)?.dataset.seen;
+        const asked = new Set();
+        const next = () => now.views.find((v) => !asked.has(v.id))?.id;
+        for (let id = next(); id; id = next()) {
+          asked.add(id);
+          const tile = $("tile-" + id);
+          const { seen } = tile.dataset;
           const answer = await Promise.race([ask({ view: id, seen, small: 1 }), woken()]);
           if (!answer) return false;
           heard();
           if (!isGrid || !isSeen()) return true;
-          const { views, current, final, picture: taken } = answer;
+          const { views, current, closed, final, picture: taken } = answer;
           // Its state is that of one tile.
           const state = answer.state === "done" ? "done" : "live";
           const view = views.some((v) => v.id === now.view) ? now.view : current;
-          learn({ state, views, current, view, final, version: "" });
-          if (now.views.length < 2) isGrid = false;
+          learn({ state, views, current, closed, view, final, version: "" });
+          // Each has its own clock: one of which there is no picture any more must not look as live as the others.
+          if (answer.seen) tile.at = Date.now();
+          else if (Date.now() - tile.at > LOST_MS) tile.dataset.lost = "";
+          if (now.views.length < 2) closeGrid(now.view);
           draw();
           if (!isGrid || isOver) return true;
           const mine = paints;
           const image = taken && (await decode(taken).catch(() => undefined));
           if (!isGrid || mine !== paints || answer.view !== id || isHidden(id)) continue;
-          const tile = $("tile-" + id);
-          // Each has its own clock: one of which there is no picture any more must not look as live as the others.
-          if (answer.seen) tile.at = Date.now();
-          else if (Date.now() - tile.at > LOST_MS) tile.dataset.lost = "";
           if (!image) continue;
           delete tile.dataset.lost;
           tile.dataset.seen = answer.seen;
@@ -962,9 +1007,10 @@
           if (words) delete tile.dataset.seen;
           if (well.textContent !== words) well.textContent = words;
           name.textContent = tile.title = title;
-          tile.ariaLabel = id === now.current ? title + ", " + say("inUse") : title;
+          const isNow = id === now.current;
+          tile.ariaLabel = [title, words, isNow && say("inUse")].filter(Boolean).join(", ");
           tile.ariaPressed = id === now.view;
-          tile.toggleAttribute("data-now", id === now.current);
+          tile.toggleAttribute("data-now", isNow);
         }
       }
 
@@ -994,16 +1040,19 @@
         if (now.views.length > 1 && /^Arrow(Left|Right)$/.test(key))
           turn((key === "ArrowRight") === (document.documentElement.dir !== "rtl") ? 1 : -1);
       });
-      // A window that is hidden keeps its picture, or it would blink whenever the user comes back to it.
-      document.addEventListener("visibilitychange", () => wake());
-      addEventListener("online", () => wake());
-      new IntersectionObserver((entries) => {
-        isInView = entries.at(-1).isIntersecting;
-        if (!isInView) {
+      /** Out of sight nothing is kept: when the user is back, it may be private. */
+      function turned() {
+        if (!isSeen()) {
           clear();
           draw();
         }
         wake();
+      }
+      document.addEventListener("visibilitychange", turned);
+      addEventListener("online", () => wake());
+      new IntersectionObserver((entries) => {
+        isInView = entries.at(-1).isIntersecting;
+        turned();
       }).observe($("card"));
       new ResizeObserver(size).observe($("card"));
 

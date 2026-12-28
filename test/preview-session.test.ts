@@ -34,6 +34,11 @@ class Tabs implements Source {
   }
   close(id: string): void {
     this.list = this.list.filter((view) => view.id !== id);
+    this.pictures.delete(id);
+  }
+  /** Vixi has let go of it: it is there, but the user's. */
+  drop(id: string): void {
+    this.list = this.list.filter((view) => view.id !== id);
   }
 
   async views() {
@@ -50,6 +55,7 @@ class Tabs implements Source {
       await new Promise((r) => setTimeout(r, 40));
       data = this.pictures.get(id)!;
     }
+    if (data === undefined) return { state: "gone" };
     const picture = seen?.hash === data ? undefined : jpeg(data);
     return { state: "live", hash: data, sharp: false, ...(picture ? { picture } : {}) };
   }
@@ -561,6 +567,57 @@ it("leaves the card as it is for a moment when the last tab is closed, then the 
   // The same reply goes on.
   await work("u", "1");
   expect(await settle(session.look(ask()))).toMatchObject({ state: "live", view: "u" });
+});
+
+it("goes on with the tab that was on the screen when several are closed at once", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1", "Tab");
+  await work("u", "1", "Other");
+  await settle(session.look(ask()));
+  tabs.close("u");
+  tabs.close("t");
+  await pass(300);
+  const idle = await settle(session.look(ask({ has: ["u"] })));
+  expect(idle).toMatchObject({ state: "idle", view: "u", views: [{ title: "Other" }] });
+  expect(idle.closed).toContain("u");
+});
+
+it("keeps nothing of a tab that is not Vixi's any more, but still there", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1", "Tab");
+  const { version, seen } = await settle(session.look(ask()));
+  const next = settle(session.look(ask({ version, seen, has: ["t"] })));
+  const before = Date.now();
+  // As when the user takes over during the first call in a tab of theirs.
+  tabs.drop("t");
+  const answer = await next;
+  expect(Date.now() - before).toBeLessThan(400);
+  expect(answer).toMatchObject({ state: "done", views: [{ title: "Tab" }] });
+  expect(answer.closed).toBeUndefined();
+});
+
+it("does not wait for the next picture when the one there is has to go", async () => {
+  for (const isClosed of [false, true]) {
+    const { tabs, session, work } = start();
+    await work("b", "1");
+    await work("a", "1");
+    const { version, seen } = await settle(session.look(ask()));
+    const look = tabs.look.bind(tabs);
+    tabs.look = async (id, wish) => {
+      // The next picture takes long.
+      if (id === "b") await new Promise((resolve) => setTimeout(resolve, 1200));
+      return look(id, wish);
+    };
+    const before = Date.now();
+    if (isClosed) tabs.close("a");
+    else tabs.set("a", "private");
+    await work("b", "1");
+    const answer = await settle(session.look(ask({ version, seen, has: ["a"] })));
+    expect(answer).toMatchObject({ state: "live", view: "b" });
+    const waited = Date.now() - before;
+    if (isClosed) expect([waited > 900, answer.picture?.data]).toEqual([true, "b"]);
+    else expect([waited < 500, answer.picture]).toEqual([true, undefined]);
+  }
 });
 
 it("keeps nothing of a tab that was closed while the user had it", async () => {
