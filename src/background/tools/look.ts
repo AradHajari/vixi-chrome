@@ -5,12 +5,13 @@
 //
 // Looking must not change anything: it never attaches the debugger or extends its stay, never keeps the tab in use, and
 // takes no part in the order of the agent's calls. It sees what the user would, Vixi's border, cursor and bar included.
+import { redactUrl } from "../../shared/redact";
 import { ToolError, type ToolArgs, type ToolContext, type ToolFn } from "../dispatcher";
 import { type ToolDeps, num, str } from "./common";
 import { watched } from "./cursor";
 import { handoffs } from "./extra";
 import { blobToB64 } from "./screenshot";
-import { assertScriptable, isTabsLocked, sleep } from "./tabs";
+import { allKnownTabs, assertScriptable, isTabsLocked, sleep } from "./tabs";
 
 /** Between two pictures: the connection has room for the agent's answers too. */
 const FRAME_MS = 40;
@@ -64,6 +65,31 @@ export function standing(
     if ((e as ToolError).code !== "page_load_failed") return "private";
   }
   return "on";
+}
+
+/** The open tabs, for the server: whether Vixi is using each, or the user has taken it. */
+export async function tabList({ workspace }: Pick<ToolDeps, "workspace">) {
+  const windows = (await chrome.windows?.getAll().catch(() => undefined)) ?? [];
+  const mine = await workspace.ownedIds();
+  // Last: one that is closed meanwhile would look as if Vixi had let go of it, and the user had it.
+  const tabs = await allKnownTabs(mine);
+  /** Where on the screen a tab is that is the one on top in its window. */
+  const boundsOf = (tab: chrome.tabs.Tab) => {
+    const w = tab.active ? windows.find(({ id }) => id === tab.windowId) : undefined;
+    return w && w.state !== "minimized" ? { bounds: [w.left, w.top, w.width, w.height] } : {};
+  };
+  return tabs.map((tab) => {
+    const work = standing({ workspace }, tab);
+    return {
+      tabId: tab.id!,
+      title: tab.title ?? "",
+      url: redactUrl(tab.url ?? tab.pendingUrl ?? ""),
+      active: !!tab.active,
+      ...(mine.has(tab.id!) ? { agent: true } : {}),
+      ...(work ? { work } : {}),
+      ...boundsOf(tab),
+    };
+  });
 }
 
 /** The frames of one tab, as long as it shows one page and does not change hands: those from before must not be seen. */

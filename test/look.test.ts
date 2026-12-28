@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ToolContext } from "../src/background/dispatcher";
 import type { ToolDeps } from "../src/background/tools/common";
-import { lookTools } from "../src/background/tools/look";
+import { lookTools, tabList } from "../src/background/tools/look";
 
 type Look = {
   state: string;
@@ -350,4 +350,22 @@ it("shows nothing of what the same page had at another address", async () => {
   go("another screen");
   go("the first one again");
   expect((await look({ hash })).data).toBe("every pixel of the first one again");
+});
+
+it("lists the tabs as they are at one moment, also when one is closed meanwhile", async () => {
+  const open = new Set([7, 8]);
+  const tabs = () => [...open].map((id) => ({ id, title: `${id}`, url: "https://shop.example/" }));
+  const get = async (id: number) => tabs().find((tab) => tab.id === id) ?? Promise.reject(id);
+  vi.stubGlobal("chrome", {
+    tabs: { query: async () => tabs(), get },
+    windows: { getAll: async () => (open.delete(8), []) },
+  });
+  const workspace = {
+    ownedIds: async () => new Set(open),
+    stateOf: (id: number) => (open.has(id) ? "active" : null),
+  };
+  const about = { url: "https://shop.example/", active: false, agent: true, work: "on" };
+  expect(await tabList({ workspace } as unknown as ToolDeps)).toEqual([
+    { tabId: 7, title: "7", ...about },
+  ]);
 });

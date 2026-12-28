@@ -14,9 +14,9 @@ import { chromeKV } from "./store";
 import { createChromeTools } from "./tools";
 import { CdpManager } from "./tools/cdp";
 import { handoffs, heldButtons } from "./tools/extra";
-import { standing } from "./tools/look";
+import { tabList } from "./tools/look";
 import { setOwnOrigins } from "./tools/policy";
-import { afterDrag, allKnownTabs } from "./tools/tabs";
+import { afterDrag } from "./tools/tabs";
 import { Workspace } from "./workspace";
 
 const WATCHDOG = "vixi-watchdog";
@@ -131,12 +131,6 @@ node = new BrowserNode({
   defaultLabel: () => defaultDeviceName(ua, nav, browserInfo),
 });
 
-/** Whether Vixi is using the tab, or the user has taken it: for the live preview. */
-const workOf = (tab: chrome.tabs.Tab) => {
-  const work = standing({ workspace }, tab);
-  return work ? { work } : {};
-};
-
 /** Chrome counts its tabs anew each time it starts, and forgets this then. */
 const browserRun = (async () => {
   const run = (await sessionKV.get<string>("run")) ?? crypto.randomUUID();
@@ -148,30 +142,7 @@ const browserRun = (async () => {
 let sentTabs = "";
 async function sendTabs(force = false): Promise<void> {
   if (!node.conn?.isOpen) return;
-  const run = await browserRun;
-  const windows = (await chrome.windows?.getAll().catch(() => undefined)) ?? [];
-  const mine = await workspace.ownedIds();
-  // Last: of a tab that is closed meanwhile it would look as if Vixi had let go of it, and the user had it.
-  const tabs = await allKnownTabs(mine);
-  /** Where on the screen a tab is that is the one on top in its window. */
-  const boundsOf = (t: chrome.tabs.Tab) => {
-    const w = t.active ? windows.find(({ id }) => id === t.windowId) : undefined;
-    return w && w.state !== "minimized" ? { bounds: [w.left, w.top, w.width, w.height] } : {};
-  };
-  const params = {
-    run,
-    tabs: tabs
-      .filter((t) => t.id != null)
-      .map((t) => ({
-        tabId: t.id!,
-        title: t.title ?? "",
-        url: redactUrl(t.url ?? t.pendingUrl ?? ""),
-        active: !!t.active,
-        ...(mine.has(t.id!) ? { agent: true } : {}),
-        ...workOf(t),
-        ...boundsOf(t),
-      })),
-  };
+  const params = { run: await browserRun, tabs: await tabList({ workspace }) };
   const json = JSON.stringify(params);
   if (!force && json === sentTabs) return;
   sentTabs = json;
