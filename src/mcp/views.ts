@@ -28,8 +28,8 @@ interface Visit {
   isThere: boolean;
   /** What it was called when that could last be seen. */
   title: string;
-  /** Who had it when it was last heard of. Nobody: Vixi has let go of it. */
-  work?: Work | undefined;
+  /** Who had it when Vixi was last using it. It lets go of a tab just before that is closed. */
+  work?: Work;
 }
 
 /** Tabs remembered over all connections. */
@@ -179,7 +179,7 @@ export class Views {
   /** Notes what the browser, which is there, has said of the tab. */
   private hear(visit: Visit): Tab | undefined {
     const tab = this.tabOf(visit);
-    if (tab) visit.work = tab.work;
+    if (tab?.work) visit.work = tab.work;
     // The browser may be about to refuse the first call: then the tab was never this connection's.
     visit.isThere = tab?.work === "on" || (!!tab?.work && !!visit.last);
     // While somebody else has the tab, where they go in it is theirs.

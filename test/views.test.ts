@@ -439,7 +439,7 @@ it("says which tabs were closed, and which are only somebody else's now", () => 
   const { state, tab, use, views } = browser();
   state.tabs = [tab(1, "One", "on"), tab(2, "Two", "on"), tab(3, "Three", "on")];
   for (const id of [1, 2, 3]) use("a", id);
-  const [one] = views.list("a").views.map(({ id }) => id);
+  const [one, two] = views.list("a").views.map(({ id }) => id);
   // The first is closed, the second the user's again, and the third another connection's.
   state.tabs = [tab(2, "Two"), tab(3, "Three", "on")];
   use("b", 3);
@@ -447,7 +447,7 @@ it("says which tabs were closed, and which are only somebody else's now", () => 
   state.run = undefined;
   expect(views.list("a").closed).toEqual([]);
   state.run = "run 2";
-  expect(views.list("a").closed).toEqual([one]);
+  expect(views.list("a").closed).toEqual([one, two]);
 });
 
 it("does not call a tab closed that the user had first, also when nobody has asked meanwhile", async () => {
@@ -456,16 +456,20 @@ it("does not call a tab closed that the user had first, also when nobody has ask
     state.tabs = [tab(1, "One", "on")];
     use("a", 1);
     const [{ id } = { id: "" }] = views.list("a").views;
+    const isGone = work === "on" || !work;
     state.tabs = [tab(1, "One", work)];
+    bridge.onTabs!("d");
+    // Vixi lets go of a tab just before that is closed.
+    state.tabs = [tab(1, "One")];
     bridge.onTabs!("d");
     // Whoever is told first: a look, by the browser or by the list that it has sent, or the next question for the list.
     const look = () => views.look("a", id, { ms: 100, px: 800 });
     state.answer = async () => ({ state: "gone", isClosed: true });
-    expect(await look()).toEqual({ state: work === "on" ? "gone" : "busy" });
+    expect(await look()).toEqual({ state: isGone ? "gone" : "busy" });
     state.tabs = [];
     bridge.onTabs!("d");
-    expect(await look()).toEqual({ state: work === "on" ? "gone" : "busy" });
-    expect(views.list("a")).toEqual({ views: [], closed: work === "on" ? [id] : [] });
+    expect(await look()).toEqual({ state: isGone ? "gone" : "busy" });
+    expect(views.list("a")).toEqual({ views: [], closed: isGone ? [id] : [] });
   }
 });
 
