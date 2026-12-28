@@ -360,8 +360,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       for (const tab of worked) {
         if (tool === "browser.open") its.open(tab, turn);
         its.use(tab, turn);
-        seen?.views.end(seen.sessionId, deviceId, tab, seen.call, true);
       }
+      seen?.views.did(seen.sessionId, deviceId, worked, seen.call);
       // Last: a batch can have worked in a tab that is gone by its end.
       for (const tab of gone) its.forget(tab);
     };
@@ -380,11 +380,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       if (!isSameConnection()) throw new ToolCallError("disconnected", "The browser reconnected.");
       // Then nothing is sent, so nothing has been tried.
       if (signal?.aborted) throw new ToolCallError("cancelled", `${tool} was cancelled.`);
-      const tabs = new Set<number>();
       const enter = (tab: number | undefined) => {
-        if (tab === undefined || !seen) return;
-        tabs.add(tab);
-        seen.views.start(seen.sessionId, deviceId, tab, seen.call);
+        if (tab !== undefined) seen?.views.start(seen.sessionId, deviceId, tab, seen.call);
       };
       enter(opts.startsIn ?? tab);
       if (!opts.mean) target.mean();
@@ -400,7 +397,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         if (!(e instanceof ToolCallError && e.code === "offline")) opts.mean?.();
         throw e;
       } finally {
-        for (const tab of tabs) seen?.views.end(seen.sessionId, deviceId, tab, seen.call, false);
+        seen?.views.end(seen.call);
       }
     };
 

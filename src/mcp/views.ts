@@ -14,8 +14,8 @@ interface Visit {
   /** The last call that has gone through there. None: the first one is still under way. */
   call: number;
   at: number;
-  /** One that is under way, or just the step of it that is. If it fails, it was never there. */
-  now?: Call | undefined;
+  /** Those under way there, by number, and since when. If all fail and none has gone through, it was never there. */
+  readonly now: Map<number, number>;
   /** What it was called, and its state, when they could last be seen. */
   title: string;
   state: View["state"];
@@ -52,29 +52,40 @@ export class Views {
   start(session: string, device: string, tab: number, { number }: Call): void {
     const visit = this.at(device, tab) ?? this.open(session, device, tab);
     if (visit?.session !== session) return;
-    visit.now = { number, at: Date.now() };
+    visit.now.set(number, Date.now());
     this.keep(visit);
   }
 
   /**
-   * The call has ended. Only one that has gone through makes the tab its connection's own: another's too, unless a later
-   * call of that one has gone through there.
+   * What the call has done in `tabs` has gone through, in the last one last. Only that makes a tab its connection's own:
+   * another's too, unless a later call of that one has gone through there.
    */
-  end(session: string, device: string, tab: number, call: Call, isOk: boolean): void {
-    let visit = this.at(device, tab);
-    const isMine = visit?.session === session;
-    const now = isMine && visit!.now?.number === call.number ? visit!.now : undefined;
-    if (now) visit!.now = undefined;
-    if (!isOk) {
-      if (isMine && !visit!.call && !visit!.now) this.visits.delete(`${device}/${tab}`);
-      return;
+  did(session: string, device: string, tabs: readonly number[], call: Call): void {
+    const lastFirst = [...new Set([...tabs].reverse())];
+    // It may have gone back to one and failed there: then that is not where it was last.
+    let latest = Infinity;
+    const used = lastFirst.map((tab) => {
+      latest = Math.min(latest, this.at(device, tab)?.now.get(call.number) ?? call.at);
+      return { tab, at: latest };
+    });
+    for (const { tab, at } of used.reverse()) {
+      let visit = this.at(device, tab);
+      if (visit?.session !== session) {
+        if (visit && call.number < visit.call) continue;
+        visit = this.open(session, device, tab);
+      }
+      if (!visit) continue;
+      visit.now.delete(call.number);
+      visit.call = Math.max(visit.call, call.number);
+      visit.at = Math.max(visit.at, at);
+      this.keep(visit);
     }
-    if (!isMine && visit && call.number < visit.call) return;
-    if (!isMine) visit = this.open(session, device, tab);
-    if (!visit) return;
-    visit.call = Math.max(visit.call, call.number);
-    visit.at = Math.max(visit.at, (now ?? call).at);
-    this.keep(visit);
+  }
+
+  /** The call is over, whatever has become of it and of the browser. */
+  end({ number }: Call): void {
+    for (const [key, { now, call }] of this.visits)
+      if (now.delete(number) && !now.size && !call) this.visits.delete(key);
   }
 
   private at(device: string, tab: number): Visit | undefined {
@@ -85,7 +96,10 @@ export class Views {
   private open(session: string, device: string, tab: number): Visit | undefined {
     const run = this.bridge.canLook(device) ? this.bridge.run(device) : undefined;
     return run
-      ? { id: randomUUID(), session, device, tab, run, call: 0, at: 0, title: "", state: "live" }
+      ? {
+          ...{ id: randomUUID(), session, device, tab, run },
+          ...{ call: 0, at: 0, now: new Map(), title: "", state: "live" },
+        }
       : undefined;
   }
 
@@ -135,7 +149,11 @@ export class Views {
     if (!visit) return { state: "busy" };
     const args = { tab: visit.tab, ms, px, ...seen };
     const out = await this.bridge.invoke(visit.device, "browser.look", args, ms + 1000, signal);
-    if (this.find(session, id) !== visit) return { state: "gone" };
+    if (this.find(session, id) !== visit) {
+      const run = this.bridge.run(visit.device);
+      // With the browser its tabs have been closed. Otherwise another connection has it, or the extension has gone to sleep.
+      return { state: run && run !== visit.run ? "gone" : "busy" };
+    }
     const r = out.ok && isRecord(out.result) ? out.result : {};
     if (r.state !== "live" || typeof r.hash !== "string")
       return { state: STATES.has(r.state as string) ? (r.state as "busy") : "busy" };
@@ -159,7 +177,7 @@ const viewOf = ({ id, title, at, now, state }: Visit): View => ({
   id,
   kind: "tab",
   title,
-  at: Math.max(at, now?.at ?? 0),
+  at: Math.max(at, ...now.values()),
   state,
 });
 

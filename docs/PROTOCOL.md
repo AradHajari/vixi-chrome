@@ -57,8 +57,8 @@ The daemon sends no CORS headers and checks every request:
 | `tool.cancel`   | Daemon → Ext | Notification `{ call_id }`: aborts that call                                                                                                                         |
 | `node.unpair`   | Ext → Daemon | `{}` → `{ ok: true }`: revokes the device token at once                                                                                                              |
 
-**Limits.** The extension queues messages at 40 per second and turns a tool reply over 8,000,000 UTF-8 bytes into an
-`invalid` error. The daemon accepts WebSocket messages up to 16 MiB and `/mcp-rpc` bodies up to 80 MiB, which fits
+**Limits.** The extension queues messages at 40 per second. A tool reply over 8,000,000 UTF-8 bytes becomes a `too_large`
+error: the call has run, only its answer is lost. The daemon accepts WebSocket messages up to 16 MiB and `/mcp-rpc` bodies up to 80 MiB, which fits
 [50 MiB of uploads](../SECURITY.md#uploads) in base64.
 
 ### Close codes

@@ -271,7 +271,8 @@ export function lookTools(d: ToolDeps): Record<string, ToolFn> {
         const now = tab ? standing(d, tab) : undefined;
         if (now !== "on") {
           if (casts.has(id)) await stop(id);
-          return { state: now ?? "gone" };
+          // One that Vixi has let go of is the user's again: the list is about to be without it.
+          return { state: tab ? (now ?? "busy") : "gone" };
         }
         // Under a dialog nothing moves.
         const isPaused = hasDialog(id);
