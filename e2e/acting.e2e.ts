@@ -583,6 +583,16 @@ it("closes a tab that was still loading when its call was cancelled, but not one
   const { bridge } = vixi.srv;
   const { deviceId } = bridge.devices()[0]!;
   const find = (name: string) => vixi.ctx.pages().find((p) => p.url().includes(name));
+  /** What its card says that the agent is doing. */
+  const doing = async (name: string) => {
+    const id = await vixi.worker.evaluate(
+      async (name) => (await chrome.tabs.query({})).find((t) => t.url?.includes(name))!.id!,
+      name,
+    );
+    const look = await bridge.invoke(deviceId, "browser.look", { tab: id, ms: 200 }, 5000);
+    const { state, doing } = look.result as { state: string; doing?: string };
+    return state === "live" ? (doing ?? "") : state;
+  };
   const cancelled = async (name: string, meanwhile: (opened: Page) => Promise<unknown>) => {
     const stop = new AbortController();
     const args = { url: `${site.origin}/form?${name}&slow` };
@@ -596,8 +606,10 @@ it("closes a tab that was still loading when its call was cancelled, but not one
   await cancelled("draft", async (opened) => {
     await opened.bringToFront();
     await opened.locator("#name").fill("Arad");
+    await until(async () => (await doing("draft")) === "Opening localhost");
     await page.bringToFront();
   });
+  await until(async () => (await doing("draft")) === "");
   await cancelled("unseen", async () => undefined);
   await until(async () => !find("unseen"));
   expect(await find("draft")!.locator("#name").inputValue()).toBe("Arad");

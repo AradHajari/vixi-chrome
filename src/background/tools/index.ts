@@ -172,7 +172,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       const anchorTabId = num(args.anchor_tab);
       const words = cursorWords("open", hostLabel(url));
       let createdId = -1;
-      const t = await navigateAndWait(
+      const load = navigateAndWait(
         async () => {
           const created = await workspace.openTab(url, {
             foreground,
@@ -185,10 +185,13 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           return createdId;
         },
         { signal: ctx.signal, usable: (id) => isUsable(d, id) },
-      ).catch(async (e: unknown) => {
-        if (createdId >= 0) await workspace.discard(createdId);
-        throw e;
-      });
+      );
+      const t = await load
+        .finally(() => workspace.hasDone(createdId, ctx.session))
+        .catch(async (e: unknown) => {
+          if (createdId >= 0) await workspace.discard(createdId);
+          throw e;
+        });
       await leaveBlocked(d, t, createdId, true);
       if (await showsErrorPage(t)) {
         await closeTab(d, createdId).catch(() => undefined);
@@ -202,7 +205,6 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       await leaveBlocked(d, now, createdId, true); // a script of the page may have gone on to another address
       const res = { ...tabInfo(now, createdId), opened: true, group: GROUP_TITLE };
       const out = await decorate(d, createdId, res, true, requestsSince(d, createdId, 0));
-      workspace.hasDone(createdId, ctx.session);
       workspace.leave(createdId, ctx.session, true);
       if (args.snapshot !== true) return out;
       return { ...(out as object), snapshot: await outline(all, { tab: createdId }, ctx) };
@@ -512,6 +514,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
             };
             let r = workspace.isSpare(id) ? await readWith(cdp, id, expression) : undefined;
             if (!r) {
+              s.signal.throwIfAborted();
               workspace.keep(id);
               r = await run(scriptPlan(expression));
               if (isIllegalReturn(r.exceptionDetails?.exception?.description))
