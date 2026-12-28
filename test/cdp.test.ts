@@ -75,6 +75,30 @@ describe("CdpManager and the debugging bar", () => {
     await last;
   });
 
+  it("takes no picture in a new debugger session that was asked for in the one before", async () => {
+    const sent: string[] = [];
+    let answer = () => undefined as void;
+    const cdp = new CdpManager({
+      ...fakeApi().api,
+      sendCommand: (_: unknown, method: string, p: { by?: string } = {}) => {
+        if (p.by) sent.push(p.by);
+        if (method !== "Page.captureScreenshot" || p.by === "new") return Promise.resolve({});
+        return new Promise<object>((done) => (answer = () => done({})));
+      },
+    } as unknown as typeof chrome.debugger);
+    const first = cdp.send(3, "Page.captureScreenshot", { by: "first" });
+    await new Promise((r) => setTimeout(r));
+    const preview = cdp.peek(3, "Page.captureScreenshot", { by: "preview" });
+    const second = expect(preview).rejects.toThrow("debugger session ended");
+    await new Promise((r) => setTimeout(r));
+    await cdp.detach(3); // Stop, and then the next call
+    cdp.pin(3);
+    await cdp.send(3, "Page.captureScreenshot", { by: "new" });
+    answer();
+    await Promise.all([first.catch(() => undefined), second]);
+    expect(sent).toEqual(["first", "new"]);
+  });
+
   it("once let go of a tab is not brought back by a call that was cut short, and leaves nothing pressed", async () => {
     const sent: string[] = [];
     let attached = 0;

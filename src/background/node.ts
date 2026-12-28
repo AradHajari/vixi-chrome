@@ -111,6 +111,11 @@ export class BrowserNode {
     return this.dispatcher.isBusy;
   }
 
+  /** The user has connected this browser to Vixi, and has not paused it. */
+  get isOn(): boolean {
+    return !!this.paired && !this.settingsCache.paused;
+  }
+
   constructor(private d: NodeDeps) {
     this.now = d.now ?? Date.now;
     this.backoffMs = d.minBackoffMs ?? 1000;

@@ -34,8 +34,8 @@ interface Entry {
   log: TabLog;
   /** The keys and mouse buttons that are down, each with the event that lets go of it. */
   held: Map<string, [method: string, params: Record<string, unknown>]>;
-  /** The last picture that was asked for. */
-  picture?: Promise<unknown>;
+  /** Ends with the last picture that was asked for. */
+  picture?: Promise<void>;
 }
 
 const DEBUGGER_DETACH_RE =
@@ -341,8 +341,13 @@ export class CdpManager {
     const send = () => this.api!.sendCommand({ tabId }, method, params) as Promise<T>;
     const session = this.sessions.get(tabId);
     if (method !== "Page.captureScreenshot" || !session) return send();
-    const picture = session.picture ? session.picture.then(send, send) : send();
-    session.picture = picture;
+    const inTurn = () => {
+      if (this.sessions.get(tabId) !== session) throw new CdpUnavailable("debugger session ended");
+      return send();
+    };
+    const picture = session.picture?.then(inTurn) ?? send();
+    const done = () => undefined;
+    session.picture = picture.then(done, done);
     return picture;
   }
 

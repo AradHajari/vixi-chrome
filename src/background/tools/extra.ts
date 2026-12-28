@@ -346,6 +346,9 @@ export function extraTools(d: ToolDeps, tools: Record<string, ToolFn>): Record<s
 
   return {
     "browser.batch": async (args, ctx) => {
+      // Its last step may come long after the first.
+      for (const step of Array.isArray(args.steps) ? args.steps : [])
+        d.workspace.touch((step as { args?: ToolArgs } | null)?.args?.tab);
       // Settled once, before the first step: a closed tab fails the call, and no step can land in another tab.
       const perStep =
         args.tab == null &&

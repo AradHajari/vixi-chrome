@@ -167,10 +167,10 @@ describe("while the user drags a tab", () => {
     ws.leave(1);
     await vi.advanceTimersByTimeAsync(UNGROUP_MS);
     dragging = true;
-    await ws.sweep();
+    await ws.sweep(() => true);
     expect(vixiTabs()).toEqual([1]);
     dragging = false;
-    await ws.sweep();
+    await ws.sweep(() => true);
     expect(vixiTabs()).toEqual([]);
   });
 

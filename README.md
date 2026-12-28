@@ -92,7 +92,7 @@ server entry in your client and `~/.vixi/chrome-extension`.
 | Stop everything in this browser   | **Pause** in the extension's toolbar popup, or **Disconnect** to end the pairing as well                     |
 
 A tab that an agent opened, only read and has not used for 5 minutes closes by itself, unless it is the agent's last one or
-you have looked at it. Your own tabs are never closed that way.
+you have looked at it. One in which the agent did something stays open, and so do all of your own.
 
 Agents touch one of your own tabs only if they name it. They still act as you on every site you are signed in to:
 [what can go wrong](SECURITY.md#what-can-still-go-wrong).

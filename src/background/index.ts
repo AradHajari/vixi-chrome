@@ -199,7 +199,7 @@ chrome.alarms.onAlarm.addListener((a) => {
   if (a.name !== WATCHDOG) return;
   void ready
     .then(() => node.watchdog())
-    .then(() => workspace.sweep())
+    .then(() => workspace.sweep(() => node.isOn))
     .then(restartIfUpdated);
 });
 
@@ -252,7 +252,7 @@ chrome.tabs.onCreated.addListener((tab) => {
 });
 
 chrome.tabs.onActivated.addListener((info) => {
-  void workspace.onTabActivated(info.tabId, info.windowId);
+  workspace.onTabActivated(info.tabId, info.windowId);
   tabsChanged();
   wake();
 });

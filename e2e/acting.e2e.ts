@@ -579,18 +579,26 @@ it("two calls sent together run in the order they were sent", async () => {
   expect(json(title!).value).toBe("Later");
 });
 
-it("closes a tab that was only read, and none that something was done in or that would ask", async () => {
+it("closes the tabs that were only read, and none that something was done in", async () => {
   const open = async (path: string) =>
     json(await vixi.ok("chrome_open", { url: `${site.origin}/${path}` })).tab as string;
+  const run = async (expression: string) =>
+    json(await vixi.ok("chrome_evaluate", { expression })).value;
   const read = await open("form?read");
-  const asking = await open("form?asking");
-  await vixi.ok("chrome_evaluate", {
-    expression: "onbeforeunload = () => 'You have not saved.'; 1",
-  });
+  await vixi.ok("chrome_snapshot");
+  await vixi.ok("chrome_act", { action: "hover", name: "Greet" });
+  // Once somebody has clicked there, or a script has run as if, Chrome would ask before it closes this one.
+  const asks = await open("form?asks");
+  expect(await run("const card = document.querySelector('#card'); card.value.length")).toBe(16);
+  expect(await run("card.value.slice(0, 4)")).toBe("4242");
+  const changed = await open("form?changed");
+  expect(await run("document.querySelector('#name').value = 'Arad'")).toBe("Arad");
+  const waited = await open("form?waited");
+  expect(await run("(async () => document.title)()")).toBe("Fixture form");
   const typed = await open("form?typed");
   await vixi.ok("chrome_act", { action: "type", name: "Name", text: "Arad" });
   const last = await open("form?last");
-  const mine = [read, asking, typed, last];
+  const mine = [read, asks, changed, waited, typed, last];
   const left = async () => {
     const { tabs } = json(await vixi.ok("chrome_tabs"));
     const ids = (tabs as { tab: string }[]).map(({ tab }) => tab);
@@ -610,12 +618,12 @@ it("closes a tab that was only read, and none that something was done in or that
   });
   await until(async () => {
     await page.evaluate(() => chrome.alarms.create("vixi-watchdog", { when: Date.now() + 10 }));
-    return !(await left().catch(() => mine)).includes(read);
+    return !(await left().catch(() => mine)).includes(asks);
   });
-  expect(await left()).toEqual([asking, typed, last]);
+  expect(await left()).toEqual([changed, waited, typed, last]);
   const gone = await vixi.call("chrome_snapshot", { tab: read });
   expect(textOf(gone)).toMatch(/Vixi closed it.*open \S+\/form\?read again/);
-  for (const id of [asking, typed, last]) await vixi.ok("chrome_close", { tab: id });
+  for (const id of [changed, waited, typed, last]) await vixi.ok("chrome_close", { tab: id });
   await page.close();
 });
 

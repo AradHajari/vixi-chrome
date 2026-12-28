@@ -223,8 +223,10 @@ it("says what the agent is doing for as long as it does it, and nothing of it on
   expect(next.doing).toBeUndefined();
   expect(next.picture).toBeUndefined();
   tabs.doing = "Typing in Name";
+  const typing = await settle(session.look(ask({ version: next.version, seen: next.seen })));
+  expect(typing.doing).toBe("Typing in Name");
   tabs.set("a", "private");
-  const hidden = await settle(session.look(ask({ version: next.version, seen: next.seen })));
+  const hidden = await settle(session.look(ask({ version: typing.version, seen: typing.seen })));
   expect(hidden.state).toBe("private");
   expect(JSON.stringify(hidden)).not.toContain("Typing");
 });
@@ -491,6 +493,7 @@ it("shares one loop of pictures between everybody who looks", async () => {
 
 it("keeps the last picture while there is none, and says so after three seconds", async () => {
   const { tabs, session, work } = start();
+  tabs.doing = "Clicking Tea";
   await work("t", "1");
   let last = await settle(session.look(ask()));
   tabs.isSilent = true;
@@ -499,6 +502,7 @@ it("keeps the last picture while there is none, and says so after three seconds"
     last = await settle(session.look(ask({ version: last.version, seen: last.seen })));
     states.push(last.state);
     expect(last.view).toBe("t");
+    if (last.state === "lost") expect(last.doing).toBeUndefined();
   }
   expect(states).toContain("lost");
   expect(states).not.toContain("done");

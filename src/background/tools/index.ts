@@ -30,6 +30,7 @@ import {
   tabTool,
   withCdpAction,
 } from "./common";
+import type { CdpManager } from "./cdp";
 import { agentCall, agentCallAll, frameOf } from "./page";
 import { ready, refOf } from "./target";
 import { frameUnder, snapshotWithFrames, textWithFrames } from "./frames";
@@ -84,6 +85,30 @@ const maxChars = (args: ToolArgs, usual: number) => {
   const asked = num(args.max_chars) ?? 0;
   return asked > 0 ? Math.min(asked, MAX_CHARS) : usual;
 };
+
+interface Evaluated {
+  result: {
+    type: string;
+    value?: unknown;
+    description?: string;
+    unserializableValue?: string;
+    objectId?: string;
+  };
+  exceptionDetails?: { text?: string; exception?: { description?: string } };
+}
+
+/**
+ * Whether a script only reads, as Chrome itself finds: it runs it up to its first side effect. In a block, since a `const`
+ * would count as one and stay in the page. A promise, which comes as {}, may still have something to do.
+ */
+async function onlyReads(cdp: CdpManager, tabId: number, expression: string): Promise<boolean> {
+  const { result, exceptionDetails } = await cdp.send<Evaluated>(tabId, "Runtime.evaluate", {
+    expression: `{${pageGuardPrefix()}${expression}\n}`,
+    returnByValue: true,
+    throwOnSideEffect: true,
+  });
+  return !exceptionDetails && JSON.stringify(result.value) !== "{}";
+}
 
 export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
   const { cdp, workspace } = d;
@@ -158,6 +183,7 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
       await leaveBlocked(d, now, createdId, true); // a script of the page may have gone on to another address
       const res = { ...tabInfo(now, createdId), opened: true, group: GROUP_TITLE };
       const out = await decorate(d, createdId, res, true, requestsSince(d, createdId, 0));
+      workspace.leave(createdId, true);
       if (args.snapshot !== true) return out;
       return { ...(out as object), snapshot: await outline(all, { tab: createdId }, ctx) };
     },
@@ -437,16 +463,8 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
           s,
           "evaluate",
           async (commit) => {
-            interface Evaluated {
-              result: {
-                type: string;
-                value?: unknown;
-                description?: string;
-                unserializableValue?: string;
-                objectId?: string;
-              };
-              exceptionDetails?: { text?: string; exception?: { description?: string } };
-            }
+            const isRead = workspace.isSpare(id) && (await onlyReads(cdp, id, expression));
+            if (!isRead) workspace.keep(id);
             const run = async (plan: { expression: string; repl: boolean }) => {
               s.signal.throwIfAborted();
               commit();
@@ -455,7 +473,8 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
                 expression: pageGuardPrefix() + plan.expression,
                 returnByValue: !plan.repl,
                 awaitPromise: true,
-                userGesture: true,
+                // As after a click, a page could then ask before it is closed.
+                userGesture: !isRead,
                 ...(plan.repl ? { replMode: true } : {}),
               });
               const { objectId } = r.result;

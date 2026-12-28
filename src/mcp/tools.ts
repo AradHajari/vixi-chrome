@@ -433,7 +433,9 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       } while (own.length && isGone(o));
       if (tool === "browser.open" && o.ok && its) {
         const { tabs = [] } = bridge.devices().find((d) => d.deviceId === deviceId) ?? {};
-        const open = its.own.filter((id) => tabs.some(({ tabId }) => tabId === id)).length;
+        // The list may not have the new one yet.
+        const all = new Set([...tabs.map(({ tabId }) => tabId), its.current]);
+        const open = its.own.filter((id) => all.has(id)).length;
         const hint = `You have ${open} tabs open. Close those you no longer need (chrome_close).`;
         if (open > MANY_TABS) o = { ...o, result: { ...(o.result as object), hint } };
       }
@@ -560,7 +562,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       name: "chrome_close",
       title: "Close a tab",
       description:
-        "Closes a tab. Close the tabs you opened when you are done. One that you only read closes by itself after 5 minutes without use.",
+        "Closes a tab. Close the tabs you opened when you are done. One that you only read closes by itself after 5 minutes without use, unless it is the last one you used.",
       inputSchema: schema(withTab, ["tab"]),
       annotations: ACT,
       run: (args, signal, sessionId) => call("browser.close", args, signal, {}, { sessionId }),
