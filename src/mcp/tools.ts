@@ -330,7 +330,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     opts: {
       timeoutMs?: number;
       /** false: the tool is not about a tab; "optional": it can do without one. */
-      tabArg?: boolean | "optional";
+      tabArg?: false | "optional";
       sessionId?: string;
       /** Where it goes, if that is known already. */
       to?: Route;
@@ -965,7 +965,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
           ]),
           {
             timeoutMs: toolTimeoutMs("chrome_wait", args),
-            tabArg: onlyTime ? "optional" : true,
+            ...(onlyTime ? { tabArg: "optional" } : {}),
             sessionId,
           },
         );

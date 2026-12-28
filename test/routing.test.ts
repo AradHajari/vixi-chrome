@@ -374,6 +374,7 @@ it("goes to no other tab in place of one that has gone, until the agent has said
   const isAdrift = async () => {
     answers(async () => ({}));
     expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+    expect(await run("wait", { text: "Paid" })).toMatch(/^no_tab: no tab given/);
     expect(await run("wait", { ms: 1 })).toBe("a wait");
     expect(await run("snapshot", { tab: 7 })).toBe("a snapshot 7");
     expect(await run("snapshot")).toBe("a snapshot 7");

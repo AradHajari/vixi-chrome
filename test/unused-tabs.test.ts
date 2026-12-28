@@ -7,6 +7,7 @@ type Tab = chrome.tabs.Tab & { id: number };
 let tabs: Map<number, Tab>;
 let groups: { id: number; title?: string; color?: string }[];
 let closed: number[];
+let nextGroup: number;
 /** What Chrome waits for before it answers. */
 let wait: { get?: Promise<void>; remove?: Promise<void> };
 let kv: ReturnType<typeof memoryKV>;
@@ -23,7 +24,7 @@ const start = () => (ws = new Workspace(kv, cdp as never));
 /** One window. The user is on a tab of their own, 1, and has a group of their own. */
 beforeEach(() => {
   vi.useFakeTimers();
-  [tabs, closed, wait, isOn] = [new Map(), [], {}, true];
+  [tabs, closed, nextGroup, wait, isOn] = [new Map(), [], 100, {}, true];
   groups = [{ id: 70, title: "Reading", color: "blue" }];
   const matching = (q: object) => (one: object) =>
     Object.entries(q).every(([k, v]) => (one as Record<string, unknown>)[k] === v);
@@ -50,7 +51,7 @@ beforeEach(() => {
         void ws.onTabRemoved(id); // Chrome says so before it answers
         await pass(0);
       },
-      group: async ({ tabIds, groupId = 100 }: { tabIds: number[]; groupId?: number }) => {
+      group: async ({ tabIds, groupId = nextGroup++ }: { tabIds: number[]; groupId?: number }) => {
         if (!groups.some(({ id }) => id === groupId)) groups.push({ id: groupId });
         for (const id of tabIds) {
           tabs.get(id)!.groupId = groupId;
@@ -102,7 +103,7 @@ async function use(id: number, session?: string, isOk = true): Promise<void> {
   ws.leave(id, session, isOk);
   await pass(10);
 }
-const inGroup = () => [...tabs.values()].filter((t) => t.groupId === 100).map((t) => t.id);
+const inGroup = () => [...tabs.values()].filter((t) => t.groupId >= 100).map((t) => t.id);
 
 it("closes a tab that was only read and is not used for five minutes, and the last one of an agent after thirty", async () => {
   const [a1, a2, b1, a3] = [await open("a"), await open("a"), await open("b"), await open("a")];
@@ -368,6 +369,32 @@ it.each([true, false])(
     expect([closed, inGroup()]).toEqual([isSpare ? [id] : [], []]);
   },
 );
+
+it("takes a tab out of the group again after it was put back there while the user dragged a tab", async () => {
+  const id = await open("a");
+  ws.keep(id);
+  await pass(UNGROUP_MS);
+  await sweep();
+  expect(inGroup()).toEqual([]);
+  const { get, group } = chrome.tabs;
+  const isLocked = async () => {
+    throw new Error("Tabs cannot be edited right now (user may be dragging a tab).");
+  };
+  // For so long that the call is over, and once for longer than Vixi waits.
+  Object.assign(chrome.tabs, { get: isLocked, group: isLocked });
+  await use(id, "a");
+  await pass(20_000);
+  Object.assign(chrome.tabs, { get });
+  await use(id, "a");
+  await pass(1000);
+  Object.assign(chrome.tabs, { group });
+  await pass(1000);
+  expect(inGroup()).toEqual([id]);
+  await start().load();
+  await pass(UNGROUP_MS);
+  await sweep();
+  expect([closed, inGroup()]).toEqual([[], []]);
+});
 
 it("leaves the tabs of a group alone that the user has given another name", async () => {
   await open("a");

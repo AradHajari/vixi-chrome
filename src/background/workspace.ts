@@ -993,10 +993,9 @@ export class Workspace {
       if ((opened && !existing.owned) || existing.loose) {
         existing.owned = true;
         existing.loose = undefined;
-        void chrome.tabs
-          .get(tabId)
-          .then((t) => this.groupOwnedTab(t))
-          .catch(() => undefined);
+        void find(tabId)
+          .then((tab) => tab && this.groupOwnedTab(tab))
+          .catch(() => void (existing.loose = true));
       }
       return Promise.resolve(existing);
     }
@@ -1075,6 +1074,7 @@ export class Workspace {
       });
       const rec = this.recs.get(tabId);
       if (rec) rec.groupId = groupId;
+      void this.save();
       if (isNew) {
         await afterDrag(() =>
           chrome.tabGroups.update(groupId, {
