@@ -255,6 +255,9 @@ export interface ToolEnv {
 
 const errorOf = ({ ok, result }: Pick<ToolOutcome, "ok" | "result">): Args =>
   !ok && isRecord(result) && isRecord(result.error) ? result.error : {};
+/** Whether nobody can tell what a call has done. */
+const isLost = (o?: ToolOutcome) =>
+  !o || /^(cancelled|timeout|disconnected|too_large)$/.test(String(errorOf(o).code));
 const listOf = (list: unknown): Args[] => (Array.isArray(list) ? list.filter(isRecord) : []);
 const numbersIn = (tabs: unknown): number[] =>
   listOf(tabs).flatMap(({ tab }) => (isTabId(tab) ? [Number(tab)] : []));
@@ -384,29 +387,27 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       if (signal?.aborted) throw new ToolCallError("cancelled", `${tool} was cancelled.`);
       const enter = (tab: number, step?: number) =>
         seen?.views.start(deviceId, tab, seen.call, step);
-      const named = listOf(p.steps).flatMap(({ args }) =>
-        isRecord(args) && isTabId(args.tab) ? [Number(args.tab)] : [],
-      );
-      seen?.views.expect(deviceId, named, seen.call);
+      const named = listOf(p.steps).map(({ args }) => isRecord(args) && args.tab);
+      const all = [p.tab, ...named].filter(isTabId).map(Number);
+      seen?.views.expect(deviceId, all, seen.call);
       const first = opts.startsIn ?? tab;
       if (first !== undefined) enter(first);
-      let isLost = true;
+      let isSent = true;
+      let o: ToolOutcome | undefined;
       if (!opts.mean) target.mean();
       try {
-        const o = await bridge.invoke(deviceId, tool, p, ms, signal, enter);
-        isLost = errorOf(o).code === "disconnected";
+        o = await bridge.invoke(deviceId, tool, p, ms, signal, enter);
         opts.mean?.(o);
         const turn = router.next();
         if (bridge.isReady(deviceId)) record(p, o, turn);
         else await Promise.race([recordLater(p, o, turn), bridge.waitForTabs(deviceId, signal)]);
         return o;
       } catch (e) {
-        // Then it was never sent.
-        if (e instanceof ToolCallError && e.code === "offline") isLost = false;
-        else opts.mean?.();
+        isSent = !(e instanceof ToolCallError && e.code === "offline");
+        if (isSent) opts.mean?.();
         throw e;
       } finally {
-        seen?.views.end(seen.call, isLost);
+        seen?.views.end(seen.call, isSent && isLost(o));
       }
     };
 
@@ -884,10 +885,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         // The steps that were tried are those with a result. A batch whose results are lost has none, and nobody can
         // tell. One that was refused has tried nothing but its own tab.
         const mean = (o?: ToolOutcome) => {
-          const lost = /^(cancelled|timeout|disconnected|too_large)$/;
-          const isLost = !o || lost.test(String(errorOf(o).code));
           const { results, snapshot } = isRecord(o?.result) ? o.result : ({} as Args);
-          const tried = isLost ? routes.length : listOf(results).length;
+          const tried = isLost(o) ? routes.length : listOf(results).length;
           for (const [i, route] of routes.entries())
             if (i < tried || (route === to && (!o?.ok || snapshot))) route.mean();
         };

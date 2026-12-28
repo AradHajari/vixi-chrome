@@ -89,8 +89,8 @@ export class Views {
   }
 
   /**
-   * The call is going to work in these tabs. Whoever has one is told nothing of it until the call is over, as not every
-   * extension says when a step gets there: 1.5.0 does not.
+   * The call may work in these tabs. Whoever has one is told nothing of it until the call is over, as not every extension
+   * says when a step gets there: 1.5.0 does not.
    */
   expect(device: string, tabs: readonly number[], call: Call): void {
     for (const tab of tabs) {
@@ -128,11 +128,9 @@ export class Views {
   end(call: Call, isLost = false): void {
     for (const [key, visit] of [...this.visits]) {
       const { device, tab, now, last } = visit;
-      const entry = now.get(call);
-      if (!entry) continue;
-      now.delete(call);
+      if (!now.delete(call)) continue;
       // What is in another connection's tab now may be this one's work.
-      const isMixed = isLost && !isOwn(visit, call) && entry !== NOWHERE;
+      const isMixed = isLost && !isOwn(visit, call);
       if (!isMixed && (last || latestOf(visit).number)) continue;
       this.visits.delete(key);
       // It was never there. Whoever else is has the tab now.

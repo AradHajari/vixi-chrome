@@ -218,7 +218,7 @@ class Feed {
   again(): void {
     this.abort.abort();
     this.abort = new AbortController();
-    this.startedAt = Date.now();
+    this.heardAt = 0;
   }
 
   drop(): void {

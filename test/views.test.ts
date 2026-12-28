@@ -293,12 +293,9 @@ it("gives nobody a tab that another connection's call may have changed before it
     views.expect("d", [1, 2], call);
     views.start("d", 1, call);
     views.end(call, isLost);
-    // It has never got to the second one.
-    expect(list("a").map(({ title }) => title)).toEqual([
-      ...(isLost ? [] : ["One"]),
-      "Two",
-      "Three",
-    ]);
+    expect(list("a").map(({ title }) => title)).toEqual(
+      isLost ? ["Three"] : ["One", "Two", "Three"],
+    );
     use("a", 1);
     expect(list("a").at(-1)).toMatchObject({ title: "One" });
   }
