@@ -34,9 +34,9 @@ interface Visit {
 
 /** Tabs remembered over all connections. */
 const MOST = 256;
+const NOWHERE: Entry = { number: 0, at: 0 };
 /** Chrome stops and starts the extension as it likes. One that has gone this long is not about to connect again. */
 const AWAY_MS = 20_000;
-const STATES = new Set(["held", "private", "gone", "busy"]);
 
 /** One call, from its start, and where each step of it went. One that is no batch is a single step. */
 export interface Call extends Entry {
@@ -58,7 +58,7 @@ const isShared = (visit: Visit) => [...visit.now.keys()].some((call) => !isOwn(v
 const latestOf = (visit: Visit): Entry =>
   [...visit.now]
     .flatMap(([call, entry]) => (isOwn(visit, call) ? [entry] : []))
-    .reduce((a, b) => (b.number > a.number ? b : a), visit.last ?? { number: 0, at: 0 });
+    .reduce((a, b) => (b.number > a.number ? b : a), visit.last ?? NOWHERE);
 
 export class Views {
   private readonly visits = new Map<string, Visit>();
@@ -81,11 +81,22 @@ export class Views {
    * A step of a call starts in a tab. If nobody has it, it can be seen from now on, should the browser let the call work
    * there.
    */
-  start(device: string, tab: number, call: Call, step?: number): void {
+  start(device: string, tab: number, call: Call, step = 0): void {
     const entry = this.next();
-    if (step !== undefined) call.steps.set(step, { ...entry, key: keyOf(device, tab) });
+    call.steps.set(step, { ...entry, key: keyOf(device, tab) });
     const visit = this.at(device, tab) ?? this.open(call.session, device, tab);
     visit?.now.set(call, entry);
+  }
+
+  /**
+   * The call is going to work in these tabs. Whoever has one is told nothing of it until the call is over, as not every
+   * extension says when a step gets there: 1.5.0 does not.
+   */
+  expect(device: string, tabs: readonly number[], call: Call): void {
+    for (const tab of tabs) {
+      const visit = this.at(device, tab);
+      if (visit && !isOwn(visit, call)) visit.now.set(call, NOWHERE);
+    }
   }
 
   /**
@@ -113,11 +124,16 @@ export class Views {
     }
   }
 
-  /** The call is over, whatever has become of it and of the browser. */
-  end(call: Call): void {
+  /** The call is over, whatever has become of it and of the browser. `isLost`: nobody knows what it has done. */
+  end(call: Call, isLost = false): void {
     for (const [key, visit] of [...this.visits]) {
       const { device, tab, now, last } = visit;
-      if (!now.delete(call) || last || latestOf(visit).number) continue;
+      const entry = now.get(call);
+      if (!entry) continue;
+      now.delete(call);
+      // What is in another connection's tab now may be this one's work.
+      const isMixed = isLost && !isOwn(visit, call) && entry !== NOWHERE;
+      if (!isMixed && (last || latestOf(visit).number)) continue;
       this.visits.delete(key);
       // It was never there. Whoever else is has the tab now.
       const [next] = now.keys();
@@ -208,23 +224,24 @@ export class Views {
   ): Promise<Look> {
     const visit = this.find(session, id);
     if (!visit) return { state: "busy" };
+    // Of one that the user had first, the list says that there is nothing to keep.
+    const gone = (): Look => ({ state: visit.work === "on" ? "gone" : "busy" });
     // The browser says so sooner than it answers.
-    if (!this.tabOf(visit)) return { state: "gone" };
+    if (!this.tabOf(visit)) return gone();
     if (isShared(visit)) return { state: "busy" };
     const args = { tab: visit.tab, ms, px, ...seen };
     const out = await this.bridge.invoke(visit.device, "browser.look", args, ms + 1000, signal);
     if (this.find(session, id) !== visit) {
       const run = this.bridge.run(visit.device);
       // With the browser its tabs have been closed. Otherwise another connection has it, or the extension has gone to sleep.
-      return { state: run && run !== visit.run ? "gone" : "busy" };
+      return run && run !== visit.run ? gone() : { state: "busy" };
     }
     const r = out.ok && isRecord(out.result) ? out.result : {};
     if (r.state === "live" && isShared(visit)) return { state: "busy" };
-    if (r.state !== "live" || typeof r.hash !== "string") {
-      // The extension of 1.5.0 calls one gone that it has only let go of.
-      const isKnown = STATES.has(r.state as string) && (r.state !== "gone" || r.isClosed === true);
-      return { state: isKnown ? (r.state as "busy") : "busy" };
-    }
+    // The extension of 1.5.0 calls one gone that it has only let go of.
+    if (r.state === "gone" && r.isClosed === true) return gone();
+    if (r.state !== "live" || typeof r.hash !== "string")
+      return { state: r.state === "held" || r.state === "private" ? r.state : "busy" };
     const mime = r.mime === "image/png" ? "image/png" : "image/jpeg";
     const width = typeof r.width === "number" ? { width: r.width } : {};
     return {

@@ -61,7 +61,7 @@ interface Live {
   entering: Map<string, OnEnter>;
 }
 
-type OnEnter = (tab: number, step?: number) => void;
+type OnEnter = (tab: number, step: number) => void;
 
 export interface DeviceView {
   deviceId: string;
@@ -602,9 +602,8 @@ export class Bridge {
         return;
       }
       if (m.method === "tool.enter") {
-        // The extension of 1.5.0 tells only of another tab, and not of the step.
-        const step = Number.isInteger(p.step) ? (p.step as number) : undefined;
-        if (Number.isInteger(p.tab)) l.entering.get(String(p.call_id))?.(p.tab as number, step);
+        if (Number.isInteger(p.tab) && Number.isInteger(p.step))
+          l.entering.get(String(p.call_id))?.(p.tab as number, p.step as number);
         return;
       }
       if (!hasId) return;

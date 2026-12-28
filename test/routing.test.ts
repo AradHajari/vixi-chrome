@@ -541,6 +541,29 @@ it("takes an empty tab for none, also in a step", async () => {
   expect(await run("batch", { tab: 1, steps: [step] })).toBe("a batch 1,  click");
 });
 
+it("shows an agent nothing of its tab while another's call is there, or when nobody knows what that one did", async () => {
+  // Whether the batch begins there, or goes there later: the extension of 1.5.0 does not say when.
+  for (const [tab, left] of [
+    [1, 0],
+    [2, 1],
+  ] as const) {
+    const { connect, open, start, answers, views } = world();
+    connect("a").say("a1", { tab: 1, work: "on" }, { tab: 2, work: "on" });
+    await open("a", 1, "one");
+    await open("a", 2, "two");
+    const [{ id } = { id: "" }] = views.list("one").views;
+    answers(() => new Promise(() => undefined));
+    const stop = new AbortController();
+    const steps = [{ tool: "snapshot" }, { tool: "snapshot", args: { tab: "1" } }];
+    const batch = start("batch", { tab, steps }, "two", stop.signal);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await views.look("one", id, { ms: 0, px: 800 })).toEqual({ state: "busy" });
+    stop.abort();
+    await batch;
+    expect(views.list("one").views).toHaveLength(left);
+  }
+});
+
 it("shows a tab that was opened before the browser had said which it has", async () => {
   const { connect, start, run, answers, views } = world();
   const a = connect("a");

@@ -19,7 +19,7 @@ export interface ToolContext {
    * unless that step has itself waited for the page: it says so by setting `settled`.
    */
   batch?: { more: boolean; since?: number; actedAt?: number; settled?: boolean };
-  /** A step goes on to another tab than the one before. */
+  /** A step after the first one starts in this tab. */
   enter?: (tab: number, step: number) => void;
 }
 

@@ -384,22 +384,29 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       if (signal?.aborted) throw new ToolCallError("cancelled", `${tool} was cancelled.`);
       const enter = (tab: number, step?: number) =>
         seen?.views.start(deviceId, tab, seen.call, step);
+      const named = listOf(p.steps).flatMap(({ args }) =>
+        isRecord(args) && isTabId(args.tab) ? [Number(args.tab)] : [],
+      );
+      seen?.views.expect(deviceId, named, seen.call);
       const first = opts.startsIn ?? tab;
-      if (first !== undefined) enter(first, 0);
+      if (first !== undefined) enter(first);
+      let isLost = true;
       if (!opts.mean) target.mean();
       try {
         const o = await bridge.invoke(deviceId, tool, p, ms, signal, enter);
+        isLost = errorOf(o).code === "disconnected";
         opts.mean?.(o);
         const turn = router.next();
         if (bridge.isReady(deviceId)) record(p, o, turn);
         else await Promise.race([recordLater(p, o, turn), bridge.waitForTabs(deviceId, signal)]);
         return o;
       } catch (e) {
-        // Otherwise it was never sent.
-        if (!(e instanceof ToolCallError && e.code === "offline")) opts.mean?.();
+        // Then it was never sent.
+        if (e instanceof ToolCallError && e.code === "offline") isLost = false;
+        else opts.mean?.();
         throw e;
       } finally {
-        seen?.views.end(seen.call);
+        seen?.views.end(seen.call, isLost);
       }
     };
 

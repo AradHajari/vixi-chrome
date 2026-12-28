@@ -214,6 +214,13 @@ class Feed {
     this.askers.clear();
   }
 
+  /** Somebody has come back: the picture from before counts only once a new look has said that it is still right. */
+  again(): void {
+    this.abort.abort();
+    this.abort = new AbortController();
+    this.startedAt = Date.now();
+  }
+
   drop(): void {
     this.rest();
     this.hidden = undefined;
@@ -407,8 +414,9 @@ export class PreviewSession {
     if (ask.left) viewer.until = 0;
     if (ask.card === undefined || ask.card === this.card) this.viewers.set(ask.viewer, viewer);
     if (this.viewers.size > VIEWERS) this.viewers.delete(this.viewers.keys().next().value!);
-    // Whoever comes back hears first what has happened meanwhile.
-    this.changed(ask.card !== undefined && start > viewer.until);
+    if (ask.card !== undefined && !ask.left && start > viewer.until)
+      for (const feed of this.feeds.values()) feed.again();
+    this.changed();
     await this.refresh();
     while (viewer.ask === ask && !ask.left && !signal?.aborted) {
       const answer = this.answer(ask, start);
@@ -437,13 +445,14 @@ export class PreviewSession {
     return view ? this.stateOf(view) === "live" : this.closed.has(id);
   }
 
-  /** What there is to see, without a picture being taken for it. */
+  /** What there is to see. No picture is taken for that, except to find out whether a view may be seen again. */
   async glance(): Promise<Glance> {
     await this.refresh();
     const { card, isWatched, isOver, current: view } = this;
     if (isOver || !view || this.stateOf(view) !== "live") {
-      // If only a look has said so, only a look can say otherwise.
-      if (!isOver && view?.state === "live") this.feed(view).want("", 0);
+      // If only a look has said so, only a look can say otherwise: one, once the agent has been there again.
+      if (!isOver && view?.state === "live" && view.at > this.feed(view).askedAt)
+        this.feed(view).want("", 0);
       return { card, isOver, isWatched };
     }
     const place = this.stack.indexOf(view) + 1;

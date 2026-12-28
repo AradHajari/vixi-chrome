@@ -284,6 +284,26 @@ it("shows nothing of what another connection may be doing in its tab", async () 
   expect(await look()).toMatchObject({ state: "live" });
 });
 
+it("gives nobody a tab that another connection's call may have changed before it was lost", () => {
+  for (const isLost of [false, true]) {
+    const { state, tab, list, use, views } = browser();
+    state.tabs = [tab(1, "One", "on"), tab(2, "Two", "on"), tab(3, "Three", "on")];
+    for (const id of [1, 2, 3]) use("a", id);
+    const call = views.call("b");
+    views.expect("d", [1, 2], call);
+    views.start("d", 1, call);
+    views.end(call, isLost);
+    // It has never got to the second one.
+    expect(list("a").map(({ title }) => title)).toEqual([
+      ...(isLost ? [] : ["One"]),
+      "Two",
+      "Three",
+    ]);
+    use("a", 1);
+    expect(list("a").at(-1)).toMatchObject({ title: "One" });
+  }
+});
+
 it("goes from a call that failed to the next one that is there", () => {
   const { state, tab, start, list } = browser();
   state.tabs = [tab(1, "One", "on")];
@@ -381,10 +401,7 @@ it("knows the last tab of a batch also from an extension that does not say where
   const { state, tab, list, views } = browser();
   state.tabs = [tab(1, "One", "on"), tab(2, "Two", "on")];
   const batch = views.call("a");
-  views.start("d", 1, batch, 0);
-  // The one of 1.5.0 names the tab and not the step.
-  views.start("d", 2, batch);
-  expect(list("a").at(-1)!.title).toBe("Two");
+  views.start("d", 1, batch);
   const steps = [1, 2].map((tab, step) => ({ tab, step }));
   views.did("d", steps, batch);
   views.end(batch);
@@ -433,7 +450,7 @@ it("says which tabs were closed, and which are only somebody else's now", () => 
   expect(views.list("a").closed).toEqual([one]);
 });
 
-it("does not call a tab closed that the user had first, also when nobody has asked meanwhile", () => {
+it("does not call a tab closed that the user had first, also when nobody has asked meanwhile", async () => {
   for (const work of ["on", "held", "private", undefined] as const) {
     const { state, tab, use, views, bridge } = browser();
     state.tabs = [tab(1, "One", "on")];
@@ -441,8 +458,13 @@ it("does not call a tab closed that the user had first, also when nobody has ask
     const [{ id } = { id: "" }] = views.list("a").views;
     state.tabs = [tab(1, "One", work)];
     bridge.onTabs!("d");
+    // Whoever is told first: a look, by the browser or by the list that it has sent, or the next question for the list.
+    const look = () => views.look("a", id, { ms: 100, px: 800 });
+    state.answer = async () => ({ state: "gone", isClosed: true });
+    expect(await look()).toEqual({ state: work === "on" ? "gone" : "busy" });
     state.tabs = [];
     bridge.onTabs!("d");
+    expect(await look()).toEqual({ state: work === "on" ? "gone" : "busy" });
     expect(views.list("a")).toEqual({ views: [], closed: work === "on" ? [id] : [] });
   }
 });

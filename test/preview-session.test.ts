@@ -275,18 +275,37 @@ it("whoever comes back, or has the next card, never sees what was there before",
   expect((await settle(session.look(ask({ card: 2 })))).picture?.data).toBe("next");
 });
 
-it("whoever comes back after a moment hears first that the user has the tab now", async () => {
-  const { tabs, session, work } = start();
+it.each(["a look", "the list"])(
+  "whoever comes back after a moment hears first from %s that the user has the tab now",
+  async (who) => {
+    const { tabs, session, work } = start();
+    await work("t", "1");
+    expect((await settle(session.look(ask()))).picture).toBeDefined();
+    await settle(session.look(ask({ left: "scrolled" })));
+    const silent = () => new Promise<never>(() => undefined);
+    if (who === "a look") tabs.views = silent;
+    tabs.set("t", "held");
+    vi.spyOn(tabs, "look").mockImplementation(async () => {
+      if (who === "the list") return silent();
+      await new Promise((r) => setTimeout(r, 200));
+      return { state: "held" };
+    });
+    await pass(50);
+    const answer = await settle(session.look(ask()));
+    expect(answer).toMatchObject({ state: "held" });
+    expect(answer.picture).toBeUndefined();
+  },
+);
+
+it("whoever comes back to a tab that looks as before has its picture at once", async () => {
+  const { session, work } = start();
   await work("t", "1");
-  expect((await settle(session.look(ask()))).picture).toBeDefined();
-  // The next picture is long in coming.
-  tabs.gate = new Promise((r) => setTimeout(r, 1000));
+  await settle(session.look(ask()));
   await settle(session.look(ask({ left: "scrolled" })));
-  tabs.set("t", "held");
-  await pass(50);
-  const answer = await settle(session.look(ask()));
-  expect(answer).toMatchObject({ state: "held" });
-  expect(answer.picture).toBeUndefined();
+  await pass(300);
+  const at = Date.now();
+  expect((await settle(session.look(ask()))).picture).toEqual(jpeg("t"));
+  expect(Date.now() - at).toBeLessThan(100);
 });
 
 it("shows nobody a picture from before without having looked again", async () => {
@@ -666,11 +685,18 @@ it("goes on hiding a tab that nobody has looked at since a look found that the u
   expect((await settle(session.look(ask()))).state).toBe("held");
   await pass(5000);
   expect(session.mayKeep("t")).toBe(false);
-  // Only a look can say otherwise, also when there is no card and only the floating window asks.
+  // Only a look can say otherwise, also when there is no card and only the floating window asks. It takes none before the
+  // agent has been there again.
   tabs.look = look;
-  await session.glance();
-  await pass(300);
-  expect((await session.glance()).view?.id).toBe("t");
+  const { looks } = tabs;
+  for (const isBack of [false, true]) {
+    if (isBack) await work("t", "1");
+    await pass(300);
+    await settle(session.glance());
+    await pass(300);
+    expect((await settle(session.glance())).view?.id).toBe(isBack ? "t" : undefined);
+    expect(tabs.looks).toBe(looks + (isBack ? 1 : 0));
+  }
 });
 
 it("waits for the first picture also when there is no telling for a moment, after something private", async () => {
