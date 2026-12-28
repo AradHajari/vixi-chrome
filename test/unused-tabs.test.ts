@@ -47,6 +47,8 @@ beforeEach(() => {
         await wait.remove;
         tabs.delete(id);
         closed.push(id);
+        void ws.onTabRemoved(id); // Chrome says so before it answers
+        await pass(0);
       },
       group: async ({ tabIds, groupId = 100 }: { tabIds: number[]; groupId?: number }) => {
         if (!groups.some(({ id }) => id === groupId)) groups.push({ id: groupId });
@@ -250,6 +252,7 @@ it.each<[string, (id: number, last: number) => unknown]>([
 it("tells a call that comes too late that the tab was closed, and where it was", async () => {
   const id = await open("a");
   await open("a");
+  await sweep();
   await pass(CLOSE_MS);
   let remove = () => undefined as void;
   wait.remove = new Promise((r) => (remove = r));
@@ -260,6 +263,8 @@ it("tells a call that comes too late that the tab was closed, and where it was",
   remove();
   await sweeping;
   await call;
+  start();
+  await expect(ws.resolveTab(id)).rejects.toThrow(/^Vixi closed tab 2/);
 });
 
 it.each([

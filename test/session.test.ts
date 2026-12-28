@@ -337,6 +337,7 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
     ["the user stops it", (ws) => ws.stop(5)],
     ["the user takes over", (ws) => ws.takeover(5)],
     ["the user dismisses it", (ws) => ws.dismiss(5)],
+    ["the user has done what it asked for", (ws) => ws.handoff(5, false)],
   ])("says no more what the agent did once %s", async (_when, change) => {
     vi.useFakeTimers();
     vi.stubGlobal("chrome", {
@@ -350,6 +351,7 @@ describe("Workspace lifecycle, isolation, and user controls", () => {
     await ws.status(5, "a", "reading");
     expect(ws.doing(5, "a")).toBe("Reading the page");
     await change(ws);
+    expect(ws.doing(5, "a")).toBeUndefined();
     // Nor when its call ends only now, and the tab is the agent's again.
     await ws.handback(5);
     ws.hasDone(5, "a");

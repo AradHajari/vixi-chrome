@@ -166,6 +166,10 @@
         gap: inherit;
         min-width: 0;
       }
+      /* "Reconnecting" and its like are short, and are never cut. */
+      #about:not(:has(.doing)) {
+        grid-template-columns: auto minmax(0, max-content) max-content;
+      }
       #title {
         overflow: hidden;
         font-weight: 550;

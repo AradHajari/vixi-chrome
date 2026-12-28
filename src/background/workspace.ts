@@ -718,14 +718,17 @@ export class Workspace {
     const isMoved = !!chrome.tabGroups && !(await this.isInGroup(tab));
     if (tab.active || tab.pinned || tab.audible || isMoved) return this.keep(tabId);
     if (!isOn() || !this.isOver(rec)) return;
-    const closing = chrome.tabs.remove(tabId);
-    this.closing = closing.catch(() => undefined);
-    await closing;
     const url = tabUrl(tab);
     const shown = redactUrl(url);
-    this.closed.push([tabId, shown, shown === url]);
-    this.closed.splice(0, this.closed.length - MAX_CLOSED);
+    const closing = chrome.tabs.remove(tabId).then(() => {
+      this.closed = [...this.closed.slice(1 - MAX_CLOSED), [tabId, shown, shown === url]];
+    });
+    // Whoever is told that there is no such tab is also told why.
+    this.closing = closing.catch(() => undefined);
+    await closing;
     await this.onTabRemoved(tabId);
+    // Chrome has said so before, and what was saved then did not have the address.
+    await this.save();
   }
 
   private async ungroup(rec: TabRecord, isOn: () => boolean): Promise<void> {
@@ -1174,7 +1177,7 @@ export class Workspace {
   }
 
   async handoff(tabId: number, open: boolean, message?: string): Promise<void> {
-    this.turns++;
+    this.changeHands(tabId);
     this.changed();
     await this.sendOverlay(
       tabId,
