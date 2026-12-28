@@ -19,6 +19,8 @@ export interface ToolContext {
    * unless that step has itself waited for the page: it says so by setting `settled`.
    */
   batch?: { more: boolean; since?: number; actedAt?: number; settled?: boolean };
+  /** A step goes on to another tab than the one before. */
+  enter?: (tab: number) => void;
 }
 
 export type ToolArgs = Record<string, unknown>;
@@ -44,6 +46,7 @@ export interface DispatcherOptions {
   tools: Record<string, ToolFn>;
   isPaused?: () => boolean | Promise<boolean>;
   onActivity?: (a: Activity) => void;
+  onEnter?: (callId: string, tab: number) => void;
   defaultTimeoutS?: number;
   maxTimeoutS?: number;
 }
@@ -194,7 +197,11 @@ export class Dispatcher {
         );
         ac.signal.addEventListener("abort", () => reject(ac.signal.reason), { once: true });
       });
-      const result = await Promise.race([fn(args, { callId, tool, signal: ac.signal }), aborted]);
+      const enter = (tab: number) => this.o.onEnter?.(callId, tab);
+      const result = await Promise.race([
+        fn(args, { callId, tool, signal: ac.signal, enter }),
+        aborted,
+      ]);
       const truncated = !!(
         result &&
         typeof result === "object" &&

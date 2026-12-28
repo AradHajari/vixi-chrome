@@ -16,6 +16,20 @@ import { FakeWebSocket, fakeFetch, flush, TEST_SERVER_KEY } from "./helpers";
 const ctx = () => ({ callId: "c1", tool: "browser.batch", signal: new AbortController().signal });
 
 describe("browser.batch", () => {
+  it("says when a step goes on to another tab", async () => {
+    const entered: number[] = [];
+    const tools = { "browser.click": async () => ({}) };
+    const steps = [1, 1, "2", 2, 1].map((tab) => ({ tool: "click", args: { tab } }));
+    await runBatch(tools, { steps }, { ...ctx(), enter: (tab) => entered.push(tab) });
+    expect(entered).toEqual([2, 1]);
+    await runBatch(
+      tools,
+      { tab: "5", steps: [{ tool: "click" }, { tool: "click", args: { tab: 6 } }] },
+      { ...ctx(), enter: (tab) => entered.push(tab) },
+    );
+    expect(entered).toEqual([2, 1, 6]);
+  });
+
   const calls: Array<[string, Record<string, unknown>]> = [];
   const tools: Record<string, ToolFn> = {
     "browser.click": async (a) => {

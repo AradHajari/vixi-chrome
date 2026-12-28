@@ -57,6 +57,8 @@ interface Live {
   tools: string[];
   extensionVersion: string;
   pending: Map<number, (o: ToolOutcome) => void>;
+  /** By the call's id: who wants to know when a step of it goes on to another tab. */
+  entering: Map<string, (tab: number) => void>;
 }
 
 export interface DeviceView {
@@ -537,6 +539,7 @@ export class Bridge {
       tools: [],
       extensionVersion: "",
       pending: new Map(),
+      entering: new Map(),
     };
     this.live.set(deviceId, me);
     if (previous) {
@@ -588,6 +591,10 @@ export class Bridge {
         this.wake();
         return;
       }
+      if (m.method === "tool.enter") {
+        if (Number.isInteger(p.tab)) l.entering.get(String(p.call_id))?.(p.tab as number);
+        return;
+      }
       if (!hasId) return;
       if (m.method === "node.register") {
         const text = (v: unknown, max: number) =>
@@ -635,13 +642,17 @@ export class Bridge {
     resolve({ ok: r.ok !== false, result: r.result ?? null, truncated: r.truncated === true });
   }
 
-  /** Runs one extension tool. Resolves with the extension's outcome (ok or not); rejects only on timeout / offline. */
+  /**
+   * Runs one extension tool. Resolves with the extension's outcome (ok or not); rejects only on timeout / offline. `onEnter`:
+   * a step of it goes on to another tab.
+   */
   invoke(
     deviceId: string,
     tool: string,
     args: unknown,
     timeoutMs: number,
     signal?: AbortSignal,
+    onEnter?: (tab: number) => void,
   ): Promise<ToolOutcome> {
     const l = this.live.get(deviceId);
     if (!l || l.ws.readyState !== WebSocket.OPEN)
@@ -660,6 +671,7 @@ export class Bridge {
       const stop = (e: ToolCallError) => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
+        l.entering.delete(callId);
         if (!l.pending.delete(rpcId)) return;
         if (l.ws.readyState === WebSocket.OPEN)
           l.ws.send(
@@ -673,8 +685,10 @@ export class Bridge {
         timeoutS * 1000 + GRACE_MS,
       );
       signal?.addEventListener("abort", onAbort, { once: true });
+      if (onEnter) l.entering.set(callId, onEnter);
       l.pending.set(rpcId, (o) => {
         clearTimeout(timer);
+        l.entering.delete(callId);
         signal?.removeEventListener("abort", onAbort);
         // Eagerly keep the cached tab list accurate before the 300 ms debounced tabs.update arrives.
         const closed = (args as { tab?: unknown } | null)?.tab;

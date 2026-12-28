@@ -14,6 +14,8 @@ interface Visit {
   /** The last call that has gone through there. None: the first one is still under way. */
   call: number;
   at: number;
+  /** One that is under way, or just the step of it that is. If it fails, it was never there. */
+  now?: Call | undefined;
   /** What it was called, and its state, when they could last be seen. */
   title: string;
   state: View["state"];
@@ -43,11 +45,15 @@ export class Views {
     return { number: ++this.calls, at: Date.now() };
   }
 
-  /** A call starts in a tab. If nobody has it, it can be seen from now on, should the browser let the call work there. */
-  start(session: string, device: string, tab: number, call: Call): void {
-    const visit = this.at(device, tab);
-    if (visit && visit.session !== session) return;
-    this.use(visit ?? this.open(session, device, tab), call);
+  /**
+   * A call starts in a tab, or goes on to it. If nobody has it, it can be seen from now on, should the browser let the call
+   * work there.
+   */
+  start(session: string, device: string, tab: number, { number }: Call): void {
+    const visit = this.at(device, tab) ?? this.open(session, device, tab);
+    if (visit?.session !== session) return;
+    visit.now = { number, at: Date.now() };
+    this.keep(visit);
   }
 
   /**
@@ -57,15 +63,18 @@ export class Views {
   end(session: string, device: string, tab: number, call: Call, isOk: boolean): void {
     let visit = this.at(device, tab);
     const isMine = visit?.session === session;
+    const now = isMine && visit!.now?.number === call.number ? visit!.now : undefined;
+    if (now) visit!.now = undefined;
     if (!isOk) {
-      if (isMine && !visit!.call) this.visits.delete(`${device}/${tab}`);
+      if (isMine && !visit!.call && !visit!.now) this.visits.delete(`${device}/${tab}`);
       return;
     }
     if (!isMine && visit && call.number < visit.call) return;
     if (!isMine) visit = this.open(session, device, tab);
     if (!visit) return;
     visit.call = Math.max(visit.call, call.number);
-    this.use(visit, call);
+    visit.at = Math.max(visit.at, (now ?? call).at);
+    this.keep(visit);
   }
 
   private at(device: string, tab: number): Visit | undefined {
@@ -80,9 +89,8 @@ export class Views {
       : undefined;
   }
 
-  private use(visit: Visit | undefined, call: Call): void {
-    if (!visit) return;
-    visit.at = Math.max(visit.at, call.at);
+  /** As the one used last. */
+  private keep(visit: Visit): void {
     const key = `${visit.device}/${visit.tab}`;
     this.visits.delete(key);
     this.visits.set(key, visit);
@@ -147,7 +155,13 @@ export class Views {
   }
 }
 
-const viewOf = ({ id, title, at, state }: Visit): View => ({ id, kind: "tab", title, at, state });
+const viewOf = ({ id, title, at, now, state }: Visit): View => ({
+  id,
+  kind: "tab",
+  title,
+  at: Math.max(at, now?.at ?? 0),
+  state,
+});
 
 function hostOf(url: string): string {
   try {

@@ -319,6 +319,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       sessionId?: string;
       /** Where it goes, if that is known already. */
       to?: Route;
+      /** The tab that it starts in, if not the one it is about. */
+      startsIn?: number;
       /** Of several routes, the ones that were tried have to be told so, which only the outcome says. */
       mean?: (o?: ToolOutcome) => void;
     } = {},
@@ -378,10 +380,16 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       if (!isSameConnection()) throw new ToolCallError("disconnected", "The browser reconnected.");
       // Then nothing is sent, so nothing has been tried.
       if (signal?.aborted) throw new ToolCallError("cancelled", `${tool} was cancelled.`);
-      if (tab !== undefined) seen?.views.start(seen.sessionId, deviceId, tab, seen.call);
+      const tabs = new Set<number>();
+      const enter = (tab: number | undefined) => {
+        if (tab === undefined || !seen) return;
+        tabs.add(tab);
+        seen.views.start(seen.sessionId, deviceId, tab, seen.call);
+      };
+      enter(opts.startsIn ?? tab);
       if (!opts.mean) target.mean();
       try {
-        const o = await bridge.invoke(deviceId, tool, p, ms, signal);
+        const o = await bridge.invoke(deviceId, tool, p, ms, signal, enter);
         opts.mean?.(o);
         const turn = router.next();
         if (bridge.isReady(deviceId)) record(p, o, turn);
@@ -392,7 +400,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
         if (!(e instanceof ToolCallError && e.code === "offline")) opts.mean?.();
         throw e;
       } finally {
-        if (tab !== undefined) seen?.views.end(seen.sessionId, deviceId, tab, seen.call, false);
+        for (const tab of tabs) seen?.views.end(seen.sessionId, deviceId, tab, seen.call, false);
       }
     };
 
@@ -892,7 +900,13 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
             ...pick(args, ["continueOnError", "snapshot"]),
             ...(args.snapshot === true ? { interactiveOnly: args.interactiveOnly !== false } : {}),
           },
-          { timeoutMs: toolTimeoutMs("chrome_batch", args), sessionId, to, mean },
+          {
+            timeoutMs: toolTimeoutMs("chrome_batch", args),
+            sessionId,
+            to,
+            startsIn: own[0]?.tab === undefined ? to.tabId : routes[0]!.tabId,
+            mean,
+          },
         );
       },
     },

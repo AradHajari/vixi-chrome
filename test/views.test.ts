@@ -102,6 +102,43 @@ it("moves a tab to another connection only when its call has gone through", () =
   expect([views.list("a").length, views.list("b").length]).toEqual([0, 1]);
 });
 
+it("follows a call from tab to tab, and forgets where it could not work", () => {
+  const { state, tab, views } = browser();
+  state.tabs = [tab(1, "One", "on"), tab(2, "Two", "on"), tab(3, "Three", "on")];
+  const names = () =>
+    views
+      .list("a")
+      .sort((x, y) => x.at - y.at)
+      .map((view) => view.title);
+  const call = views.call();
+  for (const [id, title] of [
+    [1, "One"],
+    [2, "Two"],
+    [1, "One"],
+    [3, "Three"],
+  ] as const) {
+    vi.advanceTimersByTime(10);
+    views.start("a", "d", id, call);
+    expect(names().at(-1)).toBe(title);
+  }
+  for (const id of [1, 2]) views.end("a", "d", id, call, true);
+  for (const id of [1, 2, 3]) views.end("a", "d", id, call, false);
+  expect(names()).toEqual(["Two", "One"]);
+});
+
+it("a call that failed does not make its tab the latest again", () => {
+  const { state, tab, use, views } = browser();
+  state.tabs = [tab(1, "One", "on")];
+  use("a", 1);
+  const { at } = views.list("a")[0]!;
+  vi.advanceTimersByTime(1000);
+  const failing = views.call();
+  views.start("a", "d", 1, failing);
+  expect(views.list("a")[0]!.at).toBe(at + 1000);
+  views.end("a", "d", 1, failing, false);
+  expect(views.list("a")[0]!.at).toBe(at);
+});
+
 it("a call that failed neither shows a tab nor keeps it from the next one", () => {
   const { state, tab, use, views } = browser();
   state.tabs = [tab(1, "Mine", "held"), tab(2, "Two", "on")];
