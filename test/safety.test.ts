@@ -724,6 +724,7 @@ describe("Vixi Browser safety regressions (no silent replay, no cross-tab retry,
     expect(await run("chrome_snapshot", { tab: "101" })).toBe("second browser.snapshot 101");
     expect(await run("chrome_snapshot", {})).toBe("second browser.snapshot 101");
     expect(await run("chrome_close", { tab: "101" })).toBe("second browser.close 101");
+    expect(await run("chrome_snapshot", { tab: "102" })).toBe("main browser.snapshot 102");
     expect(await run("chrome_snapshot", {})).toBe("main browser.snapshot 102");
   });
 

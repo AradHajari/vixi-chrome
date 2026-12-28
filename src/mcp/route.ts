@@ -125,12 +125,12 @@ export function resolve(
 
 /** What one session knows of the tabs in one run of a browser, from its start to its end. */
 class SessionTabs {
-  /** The tabs that it has opened, */
+  /**
+   * What a call without a tab is about: the one it opened or worked in last. Once that has gone there is none, and the agent
+   * has to say which one it means. Whichever other one was taken, some text would sooner or later end up in the wrong form.
+   */
+  current: number | undefined;
   readonly opened = new Set<number>();
-  /** and those that it opened or worked in, the last one at the end. */
-  private used: number[] = [];
-  /** The last one has gone, and not by its doing: it has to say which one it means now. */
-  private isAdrift = false;
   /** Every number that the agent may go by, with how recent it is. One that it has only read counts less than any it used. */
   private readonly known = new Map<number, number>();
   /** Those of the runs before, which are other tabs' now. */
@@ -145,40 +145,27 @@ class SessionTabs {
     this.lost = new Map(before && [...before.lost, ...before.known]);
   }
 
-  /** What a call without a tab is about: the one it worked in last, or if it has closed that, the one before. */
-  get current(): number | undefined {
-    return this.isAdrift ? undefined : this.used.at(-1);
-  }
-
   /** How recent what is meant is here, now or in a run before. Without a tab that is the session's last one. */
   rank(tab: string | number | undefined): number | undefined {
     if (tab !== undefined) return this.known.get(Number(tab)) ?? this.lost.get(Number(tab));
-    return this.used.length || this.isAdrift || this.lost.size ? this.turn : undefined;
+    return this.turn || undefined;
   }
 
   /** Whether what is meant was in a run before. The agent has to read which tabs there are now. */
   isLost(tab: string | number | undefined): boolean {
-    if (tab === undefined)
-      return (
-        this.lost.size > 0 &&
-        (this.current === undefined || [...this.lost.values()].includes(this.turn))
-      );
+    if (tab === undefined) return this.lost.size > 0 && this.current === undefined;
     return !this.known.has(Number(tab)) && this.lost.has(Number(tab));
   }
 
-  /** It has opened one, maybe with a click in another, which stays the last one that it worked in. */
+  /** It has opened one, maybe with a click in another, which stays the current one. */
   open(tab: number, turn: number): void {
     this.opened.add(tab);
-    if (!this.used.includes(tab)) this.used.splice(-1, 0, tab);
     this.know(tab, turn);
   }
 
   use(tab: number, turn: number): void {
     // It may be known only now that it was opened, and another one later.
-    if (turn >= this.turn) {
-      this.used = [...this.used.filter((id) => id !== tab), tab];
-      [this.turn, this.isAdrift] = [turn, false];
-    }
+    if (turn >= this.turn) [this.current, this.turn] = [tab, turn];
     this.know(tab, turn);
   }
 
@@ -193,24 +180,17 @@ class SessionTabs {
     for (const tab of tabs) if ((this.known.get(tab) ?? -1) < 0) this.know(tab, -1 / turn);
   }
 
-  /** It has closed one. The number still means that one: another browser may have a tab with the same. */
+  /** It is closed. The number still means that one: another browser may have a tab with the same. */
   close(tab: number): void {
     this.opened.delete(tab);
-    this.used = this.used.filter((id) => id !== tab);
-  }
-
-  /** One was not there. */
-  miss(tab: number): void {
-    this.isAdrift ||= this.current === tab;
-    this.close(tab);
+    if (this.current === tab) this.current = undefined;
   }
 
   /** The browser said this number, and nobody can tell in which run. Meanwhile it is no other browser's either. */
   lose(tab: number, turn: number): void {
-    this.close(tab);
     this.known.delete(tab);
     this.lost.set(tab, turn);
-    this.turn = turn;
+    [this.current, this.turn] = [undefined, turn];
   }
 }
 
@@ -267,8 +247,8 @@ export class Router {
     const { target, isKnown } = await this.settle(asked, signal);
     if (!isKnown && kind !== "open") return { error: JUST_CONNECTED };
     if ("error" in target) return target;
-    const its = isOwn ? this.tabs(sessionId, target.deviceId) : undefined;
-    if (its?.isLost(tab)) {
+    const its = sessionId && isAboutTab ? this.tabs(sessionId, target.deviceId) : undefined;
+    if (isOwn && its?.isLost(tab)) {
       const { label } = bridge.devices().find((d) => d.deviceId === target.deviceId)!;
       return {
         error: `no_tab: ${label} has been started again since, and its tabs have other numbers now. Find yours with chrome_tabs (deviceId ${target.deviceId}), or open it again.`,

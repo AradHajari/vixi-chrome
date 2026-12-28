@@ -204,9 +204,8 @@ export function createChromeTools(d: ToolDeps): Record<string, ToolFn> {
         workspace.leave(createdId, ctx.session, true);
         if (args.snapshot !== true) return out;
         return { ...(out as object), snapshot: await outline(all, { tab: createdId }, ctx) };
-      } catch (e) {
+      } finally {
         if (ctx.signal.aborted) await workspace.discard(createdId);
-        throw e;
       }
     },
 

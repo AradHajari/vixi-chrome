@@ -999,10 +999,14 @@ export class Workspace {
     const existing = this.recs.get(tabId);
     if (existing) {
       if ((opened && !existing.owned) || existing.loose) {
+        const wasThere = !!existing.loose && existing.groupId !== undefined;
         existing.owned = true;
         existing.loose = undefined;
         void find(tabId)
-          .then((tab) => tab && this.groupOwnedTab(tab))
+          .then(async (tab) => {
+            // The user may have put it in a group of their own meanwhile.
+            if (tab && !(wasThere && tab.groupId >= 0)) await this.groupOwnedTab(tab);
+          })
           .catch(() => void (existing.loose = true));
       }
       return Promise.resolve(existing);
@@ -1023,7 +1027,7 @@ export class Workspace {
     opened?: chrome.tabs.Tab,
     isSpare?: boolean,
   ): Promise<TabRecord> {
-    if (!opened && !(await find(tabId))) throw new ToolError("no_tab", `no tab ${tabId}`);
+    if (!opened && !(await find(tabId))) throw new ToolError("no_tab", `tab ${tabId} was closed`);
     const rec: TabRecord = {
       tabId,
       owned: !!opened,

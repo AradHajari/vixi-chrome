@@ -390,44 +390,18 @@ it("goes to no other tab in place of one that has gone, until the agent has said
     expect(await run(tool, args)).toMatch(/^a \w+ 8\b[^7]*$/);
     await isAdrift();
   }
-  // Also when the agent has closed its last one itself, and the one before that has gone.
-  await open("a", 8);
-  await open("a", 9);
-  await run("close", { tab: 9 });
-  answers(async () => ({ error }));
-  expect(await run("snapshot")).toBe("a snapshot 8");
-  await isAdrift();
+  // Also when the agent has closed it itself, or that was too late.
+  for (const answer of [{}, { error }]) {
+    await open("a", 8);
+    answers(async () => answer);
+    expect(await run("close")).toBe("a close 8");
+    await isAdrift();
+  }
   // One that it was not in is none of its business.
   answers(async () => ({ error }));
   await run("snapshot", { tab: 8 });
   answers(async () => ({}));
   expect(await run("snapshot")).toBe("a snapshot 7");
-});
-
-it("goes on in the tab before when the agent has closed its last one, also if that was gone already", async () => {
-  const { connect, open, run, answers } = world();
-  connect("a").say("a1", { tab: 7 }, { tab: 8 });
-  for (const answer of [{}, { error: { code: "no_tab", message: "no tab 8" } }]) {
-    await open("a", 7);
-    await open("a", 8);
-    answers(async () => answer);
-    await run("close", { tab: 8 });
-    answers(async () => ({}));
-    expect(await run("snapshot")).toBe("a snapshot 7");
-  }
-});
-
-it("goes on in the tab that it used before the one it has closed, not in the one it opened before", async () => {
-  const { connect, open, run } = world();
-  connect("a").say("a1", { tab: 5, title: "Mail" }, { tab: 7 }, { tab: 8 }, { tab: 9 });
-  for (const before of [7, 5]) {
-    await open("a", 7);
-    await open("a", 8);
-    await run("snapshot", { tab: before });
-    await open("a", 9);
-    await run("close", { tab: 9 });
-    expect(await run("snapshot")).toBe(`a snapshot ${before}`);
-  }
 });
 
 it("stays in the tab that it works in when that opens another, also with an action that fails", async () => {
@@ -440,19 +414,18 @@ it("stays in the tab that it works in when that opens another, also with an acti
     answers(async () => ({}));
     expect(await run("snapshot")).toBe("a snapshot 7");
   }
-  await run("close");
-  expect(await run("snapshot")).toBe("a snapshot 9");
 });
 
 it("does not close another browser's tab when it closes one twice", async () => {
-  for (const answer of [{}, { error: { code: "no_tab", message: "no tab 7" } }]) {
-    const { connect, open, run, answers } = world();
-    connect("a").say("a1", { tab: 7, title: "Bank" });
-    connect("b").say("b1", { tab: 8 });
-    await open("b", 7);
-    answers(async () => answer);
-    for (let i = 0; i < 3; i++) expect(await run("close", { tab: 7 })).toBe("b close 7");
-  }
+  for (const answer of [{}, { error: { code: "no_tab", message: "no tab 7" } }])
+    for (const first of [7, "Order"]) {
+      const { connect, open, run, answers } = world();
+      connect("a").say("a1", { tab: 7, title: "Bank" });
+      connect("b").say("b1", { tab: 7, title: "Order" });
+      if (first === 7) await open("b", 7);
+      answers(async () => answer);
+      for (const tab of [first, 7, 7]) expect(await run("close", { tab })).toBe("b close 7");
+    }
 });
 
 it("does not take another browser's tab for one that has gone", async () => {
@@ -587,6 +560,8 @@ it("takes no older tab of the session's when the browser it worked in last was s
   expect(await run("snapshot")).toMatch(/^no_tab: b has been started again/);
   expect(await run("snapshot")).toMatch(/^no_tab: b has been started again/);
   await run("tabs", { deviceId: "b" });
+  expect(await run("snapshot")).toMatch(/^no_tab: no tab given/);
+  expect(await run("snapshot", { tab: 10 })).toBe("a snapshot 10");
   expect(await run("snapshot")).toBe("a snapshot 10");
   connect("a").say("a2", { tab: 10 });
   expect(await run("snapshot")).toMatch(/^no_tab: a has been started again/);

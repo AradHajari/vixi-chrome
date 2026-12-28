@@ -267,21 +267,18 @@ const numbersIn = (tabs: unknown): number[] =>
 interface Visits {
   /** The tabs that a call has worked in, in that order. */
   worked: Step[];
-  /** Those that it has closed. */
-  closed: number[];
-  /** Those that were not there. */
-  missing: number[];
+  /** Those that it has closed, or that were not there. */
+  gone: number[];
 }
 
 function visits(tool: string, p: Args, o: ToolOutcome): Visits {
   const r = isRecord(o.result) ? o.result : {};
   const at = (...tabs: unknown[]) => tabs.filter(isTabId).map(Number);
   const once = (tab: unknown) => at(tab).map((tab) => ({ tab, step: 0 }));
-  const none = { worked: [], closed: [], missing: [] };
-  const isMissing = !o.ok && errorOf(o).code === "no_tab";
-  if (tool === "browser.close" && (o.ok || isMissing)) return { ...none, closed: at(p.tab) };
-  if (!o.ok) return { ...none, missing: isMissing ? at(p.tab) : [] };
+  const none = { worked: [], gone: [] };
+  if (!o.ok) return { ...none, gone: errorOf(o).code === "no_tab" ? at(p.tab) : [] };
   if (tool === "browser.tabs") return none;
+  if (tool === "browser.close") return { ...none, gone: at(p.tab) };
   if (tool === "browser.open") return { ...none, worked: once(r.tab) };
   if (tool !== "browser.batch") return { ...none, worked: once(p.tab) };
   // Its steps may name tabs of their own, and each may fail.
@@ -296,8 +293,7 @@ function visits(tool: string, p: Args, o: ToolOutcome): Visits {
   }
   return {
     worked: steps.flatMap(({ tab, step, ok }) => (ok ? at(tab).map((tab) => ({ tab, step })) : [])),
-    closed: [],
-    missing: at(
+    gone: at(
       ...steps
         .filter((step) => errorOf({ ok: false, result: step }).code === "no_tab")
         .map(({ tab }) => tab),
@@ -363,7 +359,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     const record = (p: Args, o: ToolOutcome, turn: number) => {
       if (!sessionId) return;
       const its = router.tabs(sessionId, deviceId);
-      const { worked, closed, missing } = visits(tool, p, o);
+      const { worked, gone } = visits(tool, p, o);
       const { tabs, new_tabs, results } = isRecord(o.result) ? o.result : ({} as Args);
       if (o.ok && tool === "browser.tabs") its.read(numbersIn(tabs), turn);
       for (const opened of [
@@ -377,8 +373,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       }
       seen?.views.did(deviceId, worked, seen.call);
       // Last: a batch can have worked in a tab that is gone by its end.
-      for (const tab of closed) its.close(tab);
-      for (const tab of missing) its.miss(tab);
+      for (const tab of gone) its.close(tab);
     };
     /** Until the browser has said which tabs it has, nobody knows which run of it the numbers are from. */
     const recordLater = async (p: Args, o: ToolOutcome, turn: number) => {
@@ -425,10 +420,8 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
     if (tool === "browser.open" && isKnown && its?.current !== undefined)
       payload.anchor_tab ??= its.current;
 
-    // Without a tab it is about the session's last one. If that has gone, it fails: what is meant for one tab, such as a text
-    // for a form, must not end up in another.
     const last = opts.tabArg !== false && !explicitTab ? its?.current : undefined;
-    // Nor in whichever tab the extension used last: it may be another agent's.
+    // Not whichever tab the extension used last: it may be another agent's.
     if (its && opts.tabArg === undefined && !explicitTab && last === undefined)
       return text(
         "no_tab: no tab given, and this session has no current tab: open one with chrome_open, or pass `tab` (from chrome_tabs) to work in one that is open",
@@ -567,7 +560,7 @@ export function chromeTools(env: ToolEnv): ToolDef[] {
       name: "chrome_close",
       title: "Close a tab",
       description:
-        "Closes a tab. Close the tabs you opened when you are done. One that you only read closes by itself once you have not used it for a while.",
+        "Closes a tab. Close the tabs you opened when you are done. To go on in another one, pass its id as `tab`. One that you only read closes by itself once you have not used it for a while.",
       inputSchema: schema(withTab, ["tab"]),
       annotations: ACT,
       run: (args, signal, sessionId) => call("browser.close", args, signal, {}, { sessionId }),

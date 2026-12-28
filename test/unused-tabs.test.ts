@@ -400,6 +400,16 @@ it("takes a tab out of the group again after it was put back there while the use
   expect([closed, inGroup()]).toEqual([[], []]);
 });
 
+it("leaves a tab in the group where the user has put it after it had left Vixi's", async () => {
+  const id = await open("a");
+  ws.keep(id);
+  await pass(UNGROUP_MS);
+  await sweep();
+  tabs.get(id)!.groupId = 70;
+  await use(id, "a");
+  expect(tabs.get(id)!.groupId).toBe(70);
+});
+
 it("leaves the tabs of a group alone that the user has given another name", async () => {
   await open("a");
   ws.keep(await open("a"));

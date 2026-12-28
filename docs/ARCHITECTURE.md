@@ -49,10 +49,10 @@ secret that changes on each start. A newer client asks an older daemon to shut d
 The stdio process reads uploads itself, with its own working directory, permissions and upload roots. The daemon gets
 only a [restricted environment](../SECURITY.md#pairing-and-local-processes).
 
-**Routing.** Each session has a current tab per browser: the one it opened or used last, or after closing that itself, the
-one it used before. If the current tab has gone, the call fails with `no_tab`, and the session has none until the agent names or
-opens one. It is never swapped for another: what is meant for one tab, such as a text for a form, must not end up in a
-different one. Any session can use a tab it names.
+**Routing.** Each session has a current tab per browser: the one it opened or used last. Once that has gone, whoever closed
+it, the session has none, and a call without `tab` fails with `no_tab` until the agent names or opens one. It is never
+swapped for another: what is meant for one tab, such as a text for a form, must not end up in a different one. Any session
+can use a tab it names.
 
 **Order** ([`lanes.ts`](../src/mcp/lanes.ts)). Within a session, calls naming different tab IDs run in parallel and
 calls for one tab take turns. A call that relies on the current tab waits for earlier tab work and holds up later calls.
