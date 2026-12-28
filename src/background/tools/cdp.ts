@@ -34,6 +34,8 @@ interface Entry {
   log: TabLog;
   /** The keys and mouse buttons that are down, each with the event that lets go of it. */
   held: Map<string, [method: string, params: Record<string, unknown>]>;
+  /** The last picture that was asked for. */
+  picture?: Promise<unknown>;
 }
 
 const DEBUGGER_DETACH_RE =
@@ -287,7 +289,7 @@ export class CdpManager {
     if (log.dialog && !DIALOG_SAFE.test(method)) throw new CdpDialogOpen(log.dialog);
     this.keepHeld(tabId, method, params);
     try {
-      const cmd = (this.api!.sendCommand({ tabId }, method, params) as Promise<T>).catch((e) => {
+      const cmd = this.command<T>(tabId, method, params).catch((e) => {
         const msg = e instanceof Error ? e.message : String(e ?? "");
         if (this.sessions.get(tabId) !== sentSession || DEBUGGER_DETACH_RE.test(msg)) {
           if (this.sessions.get(tabId) === sentSession) {
@@ -326,9 +328,22 @@ export class CdpManager {
     const isThere = () => !!session && this.sessions.get(tabId) === session;
     if (!isThere() || !this.usable(tabId) || this.log(tabId).dialog)
       throw new CdpUnavailable("nothing to look with");
-    const result = (await this.api!.sendCommand({ tabId }, method, params)) as T;
+    const result = await this.command<T>(tabId, method, params);
     if (!isThere()) throw new CdpUnavailable("debugger session ended");
     return result;
+  }
+
+  /**
+   * One picture of a tab at a time. For the whole page Chrome draws it at another scale, and then goes back to the one it
+   * found. A picture begun meanwhile finds that other scale, and leaves the tab in it: half its size on a Retina screen.
+   */
+  private command<T>(tabId: number, method: string, params: Record<string, unknown>): Promise<T> {
+    const send = () => this.api!.sendCommand({ tabId }, method, params) as Promise<T>;
+    const session = this.sessions.get(tabId);
+    if (method !== "Page.captureScreenshot" || !session) return send();
+    const picture = session.picture ? session.picture.then(send, send) : send();
+    session.picture = picture;
+    return picture;
   }
 
   /** Notes what an input event leaves pressed. */

@@ -40,6 +40,41 @@ describe("CdpManager and the debugging bar", () => {
     expect(cdp.usable(3)).toBe(true);
   });
 
+  it("takes one picture of a tab at a time, whoever asks, and holds up nothing else", async () => {
+    const sent: string[] = [];
+    const answers: ((ok: boolean) => void)[] = [];
+    const cdp = new CdpManager({
+      ...fakeApi().api,
+      sendCommand: ({ tabId }: { tabId: number }, method: string, p: { by?: string } = {}) => {
+        if (p.by) sent.push(`${tabId} ${p.by}`);
+        if (method !== "Page.captureScreenshot") return Promise.resolve({});
+        return new Promise((resolve, reject) =>
+          answers.push((ok) => (ok ? resolve({}) : reject(new Error("no picture")))),
+        );
+      },
+    } as unknown as typeof chrome.debugger);
+    const settled = () => new Promise((r) => setTimeout(r));
+    await cdp.send(3, "Runtime.enable");
+    const agent = cdp.send(3, "Page.captureScreenshot", { by: "agent" });
+    const preview = cdp.peek(3, "Page.captureScreenshot", { by: "preview" });
+    const last = cdp.send(3, "Page.captureScreenshot", { by: "agent again" });
+    void cdp.send(4, "Page.captureScreenshot", { by: "other tab" });
+    await cdp.send(3, "Runtime.evaluate", { by: "click" });
+    await settled();
+    expect(sent).toEqual(["3 agent", "3 click", "4 other tab"]);
+    // One that fails lets the next one go on too.
+    answers[0]!(false);
+    await expect(agent).rejects.toThrow("no picture");
+    await settled();
+    expect(sent.slice(3)).toEqual(["3 preview"]);
+    answers[2]!(true);
+    await preview;
+    await settled();
+    expect(sent.slice(4)).toEqual(["3 agent again"]);
+    answers[3]!(true);
+    await last;
+  });
+
   it("once let go of a tab is not brought back by a call that was cut short, and leaves nothing pressed", async () => {
     const sent: string[] = [];
     let attached = 0;
