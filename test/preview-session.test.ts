@@ -966,6 +966,37 @@ it("remembers the last pictures of twenty cards, and the names of more", async (
   expect(first.picture).toBeUndefined();
 });
 
+it("asks again until there is a picture to stay", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1");
+  const look = vi.spyOn(tabs, "look").mockResolvedValue({ state: "busy" });
+  await pass(12_000);
+  expect(look.mock.calls.length).toBeLessThan(10);
+  look.mockRestore();
+  await pass(2600);
+  const { looks } = tabs;
+  await pass(20_000);
+  expect(tabs.looks).toBe(looks);
+  await work("t", "2");
+  expect((await back(session)).picture).toEqual(jpeg("t"));
+});
+
+it("leaves the picture with the card that has it when the next reply comes sooner than one to keep", async () => {
+  for (const isHeld of [false, true]) {
+    const { tabs, session, work } = start();
+    await work("t", "1");
+    await settle(session.look(ask({ last: true })));
+    if (isHeld) tabs.set("t", "held");
+    await pass(600);
+    await work("u", "2");
+    const done = await settle(session.look(ask({ last: true, has: ["t"] })));
+    expect(done).toMatchObject({ state: "done", final: true });
+    expect([done.view, done.picture]).toEqual([isHeld ? undefined : "t", undefined]);
+    // Nor is there one for who comes back.
+    expect((await back(session)).view).toBeUndefined();
+  }
+});
+
 it("does not disturb whoever looks when it takes the picture that stays", async () => {
   const { session, work } = start();
   await work("t", "1");

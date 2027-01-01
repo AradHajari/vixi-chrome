@@ -171,6 +171,8 @@ const PAST_PICTURES = 20;
  * reply may be near, and again when the page has had time to finish. It is small, and none is kept that is not.
  */
 const LAST_AT_MS = [1000, 5000];
+/** A browser may need seconds before it sends the first picture of a page: until there is one, it is asked again. */
+const LAST_AGAIN_MS = 2000;
 const LAST_MS = 300;
 const LAST_PX = 1200;
 const LAST_SIZE = 1_000_000;
@@ -304,11 +306,11 @@ class Feed {
       if (signal.aborted) continue;
       // Whoever is looking goes on with the pictures they have.
       if (isLast && (look.state === "live" || look.state === "busy")) {
-        if (look.state !== "live") continue;
+        if (look.state !== "live" || !look.picture) continue;
         this.askedAt = askedAt;
         this.answeredAt = performance.now();
         this.hidden = undefined;
-        if (look.picture) this.keep(look.picture);
+        this.keep(look.picture);
         this.changed();
         continue;
       }
@@ -365,6 +367,14 @@ interface Last {
   isLetGo?: boolean;
 }
 
+/** What is left of a card. */
+interface Past {
+  readonly views: readonly Shown[];
+  last?: Last | undefined;
+  /** The views whose picture may stay with whoever has one. */
+  readonly staying: readonly string[];
+}
+
 interface Viewer {
   /** Its question now. */
   ask: Ask;
@@ -396,11 +406,13 @@ export class PreviewSession {
   private readonly closed = new Set<string>();
   /** Everything the card has had in its stack, for the line that is left of it. */
   private readonly names = new Map<string, Shown>();
-  private readonly past = new Map<number, { readonly views: Shown[]; last?: Last | undefined }>();
+  private readonly past = new Map<number, Past>();
   /** What stays of this card, as far as is known now. In memory only. */
   private kept: Last | undefined;
-  /** Which picture that stays was asked for last: after which call, how long after it, and of what. */
+  /** Which picture that stays is wanted, and which there is: after which call, how long after it, and of what. */
+  private keepFor = "";
   private keptFor = "";
+  private keepAskedAt = 0;
   /** The view that somebody has picked on the card. */
   private picked: string | undefined;
   private watching: ReturnType<typeof setInterval> | undefined;
@@ -542,11 +554,20 @@ export class PreviewSession {
     const count = LAST_AT_MS.filter((ms) => rest >= ms).length;
     const name = `${this.lastEnd}.${count}.${front?.id}`;
     if (!front || !count || name === this.keptFor) return;
+    if (name === this.keepFor && Date.now() - this.keepAskedAt < LAST_AGAIN_MS) return;
     const feed = this.feed(front);
     // If only a look has said that it may not be seen, one may say otherwise once the agent has been there again.
     if (front.state !== "live" || (feed.hidden && front.at <= feed.askedAt)) return;
-    this.keptFor = name;
+    this.keepFor = name;
+    this.keepAskedAt = Date.now();
     feed.wantLast();
+  }
+
+  /** The views whose picture may stay where it is when the work is over. None if the user has the one that is shown. */
+  private get staying(): string[] {
+    const { front } = this;
+    if (front && this.stateOf(front) !== "live") return [];
+    return [...this.names.keys()].filter((id) => this.mayKeep(id));
   }
 
   /** What the user has now, what is private, and what somebody else has leaves no picture. */
@@ -598,7 +619,7 @@ export class PreviewSession {
   }
 
   private open(turn: string | undefined): void {
-    if (this.card) this.past.set(this.card, { views: [...this.names.values()], last: this.kept });
+    if (this.card) this.past.set(this.card, this.left);
     if (this.past.size > PAST) this.past.delete(this.past.keys().next().value!);
     const pictured = [...this.past.values()].filter(({ last }) => last);
     if (pictured.length > PAST_PICTURES) pictured[0]!.last = undefined;
@@ -626,24 +647,32 @@ export class PreviewSession {
     return this.stack.find(({ id }) => id === this.picked) ?? this.current;
   }
 
+  /** What is left of this card, should its work be over now. */
+  private get left(): Past {
+    return { views: [...this.names.values()], last: this.kept, staying: this.staying };
+  }
+
   /** The work is over. The last picture stays if it may, and otherwise the names do. */
-  private done(ask: Ask, views: readonly Shown[], last?: Last, isFinal = false): Answer {
+  private done(ask: Ask, { views, last, staying }: Past, isFinal = false): Answer {
     const final = isFinal ? ({ final: true } as const) : {};
-    if (!last || !ask.last) return versioned({ state: "done", views, ...final });
+    const about = { state: "done" as const, views, ...final };
+    if (!ask.last) return versioned(about);
+    if (!last) {
+      // The session has none yet, but the card may.
+      const view = ask.has?.find((id) => staying.includes(id));
+      return versioned({ ...about, ...(view ? { view } : {}) });
+    }
     const { view, picture, name: seen } = last;
-    const answer = versioned({ state: "done", views, view: view.id, ...final });
+    const answer = versioned({ ...about, view: view.id });
     return { ...answer, seen, ...(seen === ask.seen ? {} : { picture }) };
   }
 
   private answer(ask: Ask, start: number): Answer {
-    if (ask.card !== undefined && ask.card !== this.card) {
-      const { views = [], last } = this.past.get(ask.card) ?? {};
-      return this.done(ask, views, last, true);
-    }
+    if (ask.card !== undefined && ask.card !== this.card)
+      return this.done(ask, this.past.get(ask.card) ?? { views: [], staying: [] }, true);
     const { current } = this;
     const last = Date.now() - this.emptySince < CLOSED_MS ? this.last : undefined;
-    if (this.isOver || !(current ?? last))
-      return this.done(ask, [...this.names.values()], this.kept);
+    if (this.isOver || !(current ?? last)) return this.done(ask, this.left);
     const isHere = (id: string) => this.stack.some((view) => view.id === id);
     const closed = (ask.has ?? []).filter((id) => !isHere(id) && this.mayKeep(id));
     if (!current) {
@@ -709,6 +738,7 @@ export class PreviewSession {
       };
       const mine: Feed = new Feed(take, changed, (picture) => {
         const view = this.stack.find((one) => one.id === id);
+        this.keptFor = this.keepFor;
         if (view && this.stateOf(view) === "live" && picture.data.length <= LAST_SIZE)
           this.kept = { view, picture, name: `${id}.last.${Date.now()}` };
       });

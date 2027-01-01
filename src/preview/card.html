@@ -868,7 +868,11 @@
         // The one it speaks of may have had to go meanwhile, or never have come: then it is asked for again.
         if (!taken && picture?.name !== name) now.seen = undefined;
         seen = now.seen;
-        if (!taken) return draw();
+        if (!taken) {
+          // It was to stay, but has gone meanwhile.
+          if (now.state === "done" && picture?.view !== view) now.view = undefined;
+          return draw();
+        }
         // The one that is there already is the same, and may be sharper.
         if (now.state === "done" && picture?.view === view && !picture.isOld) {
           picture.name = name;

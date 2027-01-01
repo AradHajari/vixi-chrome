@@ -84,9 +84,10 @@ reply has its own card. Then the card stays as it was, at the same height: the l
 Of several tabs it is the one that was shown last. There is no picture of the others, so they cannot be turned to any more.
 
 For who scrolls back or opens the chat again, the session keeps one picture per card, in memory only, for as long as the MCP
-connection lives, and for the last 20 cards. It is a JPEG 1200 pixels wide, usually under 100 KB, and is taken one second after
-a call and again after five, if no other call has started, also when nobody is looking. So it shows what the agent left. A card that is
-open when the work ends stays on the picture it has, which is from that moment and has more pixels. One over 1 MB is not kept.
+connection lives, and for the last 20 cards. It is a JPEG 1200 pixels wide, usually under 100 KB; one over 1 MB is not kept. It
+is taken one second after a call and again after five, if no other call has started, also when nobody is looking. As long as
+the browser sends none, it is asked again every two seconds. So it shows what the agent left. A card that is open when the work
+ends stays on the picture it has, which is from that moment and has more pixels.
 
 Until the work is over, the session asks twice a second whether the picture may stay. It is dropped when the user takes over or
 has the tab handed to them, when it shows something Vixi may not read, and when somebody else has it. Then one line is left that
