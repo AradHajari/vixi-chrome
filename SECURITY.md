@@ -70,9 +70,13 @@ works in.
   as you would see it, signed in and **not redacted**.
 - **Take over**, **Stop**, a handoff, and pages that Vixi may not read (incognito tabs, `chrome://`) remove the picture
   at once. It returns when Vixi works in the tab again.
-- **Vixi stores no picture** and sends them nowhere but to the app with the chat, over the connection that runs the
+- **Vixi writes no picture to disk** and sends them nowhere but to the app with the chat, over the connection that runs the
   agent's tools. The agent's model does not get them. Its own screenshots are separate.
-- Only tabs an agent has worked in are shown, and only while it does: 90 seconds after its last call the picture is gone.
+- Only tabs an agent has worked in are shown, and live only while it does, until 90 seconds after its last call.
+- **The last picture stays in the chat** when the work is over, one per card. The agent's server keeps it in memory, for the
+  last 20 cards and until the chat's agent stops. There is none of a tab that you had taken over or been handed, that Vixi may
+  not read, or that somebody else had by then. It is what the agent left, or in a card that
+  was open, what that showed last.
 
 ## Uploads
 

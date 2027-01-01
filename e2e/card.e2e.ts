@@ -17,6 +17,8 @@ afterAll(async () => {
 });
 
 const text = (card: FrameLocator, id: string) => card.locator(id).innerText();
+/** The line that is left of a card. */
+const line = async (card: FrameLocator) => (await text(card, "#line")).replace(/\s+/g, " ").trim();
 const pictures = (card: FrameLocator) => card.locator("img").count();
 const open = (page: string, turn: string) =>
   chat.call("chrome_open", { url: `${site.origin}/${page}` }, turn);
@@ -189,15 +191,52 @@ it("keeps no picture while it is out of sight", async () => {
   await until(async () => (await pictures(card)) === 1);
 });
 
-it("a new reply has a new card, and one line is left of the last", async () => {
+const heightOf = async (card: FrameLocator) => (await card.locator("#card").boundingBox())!.height;
+/** It is as it was, and nothing in it looks live. */
+const isStill = async (card: FrameLocator, title: string) => {
+  await until(async () => (await text(card, "#status")) === "Done");
+  await until(async () => (await pictures(card)) === 1);
+  expect(await text(card, "#title")).toBe(title);
+  expect(await card.locator("#stage img:not(.old)").getAttribute("alt")).toBe(title);
+  for (const id of ["#line", "#held", "#pages", "#follow"])
+    expect(await card.locator(id).isVisible()).toBe(false);
+  const dot = (element: Element) => getComputedStyle(element, "::before").display;
+  expect(await card.locator("#status").evaluate(dot)).toBe("none");
+};
+
+it("a new reply has a new card, and the last one stays as it was", async () => {
+  const old = chat.card(0);
+  // The picture that stays is taken a moment after a call.
+  await chat.call("chrome_snapshot", {}, "a");
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  await until(async () => (await text(old, "#status")) === "Live");
+  const before = await heightOf(old);
+  const source = () => old.locator("#stage img").getAttribute("src");
+  const picture = await source();
   await chat.call("chrome_snapshot", {}, "b");
   expect(await chat.count()).toBe(2);
-  const [old, card] = [chat.card(0), chat.card(1)];
-  await until(async () => await old.locator("#line").isVisible());
-  expect(await text(old, "#line")).toMatch(/^Fixture widgets\s*and 2 more$/);
-  expect(await pictures(old)).toBe(0);
+  const card = chat.card(1);
+  await isStill(old, "Fixture widgets");
+  expect(await heightOf(old)).toBe(before);
+  expect(await source()).toBe(picture);
   await until(async () => (await pictures(card)) === 1);
   expect(await card.locator("#pages").isVisible()).toBe(false);
+});
+
+it("the picture that stays is there after scrolling, and when the chat is opened again", async () => {
+  const old = chat.card(0);
+  const before = await heightOf(old);
+  await chat.page.evaluate(() => scrollTo(0, 2500));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(await pictures(old)).toBe(1);
+  await chat.page.evaluate(() => scrollTo(0, 0));
+  await chat.again(0);
+  await isStill(old, "Fixture widgets");
+  expect(await heightOf(old)).toBeCloseTo(before, 0);
+  const { width } = await old
+    .locator("#stage img")
+    .evaluate((image: HTMLImageElement) => ({ width: image.naturalWidth }));
+  expect(width).toBe(1200);
 });
 
 it("keeps the picture when answers stop, says so, and goes on", async () => {
@@ -209,13 +248,12 @@ it("keeps the picture when answers stop, says so, and goes on", async () => {
   await until(async () => (await text(card, "#status")) === "Live");
 });
 
-it("is a line once the agent has closed its tabs, and when the chat's agent has stopped", async () => {
+it("stays when the agent has closed its tabs, and is a line when the chat's agent has stopped", async () => {
   const tabs = await app.worker.evaluate(async () =>
     (await chrome.tabs.query({})).filter((t) => /Moving|Fixture/.test(t.title!)).map((t) => t.id),
   );
   for (const tab of tabs) await chat.call("chrome_close", { tab }, "b");
-  const card = chat.card(1);
-  await until(async () => await card.locator("#line").isVisible());
+  await isStill(chat.card(1), "Fixture widgets");
   const opened = [];
   for (const page of ["form", "widgets"]) opened.push(tabOf(await open(page, "c")));
   await until(async () => (await text(chat.card(2), "#title")) === "Fixture widgets");
@@ -224,7 +262,9 @@ it("is a line once the agent has closed its tabs, and when the chat's agent has 
   await until(async () => (await text(chat.card(2), "#status")) === "Idle");
   chat.down("The app's thread is not running.");
   await until(async () => await chat.card(2).locator("#line").isVisible());
-  expect(await text(chat.card(2), "#line")).toMatch(/Fixture widgets\s*and 1 more/);
+  expect(await line(chat.card(2))).toBe("Browser · Fixture widgets and 1 more · done");
+  // One that was over before does not know of it, and stays.
+  expect(await pictures(chat.card(1))).toBe(1);
   chat.down(false);
 });
 
@@ -240,7 +280,7 @@ it("ends as a line with every name, also when that is said while all are shown",
   await until(async () => (await card.locator("#grid img").count()) === 2);
   chat.lost(true);
   await until(async () => await card.locator("#line").isVisible());
-  expect(await text(card, "#line")).toMatch(/Moving\s*and 2 more/);
+  expect(await line(card)).toBe("Browser · Moving and 2 more · done");
   // The arrow keys, which the frame still gets, have nothing left to turn.
   await card.locator("body").evaluate(() => {
     for (const key of ["ArrowRight", "ArrowRight"])
@@ -253,13 +293,31 @@ it("ends as a line with every name, also when that is said while all are shown",
   for (const tab of opened) await chat.call("chrome_close", { tab }, "c2");
 });
 
+it("leaves one line of a tab that the user has, and says what it is", async () => {
+  const tab = tabOf(await open("form", "c3"));
+  const card = chat.card(4);
+  await until(async () => (await pictures(card)) === 1);
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  await press("Fixture form", "takeover");
+  await until(async () => (await pictures(card)) === 0);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const other = tabOf(await open("widgets", "c4"));
+  await until(async () => await card.locator("#line").isVisible());
+  expect(await line(card)).toBe("Browser · Fixture form · done");
+  await chat.again(4);
+  await until(async () => await card.locator("#line").isVisible());
+  expect(await pictures(card)).toBe(0);
+  await press("Fixture form", "handback");
+  for (const one of [tab, other]) await chat.call("chrome_close", { tab: one }, "c4");
+});
+
 it("says at least what it is about when its first answer does not come", async () => {
   chat.silent(true);
   await open("widgets", "d");
-  const card = chat.card(4);
+  const card = chat.card(6);
   await until(async () => (await text(card, "#title")) === "Fixture widgets");
   expect(await text(card, "#status")).toBe("Connecting");
-  const frame = chat.page.locator("iframe").nth(4);
+  const frame = chat.page.locator("iframe").nth(6);
   await until(async () => (await frame.boundingBox())!.height < 100);
   chat.silent(false);
   await until(async () => (await pictures(card)) === 1);
@@ -270,7 +328,7 @@ it("says at least what it is about when its first answer does not come", async (
 it("shows no picture that is older than half a minute, also while a question is still open", async () => {
   await chat.page.clock.install();
   await open("widgets", "e");
-  const card = chat.card(5);
+  const card = chat.card(7);
   await until(async () => (await pictures(card)) === 1);
   chat.silent(true);
   await until(async () => (await text(card, "#status")) === "Reconnecting");

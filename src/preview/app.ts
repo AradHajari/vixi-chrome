@@ -109,6 +109,7 @@ export function createPreviewApp(o: {
           has: ask.get("has")?.split(",").filter(Boolean) ?? [],
           px: Math.min(Math.max(Number(ask.get("px")) || 1600, 200), 8000),
           small: ask.has("small"),
+          last: ask.has("last"),
           left: left === "hidden" || left === "scrolled" ? left : undefined,
         },
         signal,

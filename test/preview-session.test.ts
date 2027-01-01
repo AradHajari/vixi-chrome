@@ -309,9 +309,10 @@ it("does not look at a tab the user has, or when nobody asks", async () => {
   tabs.set("t", "live");
   await pass(300);
   await settle(session.look(ask()));
-  await pass(5000);
+  // The picture that stays has been taken, and that is all.
+  await pass(6000);
   const { looks } = tabs;
-  await pass(5000);
+  await pass(80_000);
   expect(tabs.looks).toBe(looks);
 });
 
@@ -831,6 +832,180 @@ it("a first call that takes long does not end the work", async () => {
   end();
   tabs.use("t");
   expect((await settle(session.look(ask()))).state).toBe("live");
+});
+
+// ------------------------------------------------------------------------------------------ the picture that stays
+
+/** What a card that has just been opened shows. */
+const back = (session: PreviewSession, card = 1, more: Partial<Ask> = {}) =>
+  settle(session.look(ask({ viewer: "back", card, last: true, ...more })));
+
+it("leaves the last picture when the work is over, a small one, also if nobody was looking", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1", "Tab");
+  await pass(3000);
+  // The page has finished only now.
+  tabs.pictures.set("t", "result");
+  await pass(3000);
+  expect(tabs.px).toBe(1200);
+  tabs.pictures.set("t", "the user's own");
+  await pass(85_000);
+  // Vixi lets go of it, as it does by itself.
+  tabs.drop("t");
+  const done = await back(session);
+  const views = [{ id: "t", kind: "tab", title: "Tab" }];
+  expect(done).toMatchObject({ state: "done", view: "t", views, picture: jpeg("result") });
+  // It is sent once to whoever has it, and as often as somebody comes back.
+  const { version, seen } = done;
+  const from = Date.now();
+  expect((await back(session, 1, { version, seen })).picture).toBeUndefined();
+  expect(Date.now() - from).toBeGreaterThanOrEqual(5000);
+  await pass(3_600_000);
+  expect((await back(session)).picture).toEqual(jpeg("result"));
+});
+
+it("leaves the last picture when the next reply has its own card", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1");
+  await pass(1600);
+  const { version, seen } = await settle(session.look(ask({ last: true })));
+  const waiting = session.look(ask({ last: true, version, seen }));
+  await work("t", "2");
+  tabs.pictures.set("t", "next");
+  const left = { state: "done", final: true, view: "t", picture: jpeg("t") };
+  expect(await settle(waiting)).toMatchObject(left);
+  await pass(2000);
+  tabs.set("t", "held");
+  await pass(1000);
+  // What becomes of the tab later is no matter of this card's.
+  expect(await back(session)).toMatchObject(left);
+  // One from before does not know what to do with it, and would ask for it for ever.
+  const old = await settle(session.look(ask()));
+  expect(old).toMatchObject({ state: "done", final: true, views: [{ id: "t" }] });
+  expect([old.view, old.seen, old.picture]).toEqual([undefined, undefined, undefined]);
+});
+
+it("leaves the picture of the tab that was shown last, also when the agent has closed it", async () => {
+  const { tabs, session, work } = start();
+  for (const id of ["a", "b"]) await work(id, "1");
+  await pass(1600);
+  await settle(session.look(ask({ view: "a" })));
+  await pass(1000);
+  await work("b", "2");
+  expect(await back(session)).toMatchObject({ view: "a", views: [{ id: "a" }, { id: "b" }] });
+  await pass(1600);
+  tabs.close("b");
+  await pass(9000);
+  expect(await back(session, 2)).toMatchObject({ state: "done", view: "b", picture: jpeg("b") });
+});
+
+it.each(["held", "private", "somebody else's", "private, as only a look finds"])(
+  "leaves nothing of a tab that is %s by then",
+  async (what) => {
+    for (const isNext of [false, true]) {
+      const { tabs, session, work } = start();
+      await work("a", "1");
+      await pass(1600);
+      await work("t", "1");
+      await pass(6000);
+      if (what === "held" || what === "private") tabs.set("t", what);
+      else if (what === "somebody else's") tabs.list = [];
+      else {
+        tabs.look = async () => ({ state: "private" });
+        void session.look(ask());
+      }
+      await pass(600);
+      if (isNext) await work("b", "2");
+      else await pass(90_000);
+      const done = await back(session);
+      expect(done).toMatchObject({ state: "done", views: [{ id: "a" }, { id: "t" }] });
+      expect([done.view, done.picture]).toEqual([undefined, undefined]);
+    }
+  },
+);
+
+it("takes no picture to stay of what the user took while it was being made", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1");
+  let open = () => {};
+  tabs.gate = new Promise((resolve) => (open = resolve));
+  await pass(1600);
+  tabs.set("t", "held");
+  await pass(600);
+  open();
+  await pass(90_000);
+  expect((await back(session)).picture).toBeUndefined();
+});
+
+it("keeps the picture until there is another when the same reply goes on after all", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1");
+  await pass(95_000);
+  tabs.drop("t");
+  const { seen, version } = await back(session);
+  const { end } = session.begin("1", true);
+  await pass(600);
+  expect(await back(session, 1, { seen, version, has: ["t"], ms: 300 })).toMatchObject({
+    view: "t",
+  });
+  tabs.use("u");
+  end();
+  const live = await back(session, 1, { seen, version, has: ["t"] });
+  expect(live).toMatchObject({ state: "live", view: "u", closed: ["t"], picture: jpeg("u") });
+});
+
+it("remembers the last pictures of twenty cards, and the names of more", async () => {
+  const { session, work } = start();
+  for (let turn = 1; turn <= 22; turn++) {
+    await work("t", String(turn));
+    await pass(1600);
+  }
+  expect((await back(session, 2)).picture).toBeDefined();
+  const first = await back(session, 1);
+  expect(first).toMatchObject({ state: "done", views: [{ id: "t" }] });
+  expect(first.picture).toBeUndefined();
+});
+
+it("asks again until there is a picture to stay", async () => {
+  const { tabs, session, work } = start();
+  await work("t", "1");
+  const look = vi.spyOn(tabs, "look").mockResolvedValue({ state: "busy" });
+  await pass(12_000);
+  expect(look.mock.calls.length).toBeLessThan(10);
+  look.mockRestore();
+  await pass(2600);
+  const { looks } = tabs;
+  await pass(20_000);
+  expect(tabs.looks).toBe(looks);
+  await work("t", "2");
+  expect((await back(session)).picture).toEqual(jpeg("t"));
+});
+
+it("leaves the picture with the card that has it when the next reply comes sooner than one to keep", async () => {
+  for (const isHeld of [false, true]) {
+    const { tabs, session, work } = start();
+    await work("t", "1");
+    await settle(session.look(ask({ last: true })));
+    if (isHeld) tabs.set("t", "held");
+    await pass(600);
+    await work("u", "2");
+    const done = await settle(session.look(ask({ last: true, has: ["t"] })));
+    expect(done).toMatchObject({ state: "done", final: true });
+    expect([done.view, done.picture]).toEqual([isHeld ? undefined : "t", undefined]);
+    // Nor is there one for who comes back.
+    expect((await back(session)).view).toBeUndefined();
+  }
+});
+
+it("does not disturb whoever looks when it takes the picture that stays", async () => {
+  const { session, work } = start();
+  await work("t", "1");
+  let last = await settle(session.look(ask()));
+  for (let i = 0; i < 3; i++) {
+    last = await settle(session.look(ask({ version: last.version, seen: last.seen })));
+    expect(last).toMatchObject({ state: "live", seen: "t.t" });
+    expect(last.picture).toBeUndefined();
+  }
 });
 
 // ------------------------------------------------------------------------------------------ the MCP App around it
