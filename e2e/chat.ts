@@ -81,6 +81,12 @@ export async function startChat(app: Vixi, origin: string) {
       speak();
       silence = on ? new Promise((resolve) => (speak = resolve)) : undefined;
     },
+    /** The chat is closed and opened: the card begins anew, with the document it had. */
+    again: (n: number) =>
+      page
+        .locator("iframe")
+        .nth(n)
+        .evaluate((frame: HTMLIFrameElement) => void (frame.srcdoc += " ")),
     /** One call of the agent's, and the card that comes with it, if one does. */
     async call(name: string, args: Json, turn?: string): Promise<Json> {
       const _meta = turn ? { "x-codex-turn-metadata": { turn_id: turn } } : {};

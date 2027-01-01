@@ -6,7 +6,8 @@
     <title>Vixi live preview</title>
     <!--
   The card in the chat. It draws the last answer of session.ts and decides nothing itself, except which view the user picked.
-  Every copy of a picture is gone as soon as an answer says it is private, and when nobody can see the card.
+  Every copy of a picture is gone as soon as an answer says it is private, and when nobody can see the card. Only the one
+  that the session leaves it when the work is over stays.
   Text from pages and windows is only ever set as textContent.
 -->
     <style>
@@ -214,6 +215,14 @@
       }
       [data-state="lost"] #status::before {
         background: var(--off);
+      }
+      /* The work is over, and its last picture stays. Of the others there is none, but the card keeps its height. */
+      [data-state="done"] #status::before {
+        display: none;
+      }
+      #deck[data-state="done"]::before,
+      #deck[data-state="done"]::after {
+        opacity: 0;
       }
       nav {
         display: flex;
@@ -550,7 +559,7 @@
       </div>
       <div id="line" hidden>
         <svg aria-hidden="true"><use href="#i-done" /></svg>
-        <p><b></b><span></span></p>
+        <p><span></span><b></b><span></span></p>
       </div>
     </main>
     <script>
@@ -569,7 +578,11 @@
         tabs: "{m} tabs",
         windows: "{m} windows",
         both: "{m} tabs and windows",
+        done: "Done",
+        tab: "Browser",
+        window: "App",
         more: " and {n} more",
+        over: " · done",
         held: "You’re in control",
         heldMore: "The preview returns when you hand it back",
         private: "Private",
@@ -683,6 +696,7 @@
           card,
           viewer,
           px: Math.ceil(width * devicePixelRatio),
+          last: 1,
           has: shown().join(),
         });
         for (const [name, value] of Object.entries(params)) if (value) query.set(name, value);
@@ -718,6 +732,8 @@
       const isHidden = (id) => now.views.find((v) => v.id === id)?.hidden;
       /** Whether a picture of it may be there. One that was closed keeps its last until there is another. */
       const mayStay = (id) => {
+        // When the work is over, only the one that the answer names.
+        if (now.state === "done") return id === now.view;
         const view = now.views.find((v) => v.id === id);
         return view ? !view.hidden : now.closed?.includes(id);
       };
@@ -751,7 +767,9 @@
       function draw() {
         const { views } = now;
         const isDone = now.state === "done";
-        if (isDone) clear();
+        /** Nothing stays but the names. */
+        const isLine = isDone && !now.view;
+        if (isLine) clear();
         else purge();
         // The picture of another view stays, dimmed, until the one of this view is there, or will not be soon.
         const isOther = picture && picture.view !== now.view;
@@ -763,15 +781,18 @@
         const state = !isLate ? now.state : isSeen() ? "late" : "";
         const focused = document.activeElement;
         const view = views.find((v) => v.id === now.view);
-        $("deck").hidden = isDone || !view;
-        $("line").hidden = !isDone || views.length === 0;
-        if (isDone) {
-          isGrid = false;
-          const [name, rest] = $("line").lastElementChild.children;
-          name.textContent = views.at(-1)?.title;
-          rest.textContent = views.length > 1 ? say("more", { n: views.length - 1 }) : "";
-          if (isFull) void setFull(false);
+        $("deck").hidden = isLine || !view;
+        $("line").hidden = !isLine || views.length === 0;
+        if (isDone) isGrid = false;
+        if (isLine && views.length) {
+          const [kind, name, rest] = $("line").lastElementChild.children;
+          const last = views.at(-1);
+          kind.textContent = say(last.kind) + " · ";
+          name.textContent = last.title;
+          const more = views.length > 1 ? say("more", { n: views.length - 1 }) : "";
+          rest.textContent = more + say("over");
         }
+        if (isLine && isFull) void setFull(false);
         const isAway = state === "held" || state === "private";
         $("deck").dataset.state = state;
         $("deck").dataset.more = Math.min(2, views.length - 1);
@@ -785,12 +806,12 @@
           icon($("title").parentElement, view.kind);
         }
         $("title").previousElementSibling.style.display = isGrid ? "none" : "";
-        $("pages").hidden = views.length < 2;
+        $("pages").hidden = isDone || views.length < 2;
         $("prev").hidden = $("next").hidden = $("count").hidden = isGrid;
         $("count").textContent = say("count", { n: views.indexOf(view) + 1, m: views.length });
         $("count").ariaLabel = $("count").textContent + ", " + say("showAll");
         $("close").hidden = !isGrid;
-        $("follow").hidden = isGrid || !picked || picked === now.current;
+        $("follow").hidden = isDone || isGrid || !picked || picked === now.current;
         $("count").ariaExpanded = isGrid;
         const image = isAway || isGrid ? undefined : picture?.image;
         // Before the first picture there is no telling how high the card will be.
@@ -848,13 +869,20 @@
         if (!taken && picture?.name !== name) now.seen = undefined;
         seen = now.seen;
         if (!taken) return draw();
+        // The one that is there already is the same, and may be sharper.
+        if (now.state === "done" && picture?.view === view && !picture.isOld) {
+          picture.name = name;
+          return draw();
+        }
         const mine = ++paints;
         coming = view;
         const image = await decode(taken).catch(() => undefined);
-        if (mine !== paints || isOver || !mayStay(view)) return;
+        if (mine !== paints || !mayStay(view)) return;
         coming = undefined;
         if (image) show(view, image, name);
         else seen = now.seen = undefined;
+        // Nobody will ask again.
+        if (!image && isOver) now.view = undefined;
         draw();
         if (image) return;
         // The question on its way still says that it is there. Asked again at once, it may come no better.
@@ -898,14 +926,16 @@
         clearTimeout(over);
         over = setTimeout(() => {
           if (Date.now() < due + SLEPT_MS) return finish();
-          // Nobody has been asked since. But the picture is too old to be seen.
-          clear();
+          // Nobody has been asked since. But the picture is too old to be seen, unless it is there to stay.
+          if (now.state !== "done") clear();
           lose();
           endIn(LATE_MS);
         }, ms);
       }
+      /** There is no telling whether the picture may be seen, unless the work was over before: then it stays. */
       function finish() {
-        now = { ...now, state: "done", views: [...names.values()], version: "" };
+        if (now.state === "done" && picture) return;
+        now = { state: "done", views: [...names.values()], version: "" };
         draw();
       }
       function lose() {
@@ -1024,9 +1054,16 @@
           if (!answer) return false;
           heard();
           if (!isGrid || !isSeen()) return true;
-          const { views, current, closed, final, picture: taken } = answer;
+          const { views, current, closed, final, picture: taken, ...rest } = answer;
+          if (answer.state === "done") {
+            clear();
+            isGrid = false;
+            learn({ ...rest, views, final });
+            await take(answer);
+            return true;
+          }
           // Its state is that of one tile.
-          const state = answer.state === "done" ? "done" : "live";
+          const state = "live";
           const view = views.some((v) => v.id === now.view) ? now.view : current;
           learn({ state, views, current, closed, view, final, version: "" });
           if (now.views.length < 2) {
@@ -1098,16 +1135,17 @@
       $("follow").onclick = () => pick(now.current);
       $("full").onclick = () => setFull(!isFull);
       addEventListener("keydown", ({ key, metaKey, ctrlKey, altKey, shiftKey }) => {
-        // Of the line that is left there is nothing to turn. With another key, it is the browser's or the chat's.
-        if (isOver || now.state === "done" || metaKey || ctrlKey || altKey || shiftKey) return;
+        // With another key, it is the browser's or the chat's.
+        if (metaKey || ctrlKey || altKey || shiftKey) return;
         if (key === "Escape") return isGrid ? $("close").click() : isFull && void setFull(false);
-        if (isGrid) return;
+        // When the work is over there is nothing to turn.
+        if (isGrid || now.state === "done") return;
         if (now.views.length > 1 && /^Arrow(Left|Right)$/.test(key))
           turn((key === "ArrowRight") === (document.documentElement.dir !== "rtl") ? 1 : -1);
       });
-      /** Out of sight nothing is kept: when the user is back, it may be private. */
+      /** Out of sight nothing is kept: when the user is back, it may be private. What is over does not change any more. */
       function turned() {
-        if (!isSeen()) clear();
+        if (!isSeen() && now.state !== "done") clear();
         if (now.state) draw();
         wake();
       }

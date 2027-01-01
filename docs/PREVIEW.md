@@ -7,18 +7,20 @@ small [floating window](#the-floating-window) (with Vixi Computer Use, on macOS 
 ## Rules
 
 1. **Real pixels only.** A picture is what the browser or the window server drew. Nothing is painted on top of it later.
-2. **One live card at a time.** Work in a new reply gets a new card, and the earlier one folds into one line. Claude Code
-   does not say when a reply begins, so there two quick replies can [share a card](#which-call-gets-the-card).
+2. **One live card at a time.** Work in a new reply gets a new card, and the earlier one [stays as it was](#when-the-work-is-over),
+   with its last picture. Claude Code does not say when a reply begins, so there two quick replies can
+   [share a card](#which-call-gets-the-card).
 3. **No card without work.** Looking up the status or the list of tabs shows nothing.
 4. **A missed picture is not the end.** The last one stays. After three seconds the card, or that tab among several, says
    "Reconnecting", or after eight when it has no answer at all.
 5. **Private is private at once.** When the user takes over, during a handoff, and on pages and windows Vixi may not read,
    the next answer (well under a second later) has no picture, and the session and the card forget the ones they have. A
    picture that was being made at that moment is thrown away. The same goes for a tab or window that is not Vixi's any more:
-   only of one that was closed while Vixi had it does the last picture stay, until there is another. A card that nobody can
-   see, because it is scrolled away or its chat is hidden, keeps none, one that gets no answers drops its last after 30
-   seconds, and the session forgets a picture three seconds after the last question. So who comes back, or has the next
-   card, starts with a new one.
+   only of one that was closed while Vixi had it does the last picture stay, until there is another. A live card that nobody
+   can see, because it is scrolled away or its chat is hidden, keeps none, one that gets no answers drops its last after 30
+   seconds, and the session forgets a picture three seconds after the last question. So who comes back to it, or has the next
+   card, starts with a new one. The one picture that is kept longer is the last of a card [whose work is
+   over](#when-the-work-is-over).
 6. **The top line says what the agent is doing**, in the words of Vixi's cursor and bar on the page or window ("Clicking
    Tea"), which are too small to read in a card. It goes back to "Live" about two seconds after the action. The floating
    window has room for one line, so there the words take the place of the title.
@@ -74,6 +76,25 @@ that goes through several tabs shows each as it gets there, and ends in the one 
 that is refused or fails, or such a step of a batch, takes no tab. While another connection's call that works in a tab is
 running, the one that has the tab gets no new picture of it. When the browser was closed and opened again, none of its tabs belongs to
 anybody.
+
+## When the work is over
+
+The work of a card is over 90 seconds after the last call, 8 seconds after the agent has closed its last tab, or when the next
+reply has its own card. Then the card stays as it was, at the same height: the last picture, still, with the title and "Done".
+Of several tabs it is the one that was shown last. There is no picture of the others, so they cannot be turned to any more.
+
+For who scrolls back or opens the chat again, the session keeps one picture per card, in memory only, for as long as the MCP
+connection lives, and for the last 20 cards. It is a JPEG 1200 pixels wide, usually under 100 KB, and is taken one second after
+a call and again after five, if no other call has started, also when nobody is looking. So it shows what the agent left. A card that is
+open when the work ends stays on the picture it has, which is from that moment and has more pixels. One over 1 MB is not kept.
+
+Until the work is over, the session asks twice a second whether the picture may stay. It is dropped when the user takes over or
+has the tab handed to them, when it shows something Vixi may not read, and when somebody else has it. Then one line is left that
+says what it was: "Browser · Nightbook · done". So it is when the connection is gone, unless the card was over before and still
+has its picture. What happens in a tab after the work is over changes nothing in the card.
+
+A card asks for this picture with `last=1`. Cards from before 1.5.3 do not, and fold into their line as they always did. So does
+a new card whose session is older: it is not told of a picture.
 
 ## Which call gets the card
 

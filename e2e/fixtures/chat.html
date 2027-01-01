@@ -35,6 +35,8 @@
     frame.srcdoc = html;
     document.querySelector("main").append(frame);
     frames.set(frame, result);
+    // As a chat does: out of sight a card asks for nothing.
+    frame.scrollIntoView({ block: "nearest" });
     return frames.size;
   }
   addEventListener("message", async ({ source, data }) => {

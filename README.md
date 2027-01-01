@@ -28,9 +28,9 @@ _**1× real time**, 1 min 37 s · 119 steps in 16 batches · Gemini Helium · 1.
 
 You need Node.js 22+ and Chrome 116+ (or another Chromium browser), Firefox 140+, or Zen based on Firefox 140+.
 
-**1. Get the files.** Download **`vixi-chrome-1.5.2.zip`** from the
+**1. Get the files.** Download **`vixi-chrome-1.5.3.zip`** from the
 [latest release](https://github.com/AradHajari/vixi-chrome/releases/latest) and unpack it somewhere it can stay. It has
-both extensions and the MCP server. (`vixi-browser-firefox-1.5.2.zip` is the Firefox/Zen add-on alone, without the
+both extensions and the MCP server. (`vixi-browser-firefox-1.5.3.zip` is the Firefox/Zen add-on alone, without the
 server.)
 
 Or build from source:
